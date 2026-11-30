@@ -431,9 +431,9 @@ def main() -> int:
         version = getattr(zipnn, "__version__", "?")
     print(f"official interoperability gate official cross-validation against pip zipnn {version}")
 
-    tmp = args.keep_tmp or tempfile.mkdtemp(prefix="mmneo-l5-")
+    tmp = args.keep_tmp or tempfile.mkdtemp(prefix="mmneo-crossval-")
     os.makedirs(tmp, exist_ok=True)
-    src = os.path.join(tmp, "l5.safetensors")
+    src = os.path.join(tmp, "crossval.safetensors")
     original = build_fixture(src)
     failures: list[str] = []
 
@@ -441,7 +441,7 @@ def main() -> int:
     print("native core:", mm.core_version())
 
     # --- A. Neo compress → official decompress -----------------------------
-    neo_znn = os.path.join(tmp, "l5.neo.znn.safetensors")
+    neo_znn = os.path.join(tmp, "crossval.neo.znn.safetensors")
     res = neo_job(mm, mm.zipnn_compress(src, neo_znn, None))
     print("A. Neo compress ok:", res["stats"])
     problems = official_decompress_check(neo_znn, original)
@@ -452,7 +452,7 @@ def main() -> int:
     # --- B. official compress → Neo decompress ------------------------------
     off_znn = os.path.join(tmp, "crossval.official.znn.safetensors")
     official_compress(src, off_znn)
-    restored = os.path.join(tmp, "l5.restored.safetensors")
+    restored = os.path.join(tmp, "crossval.restored.safetensors")
     res = neo_job(mm, mm.zipnn_decompress(off_znn, restored, None))
     print("B. Neo decompress of the official file:", res["stats"], "verified:", res["verified"])
     if res["verified"] != "skipped":
@@ -503,8 +503,8 @@ def main() -> int:
     )
 
     # --- D. delta cross-validation (delta compression) --------------------------------
-    d_base = os.path.join(tmp, "l5.base.safetensors")
-    d_ft = os.path.join(tmp, "l5.ft.safetensors")
+    d_base = os.path.join(tmp, "crossval.base.safetensors")
+    d_ft = os.path.join(tmp, "crossval.ft.safetensors")
     build_delta_pair(d_base, d_ft)
     with open(d_ft, "rb") as f:
         ft_original = f.read()
@@ -512,7 +512,7 @@ def main() -> int:
 
     # delta-1. Neo native delta compress (official STREAMING chain + ftSha256
     #     sidecar) → official zipnn decompress (streaming path)
-    d_neo = os.path.join(tmp, "l5.neo_delta.znn")
+    d_neo = os.path.join(tmp, "crossval.neo_delta.znn")
     res = neo_job(mm, mm.zipnn_delta_compress(d_base, d_ft, d_neo, None))
     with open(d_neo + ".neo-delta.json", encoding="utf-8") as f:
         sidecar = json.load(f)
@@ -564,9 +564,9 @@ def main() -> int:
     from zipnn import ZipNN
     from zipnn.util_safetensors import COMPRESSED_DTYPE, COMPRESSION_METHOD
 
-    e_src = os.path.join(tmp, "l5ext.safetensors")
+    e_src = os.path.join(tmp, "crossval_ext.safetensors")
     ext_original = build_extended_fixture(e_src)
-    e_znn = os.path.join(tmp, "l5ext.neo.znn.safetensors")
+    e_znn = os.path.join(tmp, "crossval_ext.neo.znn.safetensors")
     res = neo_job(mm, mm.zipnn_compress(e_src, e_znn, None))
     e_meta, e_tensors = read_st(e_znn)
     e_infos = json.loads(e_meta["znn_compressed_vectors"])
@@ -630,7 +630,7 @@ def main() -> int:
     try:
         # hand-build a minimal .znn.safetensors whose only tensor is the
         # patched blob, then run the native decompressor
-        p9 = os.path.join(tmp, "l5ext.code9.znn.safetensors")
+        p9 = os.path.join(tmp, "crossval_ext.code9.znn.safetensors")
         write_st(
             p9,
             {"spec": ("U8", [len(patched)], patched)},
@@ -639,7 +639,7 @@ def main() -> int:
                 "znn_neo_exact": "0",
             },
         )
-        p9_out = os.path.join(tmp, "l5ext.code9.restored")
+        p9_out = os.path.join(tmp, "crossval_ext.code9.restored")
         neo_job(mm, mm.zipnn_decompress(p9, p9_out, None))
         e2_neo_refuses = False  # neo_job raises on failure — reaching here = accepted
     except Exception:
@@ -674,7 +674,7 @@ def main() -> int:
     print(f"E3. official SafeOpen per-tensor contract: {'PASS' if e3_ok else 'FAIL'}")
 
     # E4. the extended file itself round-trips through NEO byte-exactly
-    e_back = os.path.join(tmp, "l5ext.back.safetensors")
+    e_back = os.path.join(tmp, "crossval_ext.back.safetensors")
     res = neo_job(mm, mm.zipnn_decompress(e_znn, e_back, None))
     with open(e_src, "rb") as f:
         want = f.read()

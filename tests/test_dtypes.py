@@ -4,7 +4,8 @@ Every safetensors 0.8 dtype (all 22 spellings) compresses through the
 native pipeline: the five compatibility-band floats exactly like before
 (official-decodable blobs, no marker), everything else through the Neo
 extension band (codes 128-146, ``znn_neo_extended="1"`` marker, explicit
-rejection by official tools — pinned by ``scripts/l5`` section E).
+rejection by official tools — pinned by ``scripts/cross_validation/official_cross.py``
+section E).
 
 Gates covered here (dtype extension 完了条件 "all extension dtypes round-trip green"):
 

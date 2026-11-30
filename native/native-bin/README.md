@@ -2,8 +2,8 @@
 
 `py/native.py` が **sys.path に追加して import するだけ** のプリビルド
 `mm_core` 拡張モジュールを置くディレクトリです（コンパイル不要・pip 不要・
-ネットワーク不要）。Phase 8 で旧 `third_party/`（vendored C コア）
-が撤去され、ここが**唯一のネイティブコア供給経路**になりました: ZipNN の
+ネットワーク不要）。旧 `third_party/`（vendored C コア）の撤去により、
+ここが**唯一のネイティブコア供給経路**になりました: ZipNN の
 圧縮/解凍/デルタ/バッチ、スキャン、ヘッダ解析、ハッシュ、プレビュー WebP
 codec はすべてこのコアが実行します（ロード失敗時の挙動は機能ごと —
 ZipNN 系は明確なエラー、読み取り系は Python フォールバックへデグレード）。
@@ -26,7 +26,7 @@ native-bin/
 
 - **GIL 成果物（abi3・CPython Stable ABI、フロア `abi3-py312`）**: 5 プラット
   フォーマ × 1 バイナリが CPython **3.12 以降**の全バージョンで動作します
-  （旧 C コアの版別 .so ×6 が不要 — K13/K16）。
+  （旧 C コアの版別 .so ×6 が不要）。
 - **フリースレッド成果物（abi3t・PEP 803、フロア `abi3t-py315`）**: `<tag>t/`
   ディレクトリの 5 本。CPython **3.15 以降**のフリースレッド build と GIL
   build の**両方**がロードできます（逆にフリースレッド build は通常の abi3
@@ -51,7 +51,7 @@ native-bin/
 - `.gitignore` は `*.so` を無視したままです（**dev/PR ワークツリーでローカルの
   debug ビルドを誤コミットしないため**）。main では `publish-native-bin` ジョブが
   release 成果物を `git add -f` で強制追加します — 一度追跡されれば clone に
-  含まれるため、K16（新規 clone がコンパイラ・pip・ネットワークなしで動作）は
+  含まれるため、「新規 clone がコンパイラ・pip・ネットワークなしで動作する」要件は
   gitignore と両立します。
 
 ## バイナリの生成と更新（CI）

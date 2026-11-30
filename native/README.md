@@ -39,7 +39,7 @@ Neo クリーン正式実装（ゼロ統計自動選択 `select_truncation`・�
 空 raw チャンク + 復元 0 埋め・構造的に可逆）、sub-byte（F4/F6）の bits
 基準 shape 検証、帯別 byte5 厳格ゲート（互換帯ブロブは正準モードのみ）。
 公式 zipnn 0.5.4 は拡張帯ブロブを `ValueError: Unsupported Dtype N` で
-明示拒否（scripts/l5 セクション E が pip 実ビルド against で固定）。
+明示拒否（`scripts/cross_validation/official_cross.py` セクション E が pip 実ビルド against で固定）。
 **complex128/bcomplex32（code 129/131）は codec 級のみ** — safetensors 0.8
 表現が存在しないため、パイプラインの復元は明示エラーで拒否します。
 
@@ -394,8 +394,8 @@ cargo-zigbuild 0.23.4 で確認）。macOS 成果物は macOS 上でビルドし
 
 移行期（znn-codec–7）は C プリビルド .so（`third_party/zipnn-core-bin/`）を
 ゴールデン生成器に、Rust 出力と**バイト単位**で照合する golden differential 差分ゲート
-（`scripts/l2/golden_diff.py`・フル 10,500 ケース）を CI（native-diff ジョブ +
-fuzz-long の l2-full コンパニオン）で常設していました。プリビルト配布 の
+（`scripts/l2/golden_diff.py`・フル 10,500 ケース）を CI（旧 native-diff ジョブ +
+fuzz-long のフルケース・コンパニオン）で常設していました。プリビルト配布 の
 `third_party/` 撤去とともに**退役**済みです:
 
 - 証跡 JSON は `scripts/bench/results/golden_diff.json` / `golden_speed.json` に

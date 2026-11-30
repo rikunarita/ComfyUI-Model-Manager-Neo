@@ -26,7 +26,12 @@ from pathlib import Path
 
 
 def _platform_tag() -> str | None:
-    """The `native/native-bin/<tag>` directory of this machine."""
+    """The `native/native-bin/<tag>` directory of this machine.
+
+    Mirrors ``py/native.py``'s GIL-build base tags — including Windows ARM64
+    (``windows-arm64``), which the Windows `windows-11-vs2026-arm` integration
+    cell needs for the Rust <-> TypeScript tensor-tree cross-check.
+    """
     system = platform.system()
     machine = platform.machine().lower()
     if system == "Linux" and machine in ("x86_64", "amd64"):
@@ -35,6 +40,8 @@ def _platform_tag() -> str | None:
         return "linux-aarch64"
     if system == "Windows" and machine in ("amd64", "x86_64"):
         return "windows-x86_64"
+    if system == "Windows" and machine in ("arm64", "aarch64"):
+        return "windows-arm64"
     if system == "Darwin" and machine in ("x86_64", "arm64"):
         return "macos-universal2"
     return None

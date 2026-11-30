@@ -257,7 +257,15 @@ build_windows() {
   fi
   local wheel_glob="mm_core-*-cp312-abi3-${wheel_arch}.whl"
   local -a pgo_flag=() feat=()
-  [[ "$PGO_TRAIN" -eq 1 ]] && pgo_flag=(--pgo) && log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  # NOTE the explicit `if` (not `[[ … ]] && …`): under `set -e` a compound
+  # command is exempt from errexit ONLY when it is not the LAST command of the
+  # list, so the `A && B && C` chain used for the GIL path would exit the
+  # script silently whenever --pgo-train was absent — and every `windows-*t`
+  # call reaches this line WITHOUT the flag (it is GIL-only above).
+  if [[ "$PGO_TRAIN" -eq 1 ]]; then
+    pgo_flag=(--pgo)
+    log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  fi
   if [[ "$flavour" == "ft" ]]; then
     # abi3t (PEP 803), non-PGO. PEP 803 keeps the plain `.pyd`
     # name on Windows — the GIL and t artifacts are separated by their

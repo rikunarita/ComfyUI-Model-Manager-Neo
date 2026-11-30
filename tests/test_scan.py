@@ -259,13 +259,9 @@ def test_scan_models_index_persists_frontmatter(tmp_path, monkeypatch, index_cac
     # a second scan (index warm) returns the same result
     second = manager.ModelManager().scan_models("checkpoints", False)
     assert first == second
-    # mm_core sees at least one cached index dir. The committed prebuilt binary
-    # on this branch predates the scan_diagnostics rename (it exports
-    # phase5_diagnostics); the getattr shim keeps the assertion runnable there.
-    # CI builds from source, so the shim is only for the tracked prebuilt.
-    diag_fn = getattr(mm, "scan_diagnostics", None) or getattr(mm, "phase5_diagnostics", None)
-    assert diag_fn is not None, "mm_core exports neither scan_diagnostics nor phase5_diagnostics"
-    assert diag_fn()["indexDirs"] >= 1
+    # mm_core sees at least one cached index dir.
+    assert hasattr(mm, "scan_diagnostics"), "mm_core does not export scan_diagnostics"
+    assert mm.scan_diagnostics()["indexDirs"] >= 1
 
 
 # ---------------------------------------------------------------------------
