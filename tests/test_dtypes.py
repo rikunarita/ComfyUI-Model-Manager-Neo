@@ -22,7 +22,7 @@ Gates covered here (dtype extension 完了条件 "all extension dtypes round-tri
 
 (the prebuilt distribution retired the legacy-path rejection test together with the vendored
 C core — the OFFICIAL zipnn's explicit refusal of extension-band files is
-pinned by the official interoperability gate CI cross-validation instead.)
+pinned by the official interoperability gate's cross-validation instead.)
 
 Skips cleanly when no native binary exists for this platform (the CI verify
 job); the native workflow's integration job runs it against the artifact.

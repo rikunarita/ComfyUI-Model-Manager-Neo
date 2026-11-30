@@ -33,7 +33,7 @@ JSON 一式です。各 JSON の `env` ブロックに計測環境（CPU・RAM�
 
 ## 関連する現役ゲート（このディレクトリ外）
 
-- `scripts/cross_validation/official_cross.py` — official interoperability gate 相互運用ゲート。公式 pip `zipnn` 0.5.4 との
+- `scripts/cross_validation/official_cross.py` — 公式相互運用ゲート。公式 pip `zipnn` 0.5.4 との
   双方向クロス検証（`native.yml` integration・ubuntu セルが毎 push 実行）
 - `scripts/build-native.sh` — 配布用プリビルド成果物のビルド（`native.yml`）
 - `scripts/verify_native_binary.py` — 成果物の arch / glibc 下限 / libpython

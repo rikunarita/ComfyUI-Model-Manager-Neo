@@ -10,7 +10,9 @@ Pure-stdlib container parsing (no readelf/objdump on minimal hosts or CI):
   shipped zigbuild artifacts — wider coverage than the legacy C prebuilds'
   glibc >= 2.34).
 * Mach-O / fat Mach-O (macos-universal2): both x86_64 and arm64 slices must
-  be present.
+  be present. Fat headers are parsed in BOTH layouts — ``FAT_MAGIC``
+  (20-byte ``fat_arch`` entries) and ``FAT_MAGIC_64`` (32-byte
+  ``fat_arch_64`` entries).
 * PE (windows-x86_64 / windows-arm64): the machine must match the tag's
   architecture (x86_64 -> AMD64 0x8664, arm64 -> ARM64 0xAA64); the ONLY
   python import allowed is the stable-ABI forwarder ``python3.dll``.
@@ -147,8 +149,17 @@ def check_macho(data: bytes, tag: str) -> tuple[bool, dict]:
     archs: list[int] = []
     if magic in (FAT_MAGIC, FAT_MAGIC_64):
         nfat = struct.unpack_from(">I", data, 4)[0]
+        # The arch table stride depends on the HEADER VARIANT, not just on an
+        # arch count: `struct fat_arch` is 20 bytes (cputype:i32,
+        # cpusubtype:i32, offset:u32, size:u32, align:u32 — mach-o/fat.h),
+        # while `struct fat_arch_64` widens offset/size to u64 and adds
+        # `reserved:u32`, i.e. 32 bytes. Reading a 64-bit fat file with the
+        # 20-byte stride misparses every entry after the first (the second
+        # slice decodes out of `offset`) and a valid universal2 binary is then
+        # rejected as "missing arm64" — the reason this branch is stride-aware.
+        stride = 32 if magic == FAT_MAGIC_64 else 20
         for i in range(nfat):
-            cputype = struct.unpack_from(">i", data, 8 + i * 20)[0]
+            cputype = struct.unpack_from(">i", data, 8 + i * stride)[0]
             archs.append(cputype)
     elif magic in (MH_MAGIC_64, MH_CIGAM_64):
         archs.append(struct.unpack_from("<i", data, 4)[0])

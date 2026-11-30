@@ -974,9 +974,9 @@ jobs:
     # corruption retreat, cleanup — runs against the real built artifact on
     # every OS (the prebuilt distribution: the native core is the single engine, so every cell
     # runs the same suite). Ubuntu is the extended cell: pip torch enables the
-    # reference-writer cross-check (dtype extension) and the official interoperability gate gate re-runs against
+    # reference-writer cross-check (dtype extension) and the official interoperability gate re-runs against
     # the UPSTREAM pip zipnn 0.5.4 (source-built on the runner) — the
-    # mechanical proof that Neo's files are official-compatible (official interoperability gate).
+    # mechanical proof that Neo's files are official-compatible.
     # The free-threaded ubuntu cell (3.15t against
     # the abi3t artifact): the FULL suite as the no-GIL soak, while the torch/
     # tsc/official interoperability gate legs stay in the GIL ubuntu cell (no cp315t wheels — the
@@ -1154,10 +1154,10 @@ jobs:
             --models 1500 --keystrokes 40 --moe-layers 12 --moe-experts 8 \
             --json-out /tmp/front_render_crosscheck.json
 
-      # official interoperability gate: Neo(Rust) compress → official decompress, official
+      # Official interoperability gate: Neo(Rust) compress → official decompress, official
       # compress → Neo decompress, and per-tensor blob parity — against the
       # pip-installed UPSTREAM zipnn 0.5.4 (source build on the runner).
-      - name: official interoperability gate official-zipnn cross-validation (ubuntu GIL cell only)
+      - name: Official interoperability gate — cross-validation against pip zipnn (ubuntu GIL cell only)
         if: matrix.tag == 'linux-x86_64'
         env:
           UV_MALWARE_CHECK: "1" # MAL-block expansion — rollback rule: see the native-build-linux toolchain step

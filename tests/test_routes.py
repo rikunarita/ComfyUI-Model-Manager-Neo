@@ -14,7 +14,7 @@ Rust pipeline is now the only engine. These tests pin:
   reason — never a silent fallback (there is no other engine any more);
 * the startup ``.tmp``/``.corrupt`` cleanup sweep.
 
-Cross-engine compatibility with the OFFICIAL zipnn lives in the official interoperability gate CI gate
+Cross-engine compatibility with the OFFICIAL zipnn lives in the official interoperability gate
 (``scripts/cross_validation/official_cross.py`` against pip zipnn 0.5.4) — the transition-
 era legacy-path parity tests were retired together with the legacy path.
 """

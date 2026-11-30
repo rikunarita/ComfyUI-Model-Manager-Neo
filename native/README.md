@@ -382,7 +382,7 @@ cargo-zigbuild 0.23.4 で確認）。macOS 成果物は macOS 上でビルドし
 2026-09-24）の逐条移植で、出力バイトは移行期の ゴールデン差分が C プリビルド
 .so と**バイト単位で一致**することを実証済みです（9,880/9,880 — 証跡は
 `scripts/bench/results/golden_diff.json` にコミット。プリビルト配布 以降の公式互換の
-機械証明は official interoperability gate クロス検証〔native.yml integration・pip zipnn 0.5.4〕が担います）。
+機械証明は公式相互運用ゲートのクロス検証〔native.yml integration・pip zipnn 0.5.4〕が担います）。
 **unsafe はフォーマット中核（znn-codec 範囲）でゼロ**。safetensors パイプライン の追加は
 `safetensors_io::StContainer::open` の **read-only mmap 1 箇所のみ**
 （memmap2 の安全境界。SAFETY コメント付きでレビュー済み — 選定された
@@ -403,7 +403,7 @@ fuzz-long のフルケース・コンパニオン）で常設していました�
   9,880/9,880・付録 C クラス 495/495 安全処理）。スクリプト本体
   （`golden_diff.py`）と駆動用の `znn-cli batch` は git 履歴から復元できます
   （`znn-cli` クレート自体も計画完了後の整理でワークスペースから削除済み）。
-- 退役後の公式 ZipNN 互換の機械証明は **official interoperability gate クロス検証**（native.yml
+- 退役後の公式 ZipNN 互換の機械証明は**公式相互運用ゲートのクロス検証**（native.yml
   integration・ubuntu セル）: pip の**公式 zipnn 0.5.4** をランナーで
   ソースビルドし、「Neo(Rust) 圧縮 → 公式解凍」「公式圧縮 → Neo 解凍」+
   テンソルブロブ parity を毎 push で実行します（`scripts/cross_validation/official_cross.py`）。

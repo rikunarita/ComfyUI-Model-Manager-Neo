@@ -1,4 +1,4 @@
-"""official interoperability gate interop gate (the safetensors pipeline onward): Neo ⇄ OFFICIAL zipnn 0.5.4.
+"""Official interoperability gate (the safetensors pipeline onward): Neo ⇄ OFFICIAL zipnn 0.5.4.
 
 Runs against a pip-installed ``zipnn==0.5.4`` (the upstream release the
 vendored copy mirrors — this script is the mechanical proof that they
@@ -417,7 +417,7 @@ def main() -> int:
     missing = [m for m in ("torch", "safetensors", "zipnn") if not _have(m)]
     if missing:
         print(
-            f"official interoperability gate SKIP: missing pip packages {missing} "
+            f"official interoperability gate SKIPPED: missing pip packages {missing} "
             f"(pip install zipnn==0.5.4 torch safetensors)"
         )
         return 0
@@ -429,7 +429,7 @@ def main() -> int:
         version = _pkg_version("zipnn")
     except Exception:
         version = getattr(zipnn, "__version__", "?")
-    print(f"official interoperability gate official cross-validation against pip zipnn {version}")
+    print(f"official interoperability gate: cross-validating against pip zipnn {version}")
 
     tmp = args.keep_tmp or tempfile.mkdtemp(prefix="mmneo-crossval-")
     os.makedirs(tmp, exist_ok=True)

@@ -67,7 +67,7 @@
   [`Plan.md`](Plan.md) §1 を正とします（2026-11-05 に文書化）。
 - **Rust テスト配置**: 単体 = インライン `#[cfg(test)]`（private 到達可）、
   統合 = `native/crates/znn-codec/tests/`（公開 API のみ）、敵対的 = `fuzz/`。
-  差分テストハーネス（旧 `scripts/diff` 系）は プリビルト配布 で退役し、official interoperability gate 公式クロス検証が
+  差分テストハーネス（旧 `scripts/diff` 系）は プリビルト配布 で退役し、公式相互運用ゲートのクロス検証が
   恒久ゲートです。
 - **push 前検証は「native 成果物あり」と「なし」の両方で pytest を実行**:
   ci.yml = なし、native.yml = あり。「なし」の再現は
@@ -656,10 +656,10 @@ SHA-256 端到端完全性検証を新設）、**メモリ効率**（圧縮ピ�
   （10 Hz ポーリング・GIL 非接触・catch_unwind・完了の権威シグナルは
   outcome レコード）、ws イベント / stats 形状のゴールデン互換、起動時の
   `.tmp` クリーンアップ（15 分の年齢ガード）。公式 pip zipnn 0.5.4 との
-  双方向クロス検証ゲート（official interoperability gate）を CI に新設。圧縮ピークRAM / データ完全性検証 / 起動時可用性 達成。
+  双方向クロス検証ゲート（公式相互運用ゲート）を CI に新設。圧縮ピークRAM / データ完全性検証 / 起動時可用性 達成。
 - **デルタ圧縮 + バッチプリミティブ（2026-09-25）**: 両側 mmap +
   1 MiB ストリーミング XOR（デルタピークRAM = ピーク 1 GB 未満・匿名域 O(チャンク)）、
-  公式 streaming コンテナ連鎖形式（公式解凍側が 100 % 受理することを official interoperability gate-D で
+  公式 streaming コンテナ連鎖形式（公式解凍側が 100 % 受理することを公式相互運用ゲート D で
   実証）、`.neo-delta.json` サイドカー + `ftSha256` インライン検証、
   `walk_models` / `move_with_sidecars`（Python 現行とのゴールデン parity・
   GIL 解放をテストで機械固定）。Cコア既知欠陥 = 付録 C の SEGFAULT クラス 3/3 が
@@ -671,7 +671,7 @@ SHA-256 端到端完全性検証を新設）、**メモリ効率**（圧縮ピ�
   `znn_neo_extended` マーカー、`/zipnn/inspect` ルート、UI（dtype 内訳・
   Neo バッジ・確認ダイアログ・i18n×3）、相互運用マトリクスの 5 文書化。
   公式 zipnn は Neo 帯を `ValueError: Unsupported Dtype N` で明示拒否
-  （静かな破損ゼロ — official interoperability gate E 系で CI 固定）。互換帯の出力バイト同一を維持
+  （静かな破損ゼロ — 公式相互運用ゲート E 系で CI 固定）。互換帯の出力バイト同一を維持
   （golden differential quick 1,121/1,121）。
 - **スキャン / インデックス / ハッシュ / 更新伝播（2026-09-27）**:
   Rust 並列 walk（os.scandir 意味論の忠実移植 + ゴールデン parity）、
@@ -713,7 +713,7 @@ SHA-256 端到端完全性検証を新設）、**メモリ効率**（圧縮ピ�
   `MM_NATIVE` 撤去（単一経路化 — 読み取り系のレジリエンス経路のみ
   Python フォールバックを維持する設計判断を記録）、`publish-native-bin`
   配布機構（main 専用・成果物の content 分類・`git add -f`・bot コミットは
-  再トリガーされずループ不可）、golden differential / native-diff の退役（official interoperability gate が恒久ゲート・
+  再トリガーされずループ不可）、golden differential / native-diff の退役（公式相互運用ゲートが恒久ゲート・
   証跡 JSON は残置）、v0.3.0 のバージョン同期 + web 再ビルド、
   README×2 / USAGE×3 の全面改訂（フォーク元 2.8.5 との差分を一次照合し
   「Backend & engine」差分表を新設）、純標準ライブラリの `python3 -S` による
@@ -785,7 +785,7 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
 - **工程 4（CI 拡張）**: abi3-import 4 セル・size-budget（found 8 ハード +
   本別 5/10 MB ハード + 合計 40 MB 目安（超過は warning のみ・ユーザ決定））・
   publish 8 エントリ（ディレクトリタグ優先のステージング・bare `.pyd` 拒否）・ubuntu の t integration セル（3.15.0-rc.2t × フル pytest（ubuntu のみ・他 OS は import smoke）・
-  torch / tsc / official interoperability gate の脚は GIL セル限定へ条件変更）。
+  torch / tsc / 公式相互運用ゲートの脚は GIL セル限定へ条件変更）。
 - **工程 5（文書・バッジ）**: README×4・USAGE×4・native/README・pgo README・
   配布計画の状態更新。
 - **決定事項（合計サイズ目安と 3.15 系）**: 合計サイズ 40 MB・目安化（ユーザ決定）、
@@ -870,7 +870,7 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
   pytest 225 passed（native 成果物 + torch あり・2026-10-03 実測）・
   ci.yml 相当（成果物なし）では成果物依存テストが設計どおり skip。
-- **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**official interoperability gate（公式 zipnn 0.5.4 との
+- **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
   双方向クロス検証）が恒久の互換性ゲート**。
 - **ツールチェーン**: CI は Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
   mypy（pyproject 統合）/ uv。Python floor 3.12・CI の解釈系セルは
@@ -1492,7 +1492,7 @@ exclude は「公開 24 h 以内の版をセキュリティ都合で即日入れ
 ci.yml への 2026-10-07 導入（630e6bd）から **24 日 clean**（≥2 週の展開条件を満たす）→
 native.yml の 8 つの `uv pip install` ステップへ `UV_MALWARE_CHECK: "1"` を展開
 （cross toolchain ×2 / loader regression / maturin ×2 / python test deps / torch cross-check /
-zipnn official interoperability gate）。先頭ブロックに完全な rollback 規程コメント、他 7 箇所は参照 1 行。
+zipnn 公式相互運用ゲート）。先頭ブロックに完全な rollback 規程コメント、他 7 箇所は参照 1 行。
 **zizmor ignore 行番号を規程どおり更新**（env 挿入で native.yml が +25 行シフト;
 cache-poisoning 11 件のうち 483→496 / 496→509 / 597→612 / 610→625 / 844→861 / 992→1015 /
 1086→1109 / 1098→1121、136/285/299 は不変）。更新前の `zizmor --offline` 再実行で 7 件が
