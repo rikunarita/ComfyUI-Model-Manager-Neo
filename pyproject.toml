@@ -146,8 +146,13 @@ ignore = [
 # pytest asserts ARE the test idiom (S101); the auth-store fixtures pass
 # literal `password=`/`token=` arguments by nature of what they test (S106);
 # /tmp scratch paths in tests are sandboxed by pytest's tmp fixtures or
-# deliberate (S108).
-"tests/*" = ["S101", "S106", "S108"]
+# deliberate (S108). S603/S607: the tests that exercise the repository's OWN
+# bash tooling (scripts/build-native.sh) must execute it, and `bash` is
+# resolved from PATH on purpose — the CI images and the documented manual
+# procedure invoke it the same way (a hard-coded /bin/bash would not exist on
+# every supported host). No untrusted input reaches those calls: the argv is
+# built from the literal target table in the test module.
+"tests/*" = ["S101", "S106", "S108", "S603", "S607"]
 # The PGO training harness and the official-zipnn cross-validation gate
 # are plain-stdlib scripts whose in-run verification mechanism IS `assert`
 # (no pytest on those paths — train.py must stay stdlib-only by design).

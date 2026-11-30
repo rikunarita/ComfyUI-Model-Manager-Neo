@@ -169,6 +169,16 @@ def test_platform_tag_mapping(monkeypatch):
         (("Windows", "ARM64"), "windows-arm64"),
         (("Windows", "arm64"), "windows-arm64"),
         (("Windows", "aarch64"), "windows-arm64"),
+        # Casing is not guaranteed: the loader lowercases platform.machine(),
+        # so every spelling Windows/Python has been seen to report must map.
+        (("Windows", "AARCH64"), "windows-arm64"),
+        (("Windows", "Arm64"), "windows-arm64"),
+        (("Windows", "X86_64"), "windows-x86_64"),
+        (("Linux", "AARCH64"), "linux-aarch64"),
+        (("Darwin", "ARM64"), "macos-universal2"),
+        # 32-bit / exotic architectures have no prebuilt support.
+        (("Windows", "ARMv7"), None),
+        (("Windows", "x86"), None),
         (("Darwin", "arm64"), "macos-universal2"),
         (("Darwin", "x86_64"), "macos-universal2"),
         (("Plan9", "mips"), None),
@@ -474,3 +484,96 @@ def test_diagnostics_reports_free_threaded(monkeypatch):
     diag = native.diagnostics()
     assert diag["freeThreaded"] is False
     assert diag["platformTag"] == "linux-x86_64"
+
+
+def _stage_fake_core(root, tag, *, api_version=6, marker="staged"):
+    """Write a loadable ``mm_core`` shim into ``root/native/native-bin/<tag>/``.
+
+    Windows' ``<tag>`` / ``<tag>t`` split rides on the DIRECTORY name only
+    (``mm_core.pyd`` is the one file name both flavours use — PEP 803 keeps the
+    plain suffix), so the shim's ``MARKER`` is how a test proves WHICH
+    directory the loader actually imported from. A ``.py`` module is used
+    because it imports on every host; the loader's contract (tag directory ->
+    ``sys.path`` -> import ``mm_core`` -> ``api_version`` handshake -> origin
+    guard) is identical for a ``.py`` shim and a real ``.pyd``.
+    """
+    bin_dir = root / "native" / "native-bin" / tag
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    shim = (
+        f"MARKER = {marker!r}\n"
+        "\n"
+        "def api_version():\n"
+        f"    return {api_version}\n"
+        "\n"
+        "def core_version():\n"
+        "    return '0.0.0+test'\n"
+    )
+    (bin_dir / "mm_core.py").write_text(shim, encoding="utf-8")
+    return bin_dir
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "version", "free_threaded", "tag"),
+    [
+        # Windows ARM64: the GIL interpreter must take windows-arm64 ...
+        ("Windows", "ARM64", (3, 12, 7), False, "windows-arm64"),
+        ("Windows", "ARM64", (3, 14, 0), False, "windows-arm64"),
+        # ... and the free-threaded one windows-arm64t.
+        ("Windows", "ARM64", (3, 15, 0), True, "windows-arm64t"),
+        # The x86_64 family answers to itself (regression).
+        ("Windows", "AMD64", (3, 12, 7), False, "windows-x86_64"),
+        ("Windows", "AMD64", (3, 15, 0), True, "windows-x86_64t"),
+    ],
+)
+def test_windows_flavour_picks_its_own_directory(tmp_path, monkeypatch, system, machine, version, free_threaded, tag):
+    """The ``<tag>`` / ``<tag>t`` split must be resolved by the DIRECTORY.
+
+    Both Windows flavours ship a file literally named ``mm_core.pyd``; only the
+    tag directory separates them, so a loader that picked the wrong one would
+    hand a free-threaded interpreter the plain abi3 binary (which CPython
+    refuses to load) — and vice versa. This pins the directory that ``load()``
+    imports from, per architecture AND per flavour.
+    """
+    import platform
+
+    native = _fresh_native()
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    _force_interpreter(monkeypatch, version=version, free_threaded=free_threaded)
+    assert native.platform_tag() == tag
+
+    # Stage BOTH halves of the family with distinct markers, so importing the
+    # wrong directory cannot pass by accident.
+    base = tag[:-1] if tag.endswith("t") else tag
+    _stage_fake_core(tmp_path, base, marker=f"{base}-shim")
+    _stage_fake_core(tmp_path, base + "t", marker=f"{base}t-shim")
+    _point_extension_at(tmp_path)
+
+    assert native.load() is True, native.reason()
+    core = native.core()
+    assert core is not None
+    assert f"{tag}-shim" == core.MARKER, core.MARKER
+    assert str(core.__file__).replace("\\", "/").endswith(f"native-bin/{tag}/mm_core.py")
+
+
+def test_free_threaded_below_floor_never_falls_back_to_the_gil_directory(tmp_path, monkeypatch):
+    """A free-threaded 3.13/3.14 must NOT silently load ``<tag>/mm_core.pyd``.
+
+    The GIL artifact cannot be imported by a free-threaded build, so serving it
+    would turn an actionable "no artifact for this interpreter" reason into an
+    import failure deep inside a task. ``load()`` must refuse with the floor
+    reason even though a perfectly loadable shim sits in the GIL directory.
+    """
+    import platform
+
+    native = _fresh_native()
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    _force_interpreter(monkeypatch, version=(3, 14, 0), free_threaded=True)
+    assert native.platform_tag() is None
+    _stage_fake_core(tmp_path, "windows-arm64", marker="gil-shim")
+    _point_extension_at(tmp_path)
+
+    assert native.load() is False
+    assert native.available() is False and native.core() is None
+    assert "abi3t requires 3.15+" in (native.reason() or "")

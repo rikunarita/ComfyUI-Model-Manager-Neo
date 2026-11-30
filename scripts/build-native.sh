@@ -188,7 +188,14 @@ build_macos_universal2() {
   local out_name="mm_core.abi3.so" tag="macos-universal2"
   local wheel_glob="mm_core-*-cp312-abi3-*universal2.whl" extract_suffix=".abi3.so"
   local -a pgo_flag=() feat=()
-  [[ "$PGO_TRAIN" -eq 1 ]] && pgo_flag=(--pgo) && log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  # Explicit `if` for the same reason as build_windows: a `[[ … ]] && A && B`
+  # chain is exempt from errexit only while it is not the list's last command,
+  # and this block sits immediately above the abi3t `if` / `log` — one edit
+  # away from becoming the trap. Keep the shape uniform across both builders.
+  if [[ "$PGO_TRAIN" -eq 1 ]]; then
+    pgo_flag=(--pgo)
+    log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  fi
   if [[ "$flavour" == "ft" ]]; then
     # abi3t (PEP 803), non-PGO. tool.maturin's features already
     # carry pyo3/extension-module, so the CLI only adds `ft` and drops the
