@@ -1,6 +1,6 @@
 """Loader for the Rust native core (``mm_core``).
 
-the baseline measurements scaffold of the native-core refresh: the heavy ZipNN/scan/hash
+The baseline measurements scaffolded the native-core refresh: the heavy ZipNN/scan/hash
 work moves into a Rust extension module that ships as
 **prebuilt binaries** under ``native/native-bin/<platform tag>/``. Loading is
 deliberately dumb and side-effect free — platform detection, one ``sys.path``
@@ -8,7 +8,7 @@ entry, one ``import``, one version check. **No compilation, no pip, no
 network**; when anything does not line up, the module simply
 reports ``available() is False`` plus a human-readable ``reason()``.
 
-the prebuilt distribution removed the ``MM_NATIVE`` transition switch: the prebuilt core under
+The prebuilt distribution removed the ``MM_NATIVE`` transition switch: the prebuilt core under
 ``native-bin/`` is the SINGLE native path (the vendored C core and its Python
 frontends are gone). ``load()`` never raises — when the binary is missing or
 the handshake fails it reports ``available() is False`` plus a human-readable
@@ -16,7 +16,7 @@ the handshake fails it reports ``available() is False`` plus a human-readable
 fail with that reason (there is no other engine), while resilient read paths
 (scan / header / hashes) keep their pure-Python fallbacks.
 
-The abi3t work (2026-10) added the interpreter-FLAVOUR routing on top of that
+The abi3t work added the interpreter-FLAVOUR routing on top of that
 contract: free-threaded CPython 3.15+ is served by the ``<tag>t`` abi3t
 artifacts (PEP 803 — a free-threaded build cannot load the plain abi3
 binaries), GIL builds stay on ``<tag>`` (abi3-py312 floor), and interpreters

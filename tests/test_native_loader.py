@@ -6,7 +6,7 @@ Written against the loader's public surface: ``platform_tag`` / ``load`` /
 / ``diagnostics`` — plus, since the abi3t work (2026-10), the interpreter-flavour
 surface ``is_free_threaded`` / ``tag_rejection_reason`` (abi3t ``<tag>t``
 routing and the GIL-3.12 / free-threaded-3.15 floor guards). The prebuilt distribution removed
-the ``MM_NATIVE`` switch: ``load()`` never raises, it reports
+The prebuilt distribution removed the ``MM_NATIVE`` switch: ``load()`` never raises, it reports
 ``available() is False`` + ``reason()``, and the ZipNN routes turn that into
 their actionable error (covered in test_routes).
 The loader caches its attempt in module state, so every test reloads

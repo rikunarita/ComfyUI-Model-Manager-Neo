@@ -1,7 +1,7 @@
 """the prebuilt distribution: the distribution invariants — single path, version sync,
 licence inheritance, no third_party residue.
 
-the prebuilt distribution completes the migration: the vendored C core (``third_party/``) and
+The prebuilt distribution completes the migration: the vendored C core (``third_party/``) and
 the ``MM_NATIVE`` switch are gone, the prebuilt ``mm_core`` under
 ``native/native-bin/`` is the single engine, and the release is PREPARED by
 synchronising the version across pyproject / package.json / web/version.yaml

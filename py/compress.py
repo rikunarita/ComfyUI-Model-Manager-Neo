@@ -15,7 +15,7 @@ layout) and a tensor whose compressed form is not smaller is stored untouched â€
 so ``<base>.znn.safetensors`` files stay readable by the official ZipNN tools
 within the compatibility band.
 
-the prebuilt distribution removed the transition-era dual path: there is no vendored C core, no
+The prebuilt distribution removed the transition-era dual path: there is no vendored C core, no
 source build, no pip cascade and no ``MM_NATIVE`` switch any more. The prebuilt
 ``mm_core`` under ``native/native-bin/<platform tag>/`` is the single engine;
 when it cannot load (an unsupported platform, a broken installation) the ZipNN
