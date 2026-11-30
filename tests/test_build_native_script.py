@@ -21,6 +21,7 @@ by failing for an unrelated reason (e.g. a missing toolchain later on).
 from __future__ import annotations
 
 import os
+import platform
 import shutil
 import subprocess
 
@@ -44,6 +45,28 @@ TARGETS = [
 ]
 
 
+def _bash_executable() -> str:
+    """Find real Bash, never Windows System32's WSL launcher."""
+    candidates = [shutil.which("bash")]
+    if os.name == "nt":
+        for variable in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+            root = os.environ.get(variable)
+            if root:
+                candidates.extend(
+                    [
+                        os.path.join(root, "Git", "bin", "bash.exe"),
+                        os.path.join(root, "Programs", "Git", "bin", "bash.exe"),
+                    ]
+                )
+    for path in candidates:
+        if path and os.path.isfile(path) and "system32" not in path.lower().replace("/", chr(92)).split(chr(92)):
+            return path
+    pytest.skip("Git Bash is required (the Windows WSL launcher is not a native shell)")
+
+
+BASH = _bash_executable()
+
+
 def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Invoke the script with a minimal env (no inherited toolchain overrides)."""
     base_env = {
@@ -54,7 +77,7 @@ def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
         **(env or {}),
     }
     return subprocess.run(
-        ["bash", str(SCRIPT), *args],
+        [BASH, str(SCRIPT), *args],
         capture_output=True,
         text=True,
         timeout=120,
@@ -65,7 +88,7 @@ def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedP
 
 def test_script_is_executable_and_bash_syntax_clean():
     assert SCRIPT.exists()
-    proc = subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True, text=True, timeout=60)
+    proc = subprocess.run([BASH, "-n", str(SCRIPT)], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
 
 
@@ -153,7 +176,7 @@ def test_windows_targets_are_refused_off_windows(target: str):
 
 
 def test_macos_target_is_refused_off_macos():
-    if os.uname().sysname == "Darwin":
+    if platform.system() == "Darwin":
         pytest.skip("this is the guard for non-macOS hosts")
     proc = _run("--target", "macos-universal2")
     assert proc.returncode == 1
@@ -217,7 +240,6 @@ def _last_statement(body: str) -> str:
     return lines[-1] if lines else ""
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is required")
 def test_target_table_covers_every_shipped_tag():
     """The script's case table and the documented 10-artifact shape agree."""
     text = SCRIPT.read_text(encoding="utf-8")

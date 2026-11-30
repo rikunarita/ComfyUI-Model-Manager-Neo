@@ -54,3 +54,6 @@ default = ["watch"]
 # `watch_roots` (notify + notify-debouncer-full directly —
 # extended-notify is NOT used).
 watch = ["dep:notify", "dep:notify-debouncer-full"]
+
+[lints]
+workspace = true

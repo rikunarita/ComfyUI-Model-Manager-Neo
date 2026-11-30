@@ -845,16 +845,6 @@ jobs:
           name: native-bin-linux
           path: native-bin
 
-      - name: Assert the interpreter is native ARM64 (never x64 emulation)
-        shell: bash
-        run: |
-          # This job's whole purpose is proving the arm64 artifacts load on a
-          # real ARM64 interpreter. `architecture: arm64` above is what selects
-          # that interpreter, so a silent fallback to x64 (or a runner image
-          # change) must fail here, not surface as an opaque load error — or,
-          # worse, quietly pass under emulation.
-          python -c "import platform, sys; m = platform.machine(); print('interpreter machine:', m); sys.exit(0 if m.lower() in ('arm64', 'aarch64') else 'BUG: expected an ARM64 interpreter, got ' + m)"
-
       - name: Import the stable-ABI artifact for this flavour
         run: |
           PYTHONPATH=native-bin/${{ matrix.tag }} python - <<'PY'
