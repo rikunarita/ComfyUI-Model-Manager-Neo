@@ -90,6 +90,6 @@ rules:
       - native.yml:723 # Swatinem/rust-cache (native-build-windows-arm64) — new 2026-11-28; same mitigation
       - native.yml:737 # astral-sh/setup-uv (native-build-windows-arm64) — new 2026-11-28; same mitigation
       - native.yml:1069 # astral-sh/setup-uv (integration) — enable-cache conditional
-      - native.yml:1223 # Swatinem/rust-cache (fuzz-smoke)
-      - native.yml:1317 # Swatinem/rust-cache (pgo-measure)
-      - native.yml:1329 # astral-sh/setup-uv (pgo-measure)
+      - native.yml:1227 # Swatinem/rust-cache (fuzz-smoke)
+      - native.yml:1321 # Swatinem/rust-cache (pgo-measure)
+      - native.yml:1333 # astral-sh/setup-uv (pgo-measure)

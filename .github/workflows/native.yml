@@ -1129,11 +1129,15 @@ jobs:
           UV_MALWARE_CHECK: "1" # MAL-block expansion — rollback rule: see the native-build-linux toolchain step
         run: # markdownify + pillow are module-level imports of py/information.py, which
           # py/search.py (and therefore the aiohttp migration mock tests) pulls in.
-          # On the 3.15t cell, pillow DOES ship cp315t wheels while aiohttp and
-          # pyyaml do not (PyPI surveyed 2026-10-03) — they
-          # build from sdist on the runner (gcc); their C dependencies
-          # (multidict/yarl/propcache) have cp315t wheels, frozenlist/aiosignal
-          # ship pure-python fallbacks.
+          # On the ubuntu 3.15t cell, pillow DOES ship cp315t wheels while aiohttp
+          # and pyyaml did not when surveyed (PyPI, 2026-10-03) — they build from
+          # sdist on the runner (gcc); their C dependencies (multidict/yarl/
+          # propcache) have cp315t wheels, frozenlist/aiosignal ship pure-python
+          # fallbacks. The Windows ARM64 3.15t cell needs none of that reasoning:
+          # measured 2026-11-30 (run 46445656066) uv resolved 26 prebuilt wheels
+          # in 439 ms — aiohttp 3.14.5, multidict 7.2.1, propcache 0.5.4,
+          # yarl 1.25.1 — so nothing compiles there. Keep the list identical
+          # across cells anyway: the suite must see the same environment.
           uv pip install --system pytest pytest-asyncio aiohttp pyyaml requests pillow markdownify
 
       # Ubuntu-only extras: torch + safetensors drive the REFERENCE-WRITER
