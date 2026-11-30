@@ -44,7 +44,10 @@ native-bin/
   ディレクトリ名 `<tag>` / `<tag>t` だけが担います）。
 - サイズ予算: **1 バイナリ ≤ 5 MB = ハード上限**（macOS universal2 は
   per‑arch スライス判定・fat ファイルは ≤ 10 MB）、**10 本合計 ≤ 40 MB =
-  目安**（超過は warning のみで run はブロックしない）。
+  目安**（超過は warning のみで run はブロックしない）。現行の出荷構成は
+  **43,761,800 B（約 41.7 MiB）で目安を約 1.82 MB 超過**しています
+  （内訳は native.yml `size-budget` の job summary。最大の要因は macOS
+  universal2 fat 2 本 = 各 6,763,312 / 6,763,536 B。ハード上限は全て緑）。
   CI の `size-budget` ジョブが毎 run でゲートし、10 本すべての存在
   （5 abi3 + 5 abi3t の形状契約）も検査します（FAT_MAGIC を content 判定
   するためディレクトリ断片が失われても堅牢）。

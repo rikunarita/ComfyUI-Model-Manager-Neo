@@ -28,7 +28,9 @@
 #                  doubled 10 MB file budget), all 10 artifacts present (the
 #                  shape contract: 5 abi3 + 5 abi3t) and the 40 MB total
 #                  GUIDELINE (an overage warns in the job summary,
-#                  it does not block the run)
+#                  it does not block the run — the shipped set currently
+#                  measures ~41.7 MB, i.e. the guideline is exceeded and the
+#                  per-binary gate is what is enforced)
 #
 # Permanent quality gates:
 #   fuzz-smoke     ASan cargo-fuzz smoke (7 targets x 60 s, ASan)
@@ -927,6 +929,12 @@ jobs:
     # green. The measured total is recorded in the job summary on EVERY run
     # (the trend is tracked as a follow-up). The old 20 MB hard total is physically
     # unreachable with 8 binaries (the 4 abi3 ones alone measured 18.1 MB).
+    # CURRENT REALITY (measured, run 46445656066): the ten binaries total
+    # 43,761,800 B, i.e. the 40 MB guideline is exceeded by 1,818,760 B (~4 %).
+    # The ARM64 pair added 6,932,480 B. The guideline stays advisory and the
+    # per-binary 5 MB gate (all ten pass) remains the enforced limit; this note
+    # exists so the overage is never silently ignored (user decision
+    # 2026-10-03 keeps it non-blocking, docs state the measured value).
     runs-on: ubuntu-latest
     needs:
       [native-build-linux, native-build-macos, native-build-windows, native-build-windows-arm64]

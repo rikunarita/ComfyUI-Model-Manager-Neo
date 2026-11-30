@@ -318,18 +318,18 @@ readelf・lipo 等の無い環境でも
 
 ### 検証状況（初回計測 完了、2026-09-23、native.yml @ 81854f5 全ジョブ緑）
 
-| ターゲット            | ビルド経路                                                                                        | 検証結果                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| linux-x86_64          | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル + CI 緑。import 疎通: CPython **3.10 / 3.11 / 3.13**（410,416 B）                           |
-| linux-aarch64         | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル（readelf で AArch64 + GLIBC≤2.28 確認）+ CI 緑（383,824 B）                                 |
-| windows-x86_64 (MSVC) | maturin（windows-latest）                                                                         | CI 緑。import 疎通: CPython 3.11（163,840 B、`mm_core.pyd`）                                         |
-| macos-universal2      | maturin universal2 = 両 arch + lipo                                                               | CI 緑。lipo: x86_64+arm64、import 疎通: CPython 3.11 arm64（666,032 B）                              |
-| linux-x86_64t         | cargo zigbuild `--no-default-features --features extension-module,ft`（非 PGO — abi3t v1 の決定） | CI 緑（import 疎通 = 3.15 final GIL + フリースレッドの両フレーバ）                                   |
-| linux-aarch64t        | 同上（クロス・非 PGO）                                                                            | CI 緑                                                                                                |
-| macos-universal2t     | maturin `--no-default-features --features ft` universal2（非 PGO）                                | CI 緑（lipo + 両フレーバ import 疎通）                                                               |
-| windows-x86_64t       | maturin `--no-default-features --features ft`（非 PGO）                                           | CI 緑（`mm_core.pyd` — PEP 803 も Windows の拡張子は変えない。GIL 版と `<tag>t` ディレクトリで分離） |
-| windows-arm64 (MSVC)  | maturin（windows-11-vs2026-arm）                                                                  | **CI 初回実走待ち**（PE machine = ARM64 をネイティブ検証する `verify_native_binary.py` 済み）        |
-| windows-arm64t        | maturin `--no-default-features --features ft`（非 PGO・ARM64 ホスト）                             | **CI 初回実走待ち**（GIL + フリースレッド両 flavour の import スモークを同一 job に同梱）            |
+| ターゲット            | ビルド経路                                                                                        | 検証結果                                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| linux-x86_64          | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル + CI 緑。import 疎通: CPython **3.10 / 3.11 / 3.13**（410,416 B）                                                          |
+| linux-aarch64         | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル（readelf で AArch64 + GLIBC≤2.28 確認）+ CI 緑（383,824 B）                                                                |
+| windows-x86_64 (MSVC) | maturin（windows-latest）                                                                         | CI 緑。import 疎通: CPython 3.11（163,840 B、`mm_core.pyd`）                                                                        |
+| macos-universal2      | maturin universal2 = 両 arch + lipo                                                               | CI 緑。lipo: x86_64+arm64、import 疎通: CPython 3.11 arm64（666,032 B）                                                             |
+| linux-x86_64t         | cargo zigbuild `--no-default-features --features extension-module,ft`（非 PGO — abi3t v1 の決定） | CI 緑（import 疎通 = 3.15 final GIL + フリースレッドの両フレーバ）                                                                  |
+| linux-aarch64t        | 同上（クロス・非 PGO）                                                                            | CI 緑                                                                                                                               |
+| macos-universal2t     | maturin `--no-default-features --features ft` universal2（非 PGO）                                | CI 緑（lipo + 両フレーバ import 疎通）                                                                                              |
+| windows-x86_64t       | maturin `--no-default-features --features ft`（非 PGO）                                           | CI 緑（`mm_core.pyd` — PEP 803 も Windows の拡張子は変えない。GIL 版と `<tag>t` ディレクトリで分離）                                |
+| windows-arm64 (MSVC)  | maturin（`windows-11-vs2026-arm`・非 PGO）                                                        | CI 緑（run `46445656066`）。PE machine `0xaa64` 検証 + import 疎通 3.12/3.14 + abi3-import 2 セル + integration 1 セル。3,467,776 B |
+| windows-arm64t        | maturin `--no-default-features --features ft`（非 PGO・ARM64 ホスト）                             | CI 緑（run `46445656066`）。PE machine 検証 + GIL/フリースレッド両 flavour の import スモーク + abi3-import 2 セル。3,464,704 B     |
 
 **2026-10-03 以降の検証マトリクス**: floor 3.12 化により
 abi3 の CI 検証解釈系は **3.12 / 3.14**（上表 GIL 行の 3.10 / 3.11 / 3.13 は旧 floor
