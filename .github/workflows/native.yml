@@ -752,7 +752,14 @@ jobs:
 
       - name: Import smoke (CPython 3.12, ARM64 host)
         run: |
-          python -c "import platform; print('host machine:', platform.machine())"
+          # The runner is an ARM64 host, and every artifact below is a native
+          # aarch64 build: assert the ARCHITECTURE rather than printing it. An
+          # x64 interpreter silently substituted by setup-python (or a runner
+          # image change) would either fail the import with an opaque
+          # "not a valid Win32 application" or, worse, pass under emulation
+          # against a cross-built binary — both of which must fail HERE with a
+          # message that names the real cause.
+          python -c "import platform, sys; m = platform.machine(); print('host machine:', m); sys.exit(0 if m.lower() in ('arm64', 'aarch64') else 'BUG: expected an ARM64 interpreter, got ' + m)"
           PYTHONPATH=native/native-bin/windows-arm64 python -c "import mm_core; print('abi3 import OK (windows-arm64):', mm_core.api_version(), mm_core.core_version())"
 
       # abi3t (non-PGO). Host 3.15 final (GIL build — the abi3t flavour is
@@ -837,6 +844,16 @@ jobs:
         with:
           name: native-bin-linux
           path: native-bin
+
+      - name: Assert the interpreter is native ARM64 (never x64 emulation)
+        shell: bash
+        run: |
+          # This job's whole purpose is proving the arm64 artifacts load on a
+          # real ARM64 interpreter. `architecture: arm64` above is what selects
+          # that interpreter, so a silent fallback to x64 (or a runner image
+          # change) must fail here, not surface as an opaque load error — or,
+          # worse, quietly pass under emulation.
+          python -c "import platform, sys; m = platform.machine(); print('interpreter machine:', m); sys.exit(0 if m.lower() in ('arm64', 'aarch64') else 'BUG: expected an ARM64 interpreter, got ' + m)"
 
       - name: Import the stable-ABI artifact for this flavour
         run: |
