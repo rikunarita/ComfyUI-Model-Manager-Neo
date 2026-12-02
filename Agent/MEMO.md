@@ -42,9 +42,10 @@
 - **上流 zipnn への issue は起票しない**: C コアのメモリ安全欠陥は Neo 実装内で
   完全に修正し、回帰テストで固定することで担保します（証跡は BENCH §6.4）。
 - **バイナリサイズは目安で管理**: 1 本 ≤5 MB（fat binary は per-slice ≤5 MB・
-  ファイル ≤10 MB）、8 本合計 ≤40 MB（合計 40 MB 目安 — 超過は warning のみで
+  ファイル ≤10 MB）、10 本合計 ≤40 MB（合計 40 MB 目安 — 超過は warning のみで
   run はブロックしません）。CI のサイズゲートは早期警戒装置として維持し、
-  目安超過時はユーザ判断で上限を改定する運用です。
+  目安超過時はユーザ判断で上限を改定する運用です。現行 10 本は約 43.8 MB で
+  目安を約 4 % 超過（1 本あたりのハード上限は全て緑）。
 - **HTTP 層は Rust 化しない**: reqwest / axum / utoipa は不採用
   （実測根拠は §4.3）。
 - **extended-notify は導入しない**: notify + debouncer-full を直接採用
@@ -1746,3 +1747,151 @@ expected 11, but get 10` で失敗し profraw 0 件 → `llvm-profdata merge` �
   native-test ×4 が失敗していた）。→ run `46128116843`（head `3d7c5aa`）で native-test ×4 を
   含む全 job が success（`46125712945` の失敗から復帰）を確認済み。
 - 一時ワークフローは削除コミットで dev から除去（作業 3 §5.6-1）。
+
+## 22. セッション 2026-12-02 — Windows ARM64 配布（現行 Plan）の厳密精査: CI 赤 1 件・検証器の空振り 2 件を修正
+
+> 対象 = `Agent/Plan.md`（Windows ARM64 配布・表記整合・残件完全クローズ計画書）の
+> **実装そのもの**の再精査。誤修正を避けるため、各指摘は「一次証跡（実ファイル・
+> GitHub Actions API・実測ログ）→ 原因 → 最小差分」の順で確定させた。
+> dev tip = `2a173c4`（本セッション開始時）。
+
+### 起点: dev tip の native workflow は赤だった
+
+GitHub Actions API 実測（`/actions/runs?branch=dev`）:
+
+| run           | head      | native                                      | CI      | Security |
+| ------------- | --------- | ------------------------------------------- | ------- | -------- |
+| `46478278751` | `2a173c4` | **failure**                                 | success | success  |
+| `46456119829` | `ae4d387` | failure（別件・後述）                       | success | success  |
+| `46445656066` | `695ab82` | success（native/README に記録済みの緑 run） | success | success  |
+
+`46478278751` の失敗は native-test ×4（ubuntu / windows-latest /
+windows-11-vs2026-arm / macos-latest）の **cargo clippy** のみ。
+`native-build-*` / `abi3-import*` / `size-budget` / `integration` は全て緑で、
+**ARM64 のビルド・import・統合は実 runner で成立していた**（配布経路そのものは健全）。
+
+### 修正 1（ブロッカー）: znn-codec が workspace lints を継承して clippy が全滅
+
+- 原因: `2a173c4` が `native/crates/znn-codec/Cargo.toml` に `[lints] workspace = true`
+  を追加していた（commit message は Git Bash / ABI 断言の話のみで言及なし）。
+  workspace 方針は `clippy::pedantic = warn` + CI の `-D warnings` なので、
+  この 1 行で format core の pedantic 指摘 **449（lib）+ 625（lib-test）= 631 件**が
+  一斉に error 化した（rustc 1.100.1 で実測）。
+- 判断: format core の pedantic 採用は 600 件超の修正を伴う独立作業であり、
+  本セッションの範囲外。`1d037f1` 時点の状態（`[lints]` なし）へ戻し、
+  **同じ事故を繰り返さないための NOTE を Cargo.toml に残した**
+  （unsafe 規律は `src/lib.rs` の `#![deny(unsafe_code)]` が独立に担保している旨も明記）。
+- 検証: rustc 1.100.1（CI と同一）+ `cargo clippy --workspace --all-targets
+--all-features -- -D warnings` = 0 件、`cargo fmt --all -- --check` = 緑、
+  `cargo test --workspace --exclude mm-core` = 緑。
+
+### 修正 2（検証器の空振り・本命）: abi3t の Python DLL 検査が一切走っていなかった
+
+`scripts/verify_native_binary.py` の PE 検査は `python3\d*\.dll` で DLL 名を走査して
+いたが、**abi3t（PEP 803）の Windows フォワーダーは `python3t.dll`** であり
+（CPython `Python/dynload_win.c` の `_Py_CheckPython3t` が先読みする名前）、
+この regex は `t` 付き名称を 1 つも拾えない。結果:
+
+1. 実バイナリ `native/native-bin/windows-x86_64t/mm_core.pyd` は
+   `python3t.dll` を import しているのに、検証器のレポートは
+   `python_dll_imports: []`（＝空）で **合格**していた。
+2. したがって「バージョン付き Python DLL 参照は fail」という規則は
+   abi3t 成果物（`windows-x86_64t` / 新規 `windows-arm64t`）で**常に空振り**。
+   `python315t.dll` を引いていても検出できなかった。
+
+- 修正: 走査 regex を `python3[a-z0-9_]*\.dll` へ広げ、許容名を **flavour 依存**
+  （abi3 → `python3.dll` / abi3t → `python3t.dll`）にした。レポートに
+  `allowed_forwarder` を追加。実 artifact 2 本で「期待名を実際に検出している」
+  ことを pytest で固定（`windows-arm64` / `windows-arm64t` は main 公開後に自動で
+  同じ検査に入る）。
+- 副次効果: 逆方向の誤ステージ（abi3 バイナリを `<tag>t` に置く）も検出できる。
+
+### 修正 3（検証器の空振り・その 2）: 未知 tag / format 違いが「合格」していた
+
+`check_elf` は Linux 以外の tag で `expected = None` になり e_machine 比較を丸ごと
+スキップ、`check_macho` は `macos-universal2` 以外の tag では slice 検査に入らない。
+つまり **`verify_native_binary.py linux-x86 <macho>` も
+`verify_native_binary.py windows-arm64 <elf>` も ok を返していた**（実測）。
+CI の tag 打ち間違いが「その検査を無効化する」方向に倒れる fail-open。
+
+- 修正: base tag → 期待コンテナ形式の閉じた表（`_FORMAT_BY_BASE_TAG`）を導入し、
+  未知 tag・format 不一致は hard fail（`windows-*` は元から fail-closed だったので
+  3 形式すべてが同じ向きに揃った）。
+- 検証: 既存 40 テストは無変更で緑、追加した cross-format / typo tag ケースも緑。
+
+### 修正 4: zizmor の行スコープ ignore が 4 件ズレて HIGH 4 件が復活
+
+`2a173c4` は abi3-import ジョブから 10 行を削除したため、`.github/zizmor.yml` の
+行番号 ignore のうち後半 4 件（integration の setup-uv、fuzz-smoke の rust-cache、
+pgo-measure の rust-cache / setup-uv）が **10 行下を指したまま**になっていた。
+CI pin の zizmor **1.31.1** で実測: `zizmor --offline .github` =
+`63 findings (11 ignored, 48 suppressed, 4 high)`。Advanced-Security モードのため
+run は緑のまま、Security タブに HIGH 4 件が積まれる状態だった。
+
+- 修正: 13 件の行番号を現行 native.yml に一致させ（149/298/312/509/522/625/638/
+  728/742/1098/1256/1350/1362）、再発防止に
+  `tests/test_distribution.py::test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps`
+  を追加（ignore 一覧と `rust-cache@|setup-uv@` の実在行を機械比較）。
+- 検証: 修正後 `zizmor --offline .github` = **No findings to report (15 ignored, 48
+  suppressed)**。変異テスト（1 行だけ戻す）で新テストが FAILED することを確認。
+
+### 修正 5: size-budget の形状契約が「数だけ」だった
+
+`found -lt 10` は 11 本以上を許し、**10 本あれば中身が違っても通る**（例:
+`windows-arm64t` 欠落 + 余計な 1 本 = 10）。`<tag>` → 期待ファイル名
+（`.pyd` / `.abi3.so` / `.abi3t.so`）の完全一致検査に変更し、`-ne 10` に締めた。
+合成 artifact ツリーで 3 ケース（正常 / 誤命名 / ネストした LCA）を実測して確認。
+
+### 修正 6: その他の小さな実バグ
+
+- `scripts/build-native.sh`: `PYTHON="$(command -v python3 || command -v python)"`
+  は両方失敗時に **代入自体が非 0 → `set -e` が先に落ち、用意した診断文が出ない**
+  （実測: stderr 空のまま exit 1）。`|| true` を足して診断を生かした。
+- `native/crates/znn-codec/src/znn_tensor.rs`: `assert!(dtype == "F4" || true);`
+  = 恒真の死んだ断言（サブバイト 3 dtype はすべて 7 elems がバイト境界に乗らない）。
+  削除し、意図をコメントで残した。
+- `.github/workflows/native.yml`: `abi3-import-windows-arm64` は「ARM64 実機で
+  import する」ことが存在理由なのに **interpreter の arch 断言が無かった**
+  （`0905099` の断言は誤って linux 側ジョブに入り `2a173c4` で削除されていた）。
+  同ジョブへ `platform.machine()` 断言を戻した。あわせて integration の ARM64
+  2 セルに `architecture: arm64` を明示（他セルは空 → 従来どおり runner 既定）。
+- docs: README ×4 の「全 artifact ≤5 MB」は macOS universal2 fat（実測 6.4 MiB）と
+  矛盾していたため「per architecture slice ≤5 MB / fat ファイルは 10 MB」へ精密化。
+  MEMO §1.1 の恒久規程「8 本合計」→「10 本合計」（実出荷構成に同期）。Plan §3.4.2 の
+  「許容 Python import は常に `python3.dll`」も flavour 依存へ修正（修正 2 の記録）。
+
+### 追加したテスト（甘かった箇所の穴埋め）
+
+- `tests/test_build_native_script.py`: ARM64 ツールチェインガードを**文章検査から
+  挙動検査へ**（fake `uname`/`rustc`/`maturin` を PATH 先頭に置き、x64 host では
+  拒否・arm64 host では build へ進むことを両方向で固定）。`--pgo-train` の
+  「受理される側」、case 表の arch+flavour（`<tag>t` に `ft` が無いと abi3
+  バイナリを `t` ディレクトリへ入れてしまう）も固定。死んだ `_run` 呼び出しを削除。
+- `tests/test_native_loader.py`: `scripts/bench/front/cross_check.py` の
+  platform→tag 写像を loader と機械比較（`f63900e` で実際にズレた箇所）。
+- `tests/test_verify_native_binary.py`: closed tag 表・flavour 依存 forwarder・
+  **コミット済み実 artifact 全 8 本**を自身の tag で検証（ARM64 2 本は未公開のため
+  main 公開後に自動参加）。
+- 変異テストで捕捉力を実証: dispatch の `ft` 落とし = 2 件 FAIL、
+  `--pgo-train` 受理リスト削除 = 1 件 FAIL、rustc host ガード反転 = 4 件 FAIL、
+  cross_check の windows-arm64 削除 = 1 件 FAIL、zizmor 行番号 1 件戻し = 1 件 FAIL。
+
+### ゲート実測（本セッション、すべて緑）
+
+- `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets
+--all-features -- -D warnings` / `cargo test --workspace --exclude mm-core`
+- `pytest tests` = **365 passed, 5 skipped**（開始時 322 passed / 1 skipped）
+- `ruff check` / `ruff format --check` / `mypy`
+- `prettier --check`（README ×4・Plan・MEMO・native README・native.yml・zizmor.yml）
+- `zizmor --offline .github`（1.31.1 = CI pin）= 0 findings
+- `actionlint` = 既知の runner label 情報不足のみ（`windows-11-vs2026-arm` は
+  GitHub 公式ドキュメントに記載済みの実在ラベル）
+
+### 次アクション（ユーザ確認待ち）
+
+- 本セッションの修正は dev へ push 済み。**native / CI / Security の実走結果は
+  次ターンでユーザが要求した時点で確認**する（第 1.1 節「CI 実行結果の確認」規程）。
+- `native-bin` の 10 本化（`windows-arm64` / `windows-arm64t` の実バイナリ）は
+  main push の `publish-native-bin` が行う。dev のままだと
+  `tests/test_verify_native_binary.py` の実 artifact 4 セルと
+  `test_native_loader.py` の ARM64 実体セルは skip のまま（意図どおり）。

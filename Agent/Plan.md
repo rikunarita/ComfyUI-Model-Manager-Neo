@@ -319,9 +319,17 @@ capability probe が失敗した項目は、実装を進めずに「未対応」
 - `windows-arm64` / `windows-arm64t` の base tag は `windows-arm64`
 - PE machine は `IMAGE_FILE_MACHINE_ARM64 = 0xAA64`
 - x86_64 の `IMAGE_FILE_MACHINE_AMD64 = 0x8664` と分離
-- PE の唯一の許容 Python import は従来どおり `python3.dll`
-- バージョン付き Python DLL への参照は従来どおり失敗
-- Mach-O / ELF の既存検証は変更しない
+- PE の唯一の許容 Python import は Stable ABI フォワーダー。**flavour 依存**で
+  あり、abi3 は `python3.dll`、abi3t は `python3t.dll`（PEP 803 —
+  CPython `Python/dynload_win.c` の `_Py_CheckPython3` / `_Py_CheckPython3t` が
+  先読みする 2 名）。2026-11-30 の精査で当初記述（常に `python3.dll`）が誤りで
+  あったことを実バイナリ（`windows-x86_64t/mm_core.pyd` は `python3t.dll` を
+  import）で確認し、修正した
+- バージョン付き Python DLL への参照は従来どおり失敗（`python312.dll` /
+  `python315t.dll` など。**旧 regex は `t` 名を一切拾えず、abi3t では本項が
+  空振りしていた** — 同じ精査で修正）
+- Mach-O / ELF の既存検証は変更しない（ただし tag と format の突き合わせは
+  fail-closed 化: 未知 tag・format 違いは合格させない）
 - `--glibc-floor` は無関係、ただし既存 CLI 互換維持
 - JSON report に `machine: "0xaa64"` と ARM64 tag が出ること
 - 既存 x86_64 PE のロジックを別関数へ無理に分岐せず、共通化できる箇所だけ整理
