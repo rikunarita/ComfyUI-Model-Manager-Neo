@@ -2042,7 +2042,33 @@ user-facing 文書に無かった**ため、4 言語すべてへ 1 段落ずつ�
 - 出荷済み Windows 4 成果物（main から取得）: PE machine `0xaa64` / `0x8664`、
   flavour フォワーダ `python3.dll` / `python3t.dll` を検証器で実測（すべて ok）。
 
-### 24.4 残件
+### 24.4 依存の CRITICAL advisory を解消（cross-spawn）
+
+push 後の Security run が osv-full で失敗していたので原因を特定しました。
+リポジトリ側の変更ではなく、**advisory フィードの更新**（published
+2026-12-01T02:58:48Z）が原因です。
+
+- 検出（job log 実測）: scanner `Exit code: 1` → `results.json` 未生成 →
+  reporter が「OSV-Scanner failed without writing results.json」で fail。
+  reporter サマリは「1 Critical / 1 vulnerability can be fixed」。
+- advisory: `GHSA-ghv9-86vm-4v8m` = CVE-2026-137199
+  「cross-spawn: Command injection on Windows when spawning batch files」
+  （CVSS 9.2・npm・7.0.0–7.0.6 が対象・7.1.0 で修正。6.x は 6.0.7）。
+  ローカルの osv-scanner v2.7.1 でも同じ `pnpm-lock.yaml` 2 件を再現。
+- 対応: `pnpm-workspace.yaml` の overrides に `cross-spawn: "7.1.2"`
+  （依存元は **eslint 10.15.0 = dev のみ**。出荷 `web/` には入りませんが、
+  Security ゲートが赤なので解消）。7.1.2 は 2026-11-29 公開で pnpm 12 の
+  minimumReleaseAge を満たすため exclude 不要。
+- 検証: `pnpm install --frozen-lockfile` 緑 / osv-scanner 再走査
+  = **No issues found** / `pnpm typecheck`・`lint`・`format:check`・
+  `pytest 377 passed 6 skipped` 緑 / `pnpm build` はバンドル byte 同一
+  （`web/version.yaml` の build_time のみ動くので dev 依存のみの前例 5fd2b22 に
+  倣い web/ は未変更）。
+- 補足: `pnpm lint:css` は本サンドボックスの Node 20 で `Set.prototype.union` が
+  無いため stylelint 18 が起動できません（CI は Node 26.10.0 固定・変更前後で
+  同一の失敗を確認 = 環境要因）。
+
+### 24.5 残件
 
 - **dev の CI 実走確認は未実施**（§1.1 の規程どおりユーザ指示時）。確認対象 =
   native-test ×4 の復緑（§22）・ローダーの解釈系判定（§23）・本節の 3 断言
