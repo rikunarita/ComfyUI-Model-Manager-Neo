@@ -2570,3 +2570,29 @@ rustc 不在アーム（`rustc_host=None`）の回帰テストを含む上位互
   維持緑・size-budget 10 本形状契約（§26 の pytest 化でローカル再現済み）。
 - §25.7 / §27 と同じく、native.yml 冒頭コメントの "gates the ARM64 host
   triple" 文言は次回ワークフロー編集時に精密化する。
+
+### 28.6 追差分: §27 の「rustc 不在」テストが CI ランナーの rustc で赤化（隔離性の修正）
+
+§28.1 で採用した §27 修正 3 の回帰テスト
+`test_arm64_windows_without_rustc_reports_instead_of_dying_silently` が、
+**ci.yml の verify ジョブ（ubuntu）で赤**になりました（run `46992301061`
+= 4a44238 の CI。§27 の検証は rustc の無いサンドボックスで実施されていた
+ため局部緑）:
+
+- 原因: `rustc_host=None` は「fake rustc を置かない」だけで、継承した PATH
+  から本物の rustc が解決できることを防いでいません。GitHub の ubuntu
+  ランナーは rustup の rustc を同梱しているため、`rustc -vV` が
+  `host: x86_64-unknown-linux-gnu` を返し、台本の新診断
+  「rustc not on PATH」ではなく旧形式の「rustc host reported …」が出て
+  アサーションが外れました（job log で実測）。
+- 修正: `rustc_host=None` のとき継承 PATH から **rustc を提供する
+  ディレクトリを除去**（`rustc` / `rustc.exe` の存在で判定。python3 は
+  台本の `PYTHON=` 探索に必要なため残す — cargo/bin と python の格納
+  ディレクトリは分離しており、共存しない）。他の fake-toolchain
+  テストは fakebin が PATH 先頭で実 rustc を影から守るため影響なし。
+- 検証（CI 条件を局部で再現）: PATH に rustc を注入して実行 —
+  修正後は全 42 件緑。変異テスト（フィルタを恒等変換に無効化）で
+  同一条件で **2 件 FAILED**（= CI の赤を局部で再現）し、復元で緑。
+  修正前の実装では rustc の無いサンドボックスではこの退化を検出不能
+  （CI ランナーだけが判定場所）だった点も §28.3 と同型です。
+- `pytest tests -q` = **418 passed / 6 skipped**（件数不変）。

@@ -246,8 +246,22 @@ def _fake_toolchain(tmp_path, *, uname: str, rustc_host: str | None) -> dict[str
     # path keeps this readable by bash on every host.
     bash_env = tmp_path / "fake_uname.sh"
     bash_env.write_text(f"uname() {{ echo '{uname}'; }}\n", encoding="utf-8", newline="\n")
+    inherited = os.environ.get("PATH", "/usr/bin:/bin")
+    if rustc_host is None:
+        # "No rustc AT ALL" must hold on every host, and merely not staging a
+        # fake one does NOT guarantee it: the inherited PATH stays (the script
+        # needs python3 from it), minus every directory that provides a rustc
+        # — the GitHub ubuntu runners ship rustup's rustc, so this arm
+        # answered `rustc host reported 'x86_64-unknown-linux-gnu'` instead
+        # of the "rustc not on PATH" diagnostic and turned ci.yml red
+        # (run 46992301061; a dev sandbox without rustc was blind to it).
+        inherited = os.pathsep.join(
+            entry
+            for entry in inherited.split(os.pathsep)
+            if entry and not any(os.path.exists(os.path.join(entry, name)) for name in ("rustc", "rustc.exe"))
+        )
     return {
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "PATH": f"{bin_dir}{os.pathsep}{inherited}",
         "BASH_ENV": bash_env.as_posix(),
     }
 
