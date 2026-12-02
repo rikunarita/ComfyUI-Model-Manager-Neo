@@ -135,6 +135,48 @@ def test_publish_job_is_main_only():
     assert "is missing or empty" in workflow
 
 
+def _job_block(workflow: str, name: str) -> str:
+    """The YAML text of one top-level job (``  <name>:`` up to the next job)."""
+    start = workflow.find(f"\n  {name}:")
+    assert start != -1, f"job {name} not found in native.yml"
+    body = workflow[start + 1 :]
+    lines = body.splitlines(keepends=True)
+    end = len(body)
+    offset = len(lines[0])
+    for line in lines[1:]:
+        if re.fullmatch(r"[ ]{2}[a-z][a-z0-9-]*:[ ]*\n?", line):
+            end = offset
+            break
+        offset += len(line)
+    return body[:end]
+
+
+def test_windows_arm64_jobs_assert_the_interpreter_platform():
+    """Every job that CLAIMS an ARM64 interpreter must assert it that way.
+
+    ``platform.machine()`` cannot do the job on Windows: CPython answers it from
+    WMI (``platform._get_machine_win32`` → ``Win32_Processor.Architecture``),
+    i.e. with the NATIVE processor, so an x64 interpreter under emulation
+    reports ``ARM64`` and passes — while being unable to load the
+    ``windows-arm64`` ``.pyd`` at all. ``sysconfig.get_platform()`` (the
+    interpreter's own build target, ``win-arm64``) is the signal that actually
+    decides importability, and it is what ``py/native.py`` routes on.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8")
+    # the three jobs that build/import/run the ARM64 artifacts on an ARM64 host
+    for job in ("native-build-windows-arm64", "abi3-import-windows-arm64", "integration"):
+        block = _job_block(workflow, job)
+        assert "windows-11-vs2026-arm" in block or job == "integration", job
+        assert "sysconfig.get_platform()" in block, f"{job} must assert the interpreter platform"
+        assert "win-arm64" in block, f"{job} must require the win-arm64 interpreter"
+        # the hardware check stays alongside it (a runner image change to x64
+        # hardware invalidates the cell for a different reason)
+        assert "platform.machine()" in block, f"{job} should report the native machine too"
+    # the linux-only jobs must NOT carry the ARM64 assertion (2a173c4 removed a
+    # misplaced one that turned all four abi3-import cells red)
+    assert "win-arm64" not in _job_block(workflow, "abi3-import")
+
+
 def test_no_legacy_engine_residue_in_compress():
     """py/compress.py is the single-path engine wrapper: none of the vendored
     install machinery (ensure_zipnn and friends) may come back — the route

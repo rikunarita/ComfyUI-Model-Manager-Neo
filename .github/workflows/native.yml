@@ -780,14 +780,44 @@ jobs:
 
       - name: Import smoke (CPython 3.12, ARM64 host)
         run: |
-          # The runner is an ARM64 host, and every artifact below is a native
-          # aarch64 build: assert the ARCHITECTURE rather than printing it. An
-          # x64 interpreter silently substituted by setup-python (or a runner
-          # image change) would either fail the import with an opaque
-          # "not a valid Win32 application" or, worse, pass under emulation
-          # against a cross-built binary — both of which must fail HERE with a
-          # message that names the real cause.
-          python -c "import platform, sys; m = platform.machine(); print('host machine:', m); sys.exit(0 if m.lower() in ('arm64', 'aarch64') else 'BUG: expected an ARM64 interpreter, got ' + m)"
+          # The claim under test is about the INTERPRETER, not the silicon:
+          # `platform.machine()` reports the NATIVE CPU on Windows (CPython's
+          # platform._get_machine_win32 asks WMI), so an x64 interpreter under
+          # emulation reports ARM64 and would pass a machine-only check while
+          # being unable to load the .pyd at all. py/native.py routes the tag on
+          # the PROCESS architecture (`PROCESSOR_ARCHITECTURE`, falling back to
+          # `sysconfig.get_platform()`), so assert exactly those signals here —
+          # and keep the hardware check as a separate condition (a runner image
+          # that is no longer ARM64 hardware invalidates the cell for its own
+          # reason).
+          python - <<'PY'
+          import os
+          import platform
+          import sys
+          import sysconfig
+
+          process_arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().lower()
+          interpreter_platform = sysconfig.get_platform().lower()
+          machine = platform.machine().lower()
+          print(
+              f"process arch: {process_arch or '(unset)'}; "
+              f"interpreter platform: {interpreter_platform}; native machine: {machine}"
+          )
+          # Windows sets PROCESSOR_ARCHITECTURE per PROCESS, so on this host it
+          # must be ARM64; "" (stripped environment) is tolerated because
+          # sysconfig is then the deciding signal — the loader's own fallback
+          # order. The two signals disagreeing with each other would mean the
+          # environment was manipulated, and picking either one a guess.
+          if process_arch not in ("", "arm64", "aarch64"):
+              sys.exit(
+                  f"BUG: PROCESSOR_ARCHITECTURE says {process_arch!r}"
+                  " — an x64 CPython cannot load the ARM64 artifacts"
+              )
+          if interpreter_platform != "win-arm64":
+              sys.exit(f"BUG: expected an ARM64 (win-arm64) interpreter, got {interpreter_platform!r}")
+          if machine not in ("arm64", "aarch64"):
+              sys.exit(f"BUG: expected an ARM64 host, got {machine!r}")
+          PY
           PYTHONPATH=native/native-bin/windows-arm64 python -c "import mm_core; print('abi3 import OK (windows-arm64):', mm_core.api_version(), mm_core.core_version())"
 
       # abi3t (non-PGO). Host 3.15 final (GIL build — the abi3t flavour is
@@ -932,14 +962,44 @@ jobs:
       - name: Assert the interpreter is native ARM64 (never x64 emulation)
         shell: bash
         run: |
-          # This job exists to prove the windows-arm64 artifacts load on a REAL
-          # ARM64 interpreter; `architecture: arm64` above is what selects it.
-          # A silent fallback to x64 (actions/setup-python's default comes from
-          # the runner's Node arch — the build job pins it explicitly for the
-          # same reason) or a runner-image change must fail HERE with a message
-          # that names the cause, not as an opaque "not a valid Win32
-          # application" from the import below.
-          python -c "import platform, sys; m = platform.machine(); print('interpreter machine:', m); sys.exit(0 if m.lower() in ('arm64', 'aarch64') else 'BUG: expected an ARM64 interpreter, got ' + m)"
+          # The claim under test is about the INTERPRETER, not the silicon:
+          # `platform.machine()` reports the NATIVE CPU on Windows (CPython's
+          # platform._get_machine_win32 asks WMI), so an x64 interpreter under
+          # emulation reports ARM64 and would pass a machine-only check while
+          # being unable to load the .pyd at all. py/native.py routes the tag on
+          # the PROCESS architecture (`PROCESSOR_ARCHITECTURE`, falling back to
+          # `sysconfig.get_platform()`), so assert exactly those signals here —
+          # and keep the hardware check as a separate condition (a runner image
+          # that is no longer ARM64 hardware invalidates the cell for its own
+          # reason).
+          python - <<'PY'
+          import os
+          import platform
+          import sys
+          import sysconfig
+
+          process_arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().lower()
+          interpreter_platform = sysconfig.get_platform().lower()
+          machine = platform.machine().lower()
+          print(
+              f"process arch: {process_arch or '(unset)'}; "
+              f"interpreter platform: {interpreter_platform}; native machine: {machine}"
+          )
+          # Windows sets PROCESSOR_ARCHITECTURE per PROCESS, so on this host it
+          # must be ARM64; "" (stripped environment) is tolerated because
+          # sysconfig is then the deciding signal — the loader's own fallback
+          # order. The two signals disagreeing with each other would mean the
+          # environment was manipulated, and picking either one a guess.
+          if process_arch not in ("", "arm64", "aarch64"):
+              sys.exit(
+                  f"BUG: PROCESSOR_ARCHITECTURE says {process_arch!r}"
+                  " — an x64 CPython cannot load the ARM64 artifacts"
+              )
+          if interpreter_platform != "win-arm64":
+              sys.exit(f"BUG: expected an ARM64 (win-arm64) interpreter, got {interpreter_platform!r}")
+          if machine not in ("arm64", "aarch64"):
+              sys.exit(f"BUG: expected an ARM64 host, got {machine!r}")
+          PY
 
       - name: Import the stable-ABI artifact for this flavour
         run: |
@@ -1175,6 +1235,55 @@ jobs:
         run: |
           PYTHONPATH="native/native-bin/${{ matrix.tag }}" \
             python -c "import mm_core; print('integration import OK:', mm_core.api_version(), mm_core.core_version())"
+
+      # The ARM64 cells claim "the aarch64 artifacts run on a real ARM64
+      # interpreter" — assert that instead of assuming it. setup-python's
+      # unset `architecture` falls back to os.arch(), and an x64 fallback would
+      # be invisible to `platform.machine()` on Windows (CPython asks WMI,
+      # which reports the NATIVE processor): the full suite would then fail in
+      # a cascade of unrelated places with no hint of the real cause.
+      - name: Assert the ARM64 cells run on an ARM64 interpreter
+        if: startsWith(matrix.tag, 'windows-arm64')
+        shell: bash
+        run: |
+          # The claim under test is about the INTERPRETER, not the silicon:
+          # `platform.machine()` reports the NATIVE CPU on Windows (CPython's
+          # platform._get_machine_win32 asks WMI), so an x64 interpreter under
+          # emulation reports ARM64 and would pass a machine-only check while
+          # being unable to load the .pyd at all. py/native.py routes the tag on
+          # the PROCESS architecture (`PROCESSOR_ARCHITECTURE`, falling back to
+          # `sysconfig.get_platform()`), so assert exactly those signals here —
+          # and keep the hardware check as a separate condition (a runner image
+          # that is no longer ARM64 hardware invalidates the cell for its own
+          # reason).
+          python - <<'PY'
+          import os
+          import platform
+          import sys
+          import sysconfig
+
+          process_arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().lower()
+          interpreter_platform = sysconfig.get_platform().lower()
+          machine = platform.machine().lower()
+          print(
+              f"process arch: {process_arch or '(unset)'}; "
+              f"interpreter platform: {interpreter_platform}; native machine: {machine}"
+          )
+          # Windows sets PROCESSOR_ARCHITECTURE per PROCESS, so on this host it
+          # must be ARM64; "" (stripped environment) is tolerated because
+          # sysconfig is then the deciding signal — the loader's own fallback
+          # order. The two signals disagreeing with each other would mean the
+          # environment was manipulated, and picking either one a guess.
+          if process_arch not in ("", "arm64", "aarch64"):
+              sys.exit(
+                  f"BUG: PROCESSOR_ARCHITECTURE says {process_arch!r}"
+                  " — an x64 CPython cannot load the ARM64 artifacts"
+              )
+          if interpreter_platform != "win-arm64":
+              sys.exit(f"BUG: expected an ARM64 (win-arm64) interpreter, got {interpreter_platform!r}")
+          if machine not in ("arm64", "aarch64"):
+              sys.exit(f"BUG: expected an ARM64 host, got {machine!r}")
+          PY
 
       - name: Python test dependencies
         env:
