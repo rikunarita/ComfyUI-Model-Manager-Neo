@@ -42,3 +42,17 @@ overrides:
   # entirely. The optional peer stays optional - imports still work without
   # it. Verified 2026-11-27: lint/typecheck/build/tests all green.
   eslint-plugin-import-x>@typescript-eslint/utils: "8.74.0"
+  # CVE-2026-137199 (GHSA-ghv9-86vm-4v8m, CRITICAL, CVSS 9.2): Windows command
+  # injection when cross-spawn spawns anything that is not .exe/.com (a .bat
+  # or .cmd, e.g. npm.cmd or a user batch file) and it forwards its arguments
+  # with %* — the second cmd.exe parse was only escaped for npm cmd-shims
+  # inside node_modules/.bin. Fixed in 7.1.0 (the 6.x line in 6.0.7). Nothing
+  # depends on it directly: it arrives through eslint 10.15.0 (`^7.0.6`,
+  # dev-only), so the shipped web/ bundle never contains it; an override is
+  # still the only pnpm-native way to lift the whole tree above the fixed
+  # floor. Published 2026-12-01T02:58Z in the advisory feed, i.e. the
+  # Security run's osv-full job started failing on 2026-12-02 with no
+  # repository change (measured locally with osv-scanner v2.7.1:
+  # 1 Critical on pnpm-lock.yaml). 7.1.2 published 2026-11-29, older than
+  # pnpm 12's 1-day minimumReleaseAge — no exclude entry needed.
+  cross-spawn: "7.1.2"
