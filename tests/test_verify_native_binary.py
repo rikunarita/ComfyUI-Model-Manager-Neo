@@ -413,6 +413,43 @@ class TestTruncatedContainers:
         assert result_ok is False
         assert "malformed or truncated ELF64 container" in report["error"], report
 
+    @pytest.mark.parametrize(
+        ("sh_link", "d_val"),
+        [(7, 4), (0, 10**12)],
+        ids=["bogus sh_link -> IndexError", "bogus string offset -> ValueError"],
+    )
+    def test_elf_with_corrupt_link_and_string_offsets_reports(self, sh_link, d_val):
+        """The safety net's OTHER two arms: IndexError and ValueError.
+
+        ``test_elf_with_corrupt_section_offsets_reports`` drives the walk into
+        ``struct.error`` (a section offset past EOF) — the only exception type
+        that cell exercises. The net also catches the two a CORRUPT (not
+        merely truncated) container raises, and mutation-checking proved those
+        arms were otherwise unpinned: narrowing the net to
+        ``except struct.error`` left every test green while these inputs
+        crashed with a traceback. ``sh_link`` indexing past the section table
+        raises IndexError from ``sections[sh_link]``; a DT_NEEDED string offset
+        outside the file raises ValueError from the strtab scan.
+        """
+        ehdr = bytearray(64)
+        ehdr[0:4] = b"\x7fELF"
+        ehdr[4], ehdr[5], ehdr[6] = 2, 1, 1
+        struct.pack_into("<H", ehdr, 18, _verify.EM_X86_64)
+        struct.pack_into("<Q", ehdr, 0x28, 64)  # e_shoff: right after the header
+        struct.pack_into("<H", ehdr, 0x3A, 64)  # e_shentsize
+        struct.pack_into("<H", ehdr, 0x3C, 1)  # one section header
+        sh = bytearray(64)
+        struct.pack_into("<I", sh, 4, _verify.SHT_DYNAMIC)  # sh_type
+        struct.pack_into("<Q", sh, 0x18, 0xC0)  # sh_offset: the entry below, inside the file
+        struct.pack_into("<Q", sh, 0x20, 16)  # sh_size
+        struct.pack_into("<I", sh, 0x28, sh_link)  # sh_link (bogus in the first cell)
+        dyn = bytearray(16)
+        struct.pack_into("<qQ", dyn, 0, _verify.DT_NEEDED, d_val)
+        data = bytes(ehdr) + bytes(sh) + bytes(dyn)
+        result_ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert result_ok is False
+        assert "malformed or truncated ELF64 container" in report["error"], report
+
     @pytest.mark.parametrize("tag", ["linux-x86_64", "windows-arm64", "macos-universal2"])
     def test_valid_containers_are_unaffected_by_the_guards(self, tag):
         """The guards are pure additions: a well-formed container of any of the

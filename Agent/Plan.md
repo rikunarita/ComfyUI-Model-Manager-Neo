@@ -471,6 +471,18 @@ pytest を追加・更新する。
 - 1 binary 5 MiB hard gate
 - size report の baseline count
 
+必要な pytest（2026-12-02 第 5 精査で追加 — `tests/test_size_budget.py`）:
+
+- ステップ台本を native.yml から YAML パースで名前抽出し、合成
+  `artifacts/` ツリーに対して `bash -e -o pipefail` +
+  `GITHUB_STEP_SUMMARY` で実行する（publish staging 台本と同じ「唯一の
+  書き手を機械固定する」方針。§22 修正 5 の手動実測を恒久テスト化）
+- 正常 10 本 / 誤記名 tag / 11 本目の混入 / 5 MiB 超過 / FAT_MAGIC の
+  content 検出で倍額化（対照: ELF magic では同サイズが不合格）/ LCA 剥離
+  フラット配置 / 非バイナリ混在
+- 台本は GNU flavoured（`stat -c` / `od`）のためツール実プローブで実行可否を
+  判定（macOS は skip）
+
 Windows ARM64 バイナリを先に測り、仮に total が 40 MB を超える場合:
 
 1. 1 binary 5 MiB gate は維持

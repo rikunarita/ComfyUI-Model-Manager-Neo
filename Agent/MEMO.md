@@ -2237,3 +2237,120 @@ usage バナー + exit 2 です。値取りフラグの取り忘れも同じ usa
   合格すること）。
 - §25.5 に記録した native.yml 冒頭コメントの文言は、次回のワークフロー編集時に
   併せて精密化する（zizmor 行番号の再ポイントを同時に実施すること）。
+
+## 26. セッション 2026-12-02（第 5）— §25 との統合と、size-budget 台本の pytest 化・検証器ネットの幅固定
+
+> §25 と**同じ dev tip（`e01fa77`）を独立に精査した並行セッション**の統合
+> 記録。§23 の前例（「§22 の修正をすべて受け入れ、重複は §22 側の実装を
+> 採用し、本節の差分だけを積む」）と同じ手順で処理した。
+
+### 26.1 統合: §25 の検証器実装を全面的に採用（自コミットは破棄）
+
+本セッションも §25 と同一の「JSON レポートは either way」契約違反を独立に
+再現していた（PE 2 経路 / ELF 3 経路 / fat arch テーブル / `--glibc-floor`
+値欠落 = 8 経路・変異 8 件で自テストの捕捉力まで実証済み）。push 時点で
+remote dev に `b330fe4`（§25）が存在したため、**§25 側の実装を採用し、
+自側の重複修正（`TestTruncatedOrCorruptContainers` 13 テスト + Plan §3.4.2
+追記）は破棄**した。採用の根拠:
+
+- §25 は本セッションの 8 経路をすべて含み、さらに 2 件を先に見つけていた:
+  **`data[4]` / `data[5]` の直接インデックス**（4/5 バイトの `\x7fELF`
+  スタブで IndexError。スライス比較へ修正）と **PE インポート名スキャンの
+  case-sensitivity**（fail-open 方向 — 本セッションは「出荷 4 本に case 変異
+  なし・誤検知リスクと釣り合わない」と**修正を見送った判断**だったが、
+  §25 は実成果物 2 本で case-insensitive が同一の 1 件のみ検出することを
+  実測したうえで修正しており、リスク評価が完了しているため問題ない）。
+- 統合後の独立検証（本セッション独自の再現 12 ケース + argv ケースを
+  §25 実装に対して実行）= **すべて exit 1 / exit 2、クラッシュ 0 件**。
+  実成果物 8 本もすべて exit 0 のまま。
+- §25 の変異 9 件についても本セッションが独立に再実行 = 8 件 CAUGHT。
+
+### 26.2 本命（§25 が見逃していた差分）: セーフティネットの「幅」が無テストだった
+
+§25 実装に対する**独立変異テスト**で 1 件 SURVIVED があった:
+`except (struct.error, ValueError, IndexError)` を `except struct.error` へ
+狭めても §25 のテストは**全緑のまま**だった。つまり net の 3 アームのうち
+`struct.error` しか固定されておらず、ValueError / IndexError アームは
+列挙されているだけで誰も検証していない状態（= 「両端を個別にテストしても
+接続部が無テスト」の接合部型ギャップ、§4.5 の反復パターン）。
+
+- 修正: `TestTruncatedContainers` に 2 セル追加
+  （`sh_link` がセクション表の範囲外 → `sections[sh_link]` の IndexError /
+  DT_NEEDED の文字列オフセットが EOF 外 → strtab 走査の ValueError）。
+  追加後に同じ変異（net を struct.error へ狭める）= **CAUGHT**、
+  復元で 104 passed。テストは 102 → 104。
+
+### 26.3 size-budget 台本（ハードゲート）の pytest 化 — §25 も未カバーの差分
+
+`size-budget` の「Enforce the size budget」ステップは配布のハードゲート
+（1 本 5 MiB・10 本形状契約・40 MB advisory）だが、**§25 を含め誰も自動テスト
+していなかった**（§22 修正 5 は合成ツリー 3 ケースの手動実測のみで恒久
+テスト化されていない）。publish staging は §23.2 で pytest 化済みなのに
+対になるサイズゲートだけが残っていた — publish は「誤配布が全利用者に届く」、
+size-budget は「fail-open だと形状契約が無害化する」で、リスクの向きは
+違うが両方ジョイント型ギャップ。
+
+- `tests/test_size_budget.py`（新規 7 テスト）: ステップを **YAML パースで
+  名前から抽出**（`run: |` ブロックのためテキスト固定不能。リネーム時は
+  明示的に落ちる）し、`bash -e -o pipefail`（GitHub の既定シェルと同じ）+
+  `GITHUB_STEP_SUMMARY` 一時ファイルで合成 `artifacts/` ツリーに対して実行:
+  正常 10 本（summary 行の内容まで固定）/ 誤記名 tag / 11 本目の混入 /
+  5 MiB 超過 / **FAT_MAGIC の content 検出で倍額化されること（対照: ELF
+  magic では同サイズが不合格）** / LCA 剥離フラット配置 / 非バイナリ混在。
+- 台本は GNU flavoured（`stat -c` / `od -An -tx1`）のため、実行可否は
+  **ツールの実プローブ**で判定（macOS の BSD stat は skip。GitHub の Windows
+  runner は Git の GNU coreutils が PATH にあるため実行される。§2.3 の
+  「環境の癖」の趣旨 — プラットフォーム名ではなく道具そのものを問う）。
+- **変異 5 件すべて CAUGHT**: 形状ループ削除 / `-ne 10`→`-lt 10` /
+  FAT 判定削除 / 予算の無制限化（行削除は抽出アサートが先に発火）。
+- `pyyaml` は ci.yml / native.yml 両方が pytest セルへ明示 install 済みで
+  `py/manager.py` の module-level import でも既に必須のため依存は増えない。
+
+### 26.4 精査して「不具合なし」と確認した項目（§25 と重複しない分）
+
+- **ジョイント整合を機械比較**: base tag 5 種 ×2 flavour の 10 タグ集合が
+  `py/native.py`（loader）/ `scripts/build-native.sh`（case 表）/
+  `verify_native_binary.py`（closed tag 表）/ native.yml（publish staging・
+  size-budget の 2 か所）/ `tests/test_publish_staging.py`・
+  `tests/test_size_budget.py` の TARGETS / `test_verify_native_binary.py` の
+  shipped artifacts の **7 か所で完全一致**、ファイル名契約
+  （`mm_core.pyd` / `.abi3.so` / `.abi3t.so`）も全一致。§25.5 は loader・
+  build-native.sh の個別再精査を記録しているが、7 ファイル横断の集合一致は
+  本セッションが追加で機械確認した。
+- **ARM64EC の向きを Microsoft 文書で照合**: Arm64EC の相互運用表
+  （「x64/Arm64EC プロセスは x64 と Arm64EC バイナリをロードできる」・
+  ARM64X は親プロセスの arch を継承）より、EC 解釈系が
+  `PROCESSOR_ARCHITECTURE` に `AMD64` を報告する経路は x64 成果物へ到達し
+  **ロード可能**（= 誤配送ではない）、`ARM64EC` 文字列が来た場合は §23 実装
+  どおり fail-closed。§25.5 の既知値列挙（ARM64EC → fail-closed）に
+  「AMD64 を報告する EC 経路は正当」という裏付けを補完する形。
+
+### 26.5 ゲート（統合後・すべて緑）
+
+- `pytest tests -q` = **414 passed / 7 skipped**（§25 統合後の 412/7 + 本
+  セッション 2〔ネット幅〕。§25 の 406/6 との差は本環境が huggingface_hub
+  を install していないため 1 件余分に skip する環境差 + size-budget 7 件 −
+  破棄した自側重複 13 件の置き換え分）。**成果物なしモード**（ci.yml 相当 =
+  `mm_core.abi3.so` を退避）でも 279 passed / 142 skipped で全緑
+  （§1.2 の両モード規程どおり）。
+- `ruff check` / `ruff format --check`（0.17.5 = CI ピン）/ `mypy` /
+  `prettier --check .` / `actionlint`（既知 runner-label FP のみ）/
+  `zizmor --offline .github`（1.31.1 = CI ピン）= No findings。
+- 変異テスト: §25 実装の独立再現 9 件中 8 CAUGHT（残り 1 件 = ネット幅が
+  §26.2 で固定済み）+ size-budget 5 件 = 統合後は**全変異 CAUGHT**。
+- native.yml は 1 行も変更していないため zizmor の行スコープ ignore は
+  無修正で緑（§22 の機械比較テストが守る）。
+
+### 26.6 GitHub Actions のセッティング
+
+**追加の設定は不要と判断した**（§25.6 と同一結論）。Phase 7 が必要とする
+恒久ジョブは §21〜§24 で native.yml に揃っており、本セッションの修正は
+テスト側のみ。dev push で native / CI / Security の 3 workflow が自動起動
+する。実走確認は §1.1 の規程どおり**次ターンのユーザ指示時**（確認対象に
+size-budget 台本テストが ubuntu / windows セルで skip なしで走ること・
+macos セルで skip することを追加）。
+
+### 26.7 残件
+
+- dev の CI 実走確認（§22〜§26 の累積・ユーザ指示待ち）。
+- fresh clone での ARM64 import は実機が無いため未検証（§24.5 と同一条件）。
