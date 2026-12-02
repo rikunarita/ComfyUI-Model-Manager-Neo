@@ -2211,6 +2211,14 @@ usage バナー + exit 2 です。値取りフラグの取り忘れも同じ usa
 - **`scripts/build-native.sh`**: ARM64 target 表（10 本）・`--pgo`/`--pgo-train`
   の受理規則・`win_arm64` wheel glob（`cp315*abi3t*win_arm64.whl`）・
   rustc host ガードを再精査。**新たなバグなし**（§22/§23/§24 修正後の状態）。
+  **2026-12-02（第 6 セッション）での訂正**: この記述は誤りでした —
+  `rust_host="$(rustc -vV 2>/dev/null | sed …)"` が rustc 不在のとき
+  `set -e` + pipefail で**無言死**（exit 127・stderr 空・診断文不出力）する
+  実バグが残っており、§27 修正 3 が `|| true` + 明示診断で修正しました
+  （§22 修正 6 が `PYTHON=` に直したのと同一の罠。本セッションは
+  「ホストガードの*条件*」を検証して「ガードが到達不能になる経路」を見落と
+  していた）。§25.5 の他の「修正しない」判断は §26.4 / §27.4 が独立再検証
+  して踏襲。
 
 ### 25.6 ゲート実測（本セッション、すべて緑）
 
@@ -2494,3 +2502,71 @@ CI / Security の 3 workflow が自動起動する。
   緑しか観測できない点に注意（CI が唯一の判定場所）。
 - fresh clone での ARM64 import は引き続き実機が無いため未検証（§24.5 と同一
   条件 — CI の `abi3-import-windows-arm64` を代替根拠とする）。
+
+## 28. セッション 2026-12-02（第 4・最終）— §26/§27 との統合と、uname 偽装の変異検出力
+
+> §25 を push した直後に同一 dev tip を精査していた §26（`da08776`）と
+> §27（`4a44238`）が相次いで統合コミットを push しました。本セッションは
+> 自側の重複コミット（Windows 統合 2 テストの修正 = §27 修正 1・2 と同一の
+> BASH_ENV / bytes 入力アプローチ）を**破棄**し、§23 の前例に従って
+> push 済みの §26/§27 を全面的に採用したうえで、残る独自差分 2 件だけを
+> 積み直したものです。
+
+### 28.1 統合の内容（自コミット破棄の根拠）
+
+§27 修正 1・2 は本セッションが独立に導いたのと同じ機構（`uname` を
+`$BASH_ENV` のシェル関数へ・`check-ignore` への bytes 入力）で、かつ
+rustc 不在アーム（`rustc_host=None`）の回帰テストを含む上位互換でした。
+また §27 修正 3（`build-native.sh` の rustc 無言死）は §25.5 が見逃していた
+実バグで、修正 4（native.yml の "eight binaries" コメント取りこぼし）も
+本セッションの範囲外でした — いずれもそのまま採用。
+
+採用版（`4a44238`）で全ゲートを再実行し緑を確認:
+`pytest 417 passed / 6 skipped`（§26 統合後 411 + §27 の 6 = 2 テスト ×
+3 パラメータの内 4 環境差分を含む数）・`ruff check`/`format`（CI ピン
+0.17.5）・`mypy`・`prettier`・`zizmor 1.31.1`（CI ピン）No findings。
+
+### 28.2 差分 1: §25.5 の誤結論を訂正（build-native.sh「新たなバグなし」）
+
+§25.5 は「`scripts/build-native.sh` を再精査、新たなバグなし」と記録して
+いましたが、§27 修正 3 がその反例（rustc 不在時の errexit 無言死）を発見
+・修正済みです。恒久記録として誤りのまま残すのは不整合なので、§25.5 の
+該当箇所に訂正注記を追記しました（誤検証の内容: 「ホストガードの*条件*」は
+検証したが「ガード自体が到達不能になる経路」は見ていなかった）。
+
+### 28.3 差分 2: uname 偽装の機構を Linux でも変異検出可能にした（§27.6 の「変異不能」は過大）
+
+§27.6 は「修正 1 は Windows 専用のため本サンドボックスでは変異不能」と
+記録し、BASH_ENV の有無両方向を手動実証で代替しました。しかし **PATH の
+先頭に本物の uname を置けば同一条件が任意のホストで再現できる**ため、
+変異検出は不可能ではありません:
+
+- `test_the_uname_fake_survives_a_real_uname_ahead_of_it`（新規）:
+  `shutil.which("uname")` の親ディレクトリを PATH 先頭に置いた
+  （= Git Bash の git-wrapper が作るのと同じ順序）うえで、偽装した
+  MINGW64 uname が台本に見えていることを固定（OS ガード素通り + maturin
+  到達で判定）。
+- 変異テスト（BASH_ENV を返さなくする = PATH のみの偽装へ戻す）:
+  **本テストが Linux で FAILED**（本物の uname が "Linux" を返して OS
+  ガードが発火し maturin に到達できなくなる）。復元で 42 passed。
+  §27 版では Linux 実行は fakebin の `uname` ファイルが効いているため
+  この退化を検出できず、Windows CI だけが判定場所でした。
+- 補足: 判定に MINGW64 側（`_FAKE_UN_CHAIN["windows"]`）を使うのは
+  「Linux 値」では本物の uname と区別できないため（Linux ホストでは
+  本物も "Linux" を返す）。逆方向の判別こそが変異検出の要件。
+
+### 28.4 ゲート実測（§28 差分適用後・すべて緑）
+
+- `pytest tests -q` = **418 passed / 6 skipped**（§27 採用版の 417 + 本節 1）
+- `ruff check` / `ruff format --check`（CI ピン 0.17.5）・`mypy`・
+  `prettier --check`（MEMO・Plan）・`zizmor --offline .github`（CI ピン
+  1.31.1）= No findings
+- 変異テスト: §28.3 の BASH_ENV 削除 = 1 件 FAILED（復元で緑）
+
+### 28.5 残件（§27.8 と同一 + 本節分）
+
+- dev の CI 実走確認はユーザ指示時（次ターン）。確認対象: integration
+  ×3 Windows セルの復緑（§27 修正 1・2 が効いていること）・native-test ×4
+  維持緑・size-budget 10 本形状契約（§26 の pytest 化でローカル再現済み）。
+- §25.7 / §27 と同じく、native.yml 冒頭コメントの "gates the ARM64 host
+  triple" 文言は次回ワークフロー編集時に精密化する。

@@ -318,6 +318,33 @@ def test_non_windows_host_still_wins_over_the_toolchain_guard(tmp_path):
     assert "aarch64-pc-windows-msvc" not in proc.stderr
 
 
+def test_the_uname_fake_survives_a_real_uname_ahead_of_it(tmp_path):
+    """The ``$BASH_ENV`` function must win even with a REAL uname first on PATH.
+
+    That ordering is exactly the Git-Bash layout: the ``Git\\bin\\bash.exe``
+    git-wrapper prepends ``<Git>\\usr\\bin`` (which holds the real
+    ``uname.exe``) before anything a test can inject, which is why a
+    PATH-only ``uname`` fake is inert on the Windows runners (§27). Pinning
+    the same ordering here keeps the mechanism MUTATION-DETECTABLE on every
+    host that has a uname: reverting to a PATH-only fake (dropping the
+    BASH_ENV) makes THIS test fail on Linux/macOS as well — the real
+    ``uname`` answers "Linux", the OS guard fires and maturin is never
+    reached — instead of being caught only by the Windows CI cells.
+    """
+    real_uname = shutil.which("uname")
+    if not real_uname:
+        pytest.skip("no uname on PATH to place ahead of the fake (the shadowing cannot be simulated)")
+    env = _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["arm64"])
+    env = dict(env)
+    env["PATH"] = os.pathsep.join([os.path.dirname(real_uname), env["PATH"]])
+    proc = _run("--target", "windows-arm64", env=env)
+    # The faked MINGW64 uname is what the script must have seen: the OS guard
+    # passes, the (faked) aarch64 host guard passes, and the build starts.
+    assert "must be built on Windows" not in proc.stderr, proc.stderr
+    assert "maturin build --release (MSVC)" in proc.stdout
+    assert "FAKE maturin invoked" in proc.stderr
+
+
 @pytest.mark.parametrize("target", ["windows-arm64", "windows-arm64t"])
 def test_arm64_windows_without_rustc_reports_instead_of_dying_silently(tmp_path, target: str):
     """A Windows host with NO rustc at all must get the ARM64 diagnostic.
