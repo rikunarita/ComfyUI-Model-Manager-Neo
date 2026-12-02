@@ -57,10 +57,21 @@ rules:
     # findings re-appeared at the shifted lines exactly as this fail-safe
     # policy describes; re-verified with zizmor --offline, justifications
     # unchanged).
-    # Line numbers refreshed again 2026-11-30: two explanatory comment lines
-    # were added to the size-budget job (its measured 43,761,800 B total and the
-    # "advisory guideline is currently exceeded" note), shifting every later
-    # step by 2. All 13 ignores re-verified one-by-one against the current
+    # Line numbers refreshed again 2026-11-30 (second pass): the first pass
+    # re-pointed them after the size-budget comment insert, but a later commit
+    # (2a173c4) DELETED ten lines from the abi3-import job and shifted every
+    # later step UP by ten — four ignores (integration setup-uv, fuzz-smoke
+    # rust-cache, pgo-measure rust-cache + setup-uv) then pointed at the wrong
+    # steps and the four findings resurfaced as HIGH alerts. Re-measured with
+    # zizmor 1.31.1 (the CI pin): `zizmor --offline .github` = 63 findings
+    # (15 ignored, 48 suppressed), 0 high. The invariant to hold is that number,
+    # not the ignore count: `grep -n 'rust-cache@\|setup-uv@' native.yml`
+    # lists the 13 lines that must match this list exactly.
+    #
+    # Historical note (first pass, kept for the audit trail): two explanatory
+    # comment lines were added to the size-budget job (its measured 43,761,800 B
+    # total and the "advisory guideline is currently exceeded" note), shifting
+    # every later step by 2. All 13 ignores were re-verified against the current
     # lines — same job, same step kind (`# Swatinem/rust-cache (job)` /
     # `# astral-sh/setup-uv (job)` labels below match the enclosing job exactly,
     # checked mechanically with a job-tracking scan) and the same mitigation.
@@ -80,16 +91,16 @@ rules:
     # mitigation and are added with the same justification. re-verified with
     # `zizmor --offline .github` at 1.31.1: 13 findings -> 0.
     ignore:
-      - native.yml:144 # Swatinem/rust-cache (native-test) — if: !tags + save-if
-      - native.yml:293 # Swatinem/rust-cache (native-build-linux)
-      - native.yml:307 # astral-sh/setup-uv (native-build-linux) — enable-cache conditional
-      - native.yml:504 # Swatinem/rust-cache (native-build-macos)
-      - native.yml:517 # astral-sh/setup-uv (native-build-macos)
-      - native.yml:620 # Swatinem/rust-cache (native-build-windows)
-      - native.yml:633 # astral-sh/setup-uv (native-build-windows)
-      - native.yml:723 # Swatinem/rust-cache (native-build-windows-arm64) — new 2026-11-28; same mitigation
-      - native.yml:737 # astral-sh/setup-uv (native-build-windows-arm64) — new 2026-11-28; same mitigation
-      - native.yml:1069 # astral-sh/setup-uv (integration) — enable-cache conditional
-      - native.yml:1227 # Swatinem/rust-cache (fuzz-smoke)
-      - native.yml:1321 # Swatinem/rust-cache (pgo-measure)
-      - native.yml:1333 # astral-sh/setup-uv (pgo-measure)
+      - native.yml:149 # Swatinem/rust-cache (native-test) — if: !tags + save-if
+      - native.yml:298 # Swatinem/rust-cache (native-build-linux)
+      - native.yml:312 # astral-sh/setup-uv (native-build-linux) — enable-cache conditional
+      - native.yml:509 # Swatinem/rust-cache (native-build-macos)
+      - native.yml:522 # astral-sh/setup-uv (native-build-macos)
+      - native.yml:625 # Swatinem/rust-cache (native-build-windows)
+      - native.yml:638 # astral-sh/setup-uv (native-build-windows)
+      - native.yml:728 # Swatinem/rust-cache (native-build-windows-arm64) — new 2026-11-28; same mitigation
+      - native.yml:742 # astral-sh/setup-uv (native-build-windows-arm64) — new 2026-11-28; same mitigation
+      - native.yml:1098 # astral-sh/setup-uv (integration) — enable-cache conditional
+      - native.yml:1256 # Swatinem/rust-cache (fuzz-smoke)
+      - native.yml:1350 # Swatinem/rust-cache (pgo-measure)
+      - native.yml:1362 # astral-sh/setup-uv (pgo-measure)

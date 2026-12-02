@@ -22,11 +22,16 @@
 #   abi3-import-windows-arm64
 #                  the windows-arm64 artifacts imported on a real ARM64
 #                  Windows runner: abi3 under CPython 3.12 AND 3.14, abi3t
-#                  under BOTH 3.15 builds — the arm64 load table's columns
+#                  under BOTH 3.15 builds — the arm64 load table's columns.
+#                  The interpreter's own architecture is ASSERTED first (an
+#                  x64 interpreter under emulation would otherwise turn the
+#                  point of this job into a no-op)
 #   size-budget    <= 5 MB per binary (per arch slice; the macOS universal2
 #                  fat binaries are detected by their FAT_MAGIC and get a
 #                  doubled 10 MB file budget), all 10 artifacts present (the
-#                  shape contract: 5 abi3 + 5 abi3t) and the 40 MB total
+#                  shape contract: 5 abi3 + 5 abi3t, resolved per <tag> to its
+#                  exact file name — a count alone cannot tell a missing
+#                  windows-arm64t from a stray eleventh file) and the 40 MB total
 #                  GUIDELINE (an overage warns in the job summary,
 #                  it does not block the run — the shipped set currently
 #                  measures ~41.7 MB, i.e. the guideline is exceeded and the
@@ -901,6 +906,18 @@ jobs:
           name: native-bin-windows-arm64
           path: native-bin
 
+      - name: Assert the interpreter is native ARM64 (never x64 emulation)
+        shell: bash
+        run: |
+          # This job exists to prove the windows-arm64 artifacts load on a REAL
+          # ARM64 interpreter; `architecture: arm64` above is what selects it.
+          # A silent fallback to x64 (actions/setup-python's default comes from
+          # the runner's Node arch — the build job pins it explicitly for the
+          # same reason) or a runner-image change must fail HERE with a message
+          # that names the cause, not as an opaque "not a valid Win32
+          # application" from the import below.
+          python -c "import platform, sys; m = platform.machine(); print('interpreter machine:', m); sys.exit(0 if m.lower() in ('arm64', 'aarch64') else 'BUG: expected an ARM64 interpreter, got ' + m)"
+
       - name: Import the stable-ABI artifact for this flavour
         run: |
           PYTHONPATH=native-bin/${{ matrix.tag }} python - <<'PY'
@@ -969,7 +986,23 @@ jobs:
             found=$((found + 1))
           done < <(find artifacts -type f \( -name '*.so' -o -name '*.pyd' \) | sort)
           echo "binaries: $found, total: $total bytes"
-          if [ "$found" -lt 10 ]; then echo "expected 10 platform binaries (5 abi3 + 5 abi3t), found $found"; exit 1; fi
+          if [ "$found" -ne 10 ]; then echo "expected exactly 10 platform binaries (5 abi3 + 5 abi3t), found $found"; exit 1; fi
+          # The count alone cannot prove the SHAPE: a missing windows-arm64t
+          # cancelled out by a stray file would still read 10. Resolve every
+          # tag to its exact file name (the extension is part of the contract:
+          # Windows keeps the plain .pyd in both flavours, POSIX carries the
+          # abi3 / abi3t suffix) — the `-path` match tolerates whatever prefix
+          # download-artifact's least-common-ancestor produced.
+          for tag in linux-x86_64 linux-aarch64 macos-universal2 windows-x86_64 windows-arm64 \
+                     linux-x86_64t linux-aarch64t macos-universal2t windows-x86_64t windows-arm64t; do
+            case "$tag" in
+              windows-*) name="mm_core.pyd" ;;
+              *t) name="mm_core.abi3t.so" ;;
+              *) name="mm_core.abi3.so" ;;
+            esac
+            hits=$(find artifacts -type f -path "*/$tag/$name" | wc -l | tr -d ' ')
+            if [ "$hits" -ne 1 ]; then echo "expected exactly one $tag/$name, found $hits"; exit 1; fi
+          done
           {
             echo "## native-bin size report"
             echo ""
@@ -1014,6 +1047,7 @@ jobs:
             artifact: native-bin-windows-arm64
             tag: windows-arm64
             python-version: "3.12"
+            arch: arm64
           # The free-threaded soak on ARM64: the FULL suite under 3.15t
           # against the windows-arm64t abi3t artifact.
           - os: windows-11-vs2026-arm
@@ -1021,6 +1055,7 @@ jobs:
             tag: windows-arm64t
             python-version: "3.15"
             freethreaded: true
+            arch: arm64
           - os: macos-latest
             artifact: native-bin-macos
             tag: macos-universal2
@@ -1052,6 +1087,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           freethreaded: ${{ matrix.freethreaded || false }}
+          # Explicit only on the ARM64 cells (`arch: arm64`); empty elsewhere,
+          # where the action's own default (the runner's os.arch()) is what we
+          # want. Never force x64: macos-latest IS an arm64 host.
+          architecture: ${{ matrix.arch }}
 
       # uv adoption: uv replaces pip in the CI layer. The torch CPU wheel
       # (~200 MB) install below is where uv's resolve+install speedup and the
