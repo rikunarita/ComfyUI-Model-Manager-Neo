@@ -2596,3 +2596,57 @@ rustc 不在アーム（`rustc_host=None`）の回帰テストを含む上位互
   修正前の実装では rustc の無いサンドボックスではこの退化を検出不能
   （CI ランナーだけが判定場所）だった点も §28.3 と同型です。
 - `pytest tests -q` = **418 passed / 6 skipped**（件数不変）。
+
+## 29. セッション 2026-12-02（第 7）— §28.6 の隔離を関数へ格上げ（distro rustc ホストで台本が死ぬ件）と、§28.3 テストの同じ漏れ
+
+> §28（c628ab4）push 後の dev を受け取った追精査。差分 2 件 — いずれも
+> 「テストが想定する環境を PATH 操作だけで作る」ことの残った穴で、
+> CI ランナーでは発火しない（rustc が `CARGO_HOME/bin` にあるため）
+> が**開発者ホスト**で発火する類。
+
+### 29.1 §28.6 の PATH フィルタが distro rustc ホストで台本ごと殺す
+
+§28.6 は「rustc 不在」を再現するために**rustc を含む PATH ディレクトリを
+丸ごと除去**した。GitHub ランナーでは rustc が `~/.cargo/bin` にあって
+python3 は別ディレクトリなので成立するが、**ディストロの rustc
+（`/usr/bin/rustc`）を持つホストでは /usr/bin ごと消える**ため、台本が
+ガードに到達する前に必要ツールを失って死ぬ（実測:
+`scripts/build-native.sh: line 64: dirname: command not found` →
+`python3/python is required` — `REPO_ROOT` の dirname と PYTHON 探索が
+両方 /usr/bin 由来のため）。これは「テストが主張したいこと（ARM64
+ガードの rustc 不在診断）」と無関係な理由での赤化。
+
+- 修正: PATH は**触らず**、BASH_ENV に `rustc() { return 127; }` を追加して
+  rustc を「応答しない rustc」へ影から置き換える（§27 と同じ BASH_ENV
+  機構の rustc 版）。`rustc -vV | sed …` は空の `rust_host` を返し、
+  ガードの「rustc not on PATH, or it printed no host triple」アームが
+  そのまま検証される。dirname / python3 / sed は全て PATH に残るため、
+  どのホストでも台本は生きたままガードに到達する。
+- 検証: rustc を「無し / /usr/local/bin（ランナー相当）/ /usr/bin +
+  /usr/local/bin（distro 相当）」の 3 条件で注入して 42 件すべて緑。
+  変異テスト 2 方向: (a) 台本の `|| true` を外す = 2 件 FAILED、
+  (b) rustc の関数スタブを外す（rustc 注入下）= 2 件 FAILED —
+  修正前（PATH フィルタ版）は条件 3 で 2 件 FAILED していた。
+
+### 29.2 §28.3 の uname 順序テストも同じ漏れ（`shutil.which("uname")` の親ディレクトリを先頭に置く）
+
+§28.3 は「本物の uname が PATH の先頭にある」ことを
+`os.path.dirname(shutil.which("uname"))` を PATH 先頭へ置くことで再現した。
+これも /usr/bin を丸ごと先頭に押し上げるため、distro rustc ホストでは
+**本物の rustc が fakebin の fake aarch64 rustc より先に解決**され、
+ARM64 ガードが発火してテストが失敗する（実測。主張は uname の順序なのに）。
+
+- 修正: 本物の uname バイナリだけを `tmp_path/uname-first/` へコピーして
+  その 1 ディレクトリを先頭に置く。順序の意味（実 uname が fake より前）
+  は完全に保存され、同居ツールの漏れは構造的に消える。
+- 検証: 変異（BASH_ENV を返さなくする）で Linux 上 FAILED = §28.3 の
+  変異検出力は無傷。rustc 3 条件でも 42 件緑。
+
+### 29.3 ゲート実測（本セッション、すべて緑）
+
+`pytest tests -q` = **417 passed / 7 skipped**（sandbox は huggingface_hub
+未導入のため 1 件余分に skip。CI 相当は 418/6）・`ruff check` /
+`ruff format --check`（0.17.5 = CI ピン）・`mypy`・prettier（MEMO）。
+GitHub Actions の追加設定は不要（§27.7 と同一結論）。CI 実走確認は
+次ターン（ユーザ指示時）— §27 修正 1・2（Windows integration の復緑）が
+最終検証。

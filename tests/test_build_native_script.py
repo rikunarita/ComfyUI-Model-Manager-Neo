@@ -244,24 +244,25 @@ def _fake_toolchain(tmp_path, *, uname: str, rustc_host: str | None) -> dict[str
         (bin_dir / name).chmod(0o755)
     # The function form of the uname fake (see the docstring): a plain POSIX
     # path keeps this readable by bash on every host.
-    bash_env = tmp_path / "fake_uname.sh"
-    bash_env.write_text(f"uname() {{ echo '{uname}'; }}\n", encoding="utf-8", newline="\n")
-    inherited = os.environ.get("PATH", "/usr/bin:/bin")
+    bash_env_lines = [f"uname() {{ echo '{uname}'; }}"]
     if rustc_host is None:
-        # "No rustc AT ALL" must hold on every host, and merely not staging a
-        # fake one does NOT guarantee it: the inherited PATH stays (the script
-        # needs python3 from it), minus every directory that provides a rustc
-        # — the GitHub ubuntu runners ship rustup's rustc, so this arm
-        # answered `rustc host reported 'x86_64-unknown-linux-gnu'` instead
-        # of the "rustc not on PATH" diagnostic and turned ci.yml red
-        # (run 46992301061; a dev sandbox without rustc was blind to it).
-        inherited = os.pathsep.join(
-            entry
-            for entry in inherited.split(os.pathsep)
-            if entry and not any(os.path.exists(os.path.join(entry, name)) for name in ("rustc", "rustc.exe"))
-        )
+        # And a rustc that ANSWERS like a missing one (127, no output), so
+        # `rustc -vV | sed ...` yields an empty rust_host — the exact input
+        # the guard's "not on PATH / no host triple" arm is written for.
+        # Shadowing rustc with a FUNCTION is what makes "no usable rustc" hold
+        # on every host without touching the PATH: filtering the PATH (the
+        # first fix for the runner leak) strips whole directories, and a host
+        # with a DISTRO rustc in /usr/bin would lose dirname/python3/sed
+        # together with it — the script then dies at REPO_ROOT with
+        # "dirname: command not found" / "python3/python is required" (both
+        # measured) instead of ever reaching the guard under test. The GitHub
+        # runners keep their rustc in CARGO_HOME/bin, so both mechanisms work
+        # there; only the function covers every developer host.
+        bash_env_lines.append("rustc() { return 127; }")
+    bash_env = tmp_path / "fake_uname.sh"
+    bash_env.write_text("\n".join(bash_env_lines) + "\n", encoding="utf-8", newline="\n")
     return {
-        "PATH": f"{bin_dir}{os.pathsep}{inherited}",
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
         "BASH_ENV": bash_env.as_posix(),
     }
 
@@ -348,9 +349,20 @@ def test_the_uname_fake_survives_a_real_uname_ahead_of_it(tmp_path):
     real_uname = shutil.which("uname")
     if not real_uname:
         pytest.skip("no uname on PATH to place ahead of the fake (the shadowing cannot be simulated)")
+    # The REAL uname binary, but in an isolated directory: putting its whole
+    # parent directory first on PATH would promote everything else that lives
+    # there as well — on a host with a distro rustc in /usr/bin the REAL rustc
+    # would then shadow the faked aarch64 one and the test would fail for a
+    # reason unrelated to the uname ordering under test (the same leak §28.6
+    # fixed for the "no rustc" arm; the CI runners keep their rustc in
+    # CARGO_HOME/bin, so this only bites developer hosts).
+    ahead_dir = tmp_path / "uname-first"
+    ahead_dir.mkdir()
+    shutil.copy2(real_uname, ahead_dir / "uname")
+    (ahead_dir / "uname").chmod(0o755)
     env = _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["arm64"])
     env = dict(env)
-    env["PATH"] = os.pathsep.join([os.path.dirname(real_uname), env["PATH"]])
+    env["PATH"] = os.pathsep.join([str(ahead_dir), env["PATH"]])
     proc = _run("--target", "windows-arm64", env=env)
     # The faked MINGW64 uname is what the script must have seen: the OS guard
     # passes, the (faked) aarch64 host guard passes, and the build starts.
