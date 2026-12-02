@@ -577,3 +577,57 @@ def test_free_threaded_below_floor_never_falls_back_to_the_gil_directory(tmp_pat
     assert native.load() is False
     assert native.available() is False and native.core() is None
     assert "abi3t requires 3.15+" in (native.reason() or "")
+
+
+def _load_script_module(relative: str, name: str):
+    """Import a standalone script (no package) by path."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / relative)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_cross_check_platform_tag_agrees_with_the_loader(monkeypatch):
+    """``scripts/bench/front/cross_check.py`` duplicates the platform→tag map.
+
+    The duplicate is deliberate (the script must run without the ComfyUI stubs,
+    so it cannot import ``py.native``), but it DRIFTED once: ``windows-arm64``
+    was missing, so the Rust↔TypeScript tensor-tree cross-check reported "no
+    native binary" and skipped on the ARM64 cell instead of failing. Pin the two
+    maps to each other for every architecture the project ships — a new platform
+    added to the loader without the script (or vice versa) fails here.
+    """
+    import platform
+
+    native = _fresh_native()
+    cross_check = _load_script_module("scripts/bench/front/cross_check.py", "mmneo_cross_check")
+    cases = [
+        ("Linux", "x86_64"),
+        ("Linux", "amd64"),
+        ("Linux", "aarch64"),
+        ("Linux", "arm64"),
+        ("Windows", "AMD64"),
+        ("Windows", "x86_64"),
+        ("Windows", "ARM64"),
+        ("Windows", "arm64"),
+        ("Windows", "aarch64"),
+        ("Darwin", "x86_64"),
+        ("Darwin", "arm64"),
+        # unsupported: both must say None (a supported mapping on one side only
+        # is the drift this test exists for)
+        ("Windows", "ARMv7"),
+        ("Windows", "x86"),
+        ("Linux", "riscv64"),
+        ("Plan9", "mips"),
+    ]
+    for system, machine in cases:
+        monkeypatch.setattr(platform, "system", lambda s=system: s)
+        monkeypatch.setattr(platform, "machine", lambda m=machine: m)
+        loader_tag = native._base_platform_tag()
+        assert cross_check._platform_tag() == loader_tag, (system, machine)
+        # ... and the loader's flavour routing must start from that same base.
+        native.platform_tag()  # must not raise for any of these

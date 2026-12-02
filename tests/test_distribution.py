@@ -157,3 +157,32 @@ def test_no_legacy_engine_residue_in_compress():
     # and the module never imports the vendored package
     text = (REPO_ROOT / "py" / "compress.py").read_text(encoding="utf-8")
     assert not re.search(r"^\s*(from|import)\s+zipnn\b", text, re.MULTILINE)
+
+
+def test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps():
+    """``.github/zizmor.yml``'s cache-poisoning ignores are keyed by LINE NUMBER,
+    so any edit to ``native.yml`` above them silently invalidates them.
+
+    That has now happened three times (a size-budget comment insert shifted them
+    by +2; the ARM64 job insert by ~+100; a ten-line deletion in the abi3-import
+    job by -10 and left FOUR high-severity findings un-suppressed). The config
+    calls this brittleness deliberate — "a suppressed finding RE-APPEARS and
+    forces re-review" — so the re-review needs a mechanical trigger: this test
+    compares the ignore list against the steps that actually produce the
+    findings. Re-point the numbers with
+    ``grep -n 'rust-cache@\\|setup-uv@' .github/workflows/native.yml`` and
+    re-verify with ``zizmor --offline .github`` at the CI pin (1.31.1).
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8").splitlines()
+    step_lines = [
+        number
+        for number, line in enumerate(workflow, start=1)
+        if "Swatinem/rust-cache@" in line or "astral-sh/setup-uv@" in line
+    ]
+    config = (REPO_ROOT / ".github" / "zizmor.yml").read_text(encoding="utf-8")
+    ignored = [int(m) for m in re.findall(r"^\s*-\s*native\.yml:(\d+)\b", config, re.MULTILINE)]
+    assert len(step_lines) == 13, f"the 13 cache steps moved or were added/removed: {step_lines}"
+    assert ignored == step_lines, (
+        "zizmor.yml's line-scoped cache-poisoning ignores are stale — "
+        f"config says {ignored}, native.yml has {step_lines}"
+    )
