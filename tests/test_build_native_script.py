@@ -199,21 +199,57 @@ _FAKE_RUSTC_HOST = {
 }
 
 
-def _fake_toolchain(tmp_path, *, uname: str, rustc_host: str) -> str:
-    """A PATH dir whose `uname`/`rustc`/`maturin` answer like a faked host."""
+def _fake_toolchain(tmp_path, *, uname: str, rustc_host: str | None) -> dict[str, str]:
+    """The environment that makes `uname`/`rustc`/`maturin` answer like a faked host.
+
+    Returns the ``PATH`` (fake bin dir first) plus ``BASH_ENV`` pointing at a
+    file that defines ``uname`` as a shell FUNCTION — the ``uname`` fake cannot
+    ride on ``PATH`` alone:
+
+    ``shutil.which("bash")`` on a Windows runner resolves to Git for Windows'
+    ``bin\\bash.exe``, which is the **git wrapper**
+    (<https://gitforwindows.org/git-wrapper.html>): before it spawns the real
+    ``usr\\bin\\bash.exe`` it PREPENDS ``<Git>\\mingw64\\bin``, ``<Git>\\usr\\bin``
+    and ``%HOME%\\bin`` to ``PATH``. The real ``/usr/bin/uname.exe`` therefore
+    always resolves before this fakebin, so a "Linux host" simulated through
+    PATH alone is silently a Windows host again (measured: the Windows
+    integration cells of native run 46977913418 saw the runner's MINGW64
+    ``uname`` and ran maturin instead of refusing — only the PATH-faked
+    ``rustc``/``maturin`` worked, because they do not exist in ``/usr/bin``).
+    Bash sources ``BASH_ENV`` before executing a non-interactive script, and a
+    function takes precedence over PATH lookup in the command search order, so
+    the override holds on every host (Linux/macOS included).
+
+    ``rustc_host=None`` stages NO rustc at all (the "rustc is not even
+    installed" arm of the ARM64 guard's diagnostic).
+    """
     bin_dir = tmp_path / "fakebin"
     bin_dir.mkdir()
-    (bin_dir / "uname").write_text(f"#!/bin/sh\necho '{uname}'\n", encoding="utf-8")
-    (bin_dir / "rustc").write_text(
-        f"#!/bin/sh\necho 'rustc 1.100.1'\necho 'binary: rustc'\necho 'host: {rustc_host}'\n",
-        encoding="utf-8",
-    )
+    # LF newlines on purpose: Path.write_text otherwise writes CRLF on Windows,
+    # and the scripts must stay valid shell.
+    (bin_dir / "uname").write_text(f"#!/bin/sh\necho '{uname}'\n", encoding="utf-8", newline="\n")
+    if rustc_host is not None:
+        (bin_dir / "rustc").write_text(
+            f"#!/bin/sh\necho 'rustc 1.100.1'\necho 'binary: rustc'\necho 'host: {rustc_host}'\n",
+            encoding="utf-8",
+            newline="\n",
+        )
     # A real maturin must never be reached by these tests: the stub fails so the
     # only thing under assertion is what the script did BEFORE the build.
-    (bin_dir / "maturin").write_text("#!/bin/sh\necho 'FAKE maturin invoked' >&2\nexit 1\n", encoding="utf-8")
-    for name in ("uname", "rustc", "maturin"):
+    (bin_dir / "maturin").write_text(
+        "#!/bin/sh\necho 'FAKE maturin invoked' >&2\nexit 1\n", encoding="utf-8", newline="\n"
+    )
+    fakes = ["uname", "maturin"] + (["rustc"] if rustc_host is not None else [])
+    for name in fakes:
         (bin_dir / name).chmod(0o755)
-    return f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"
+    # The function form of the uname fake (see the docstring): a plain POSIX
+    # path keeps this readable by bash on every host.
+    bash_env = tmp_path / "fake_uname.sh"
+    bash_env.write_text(f"uname() {{ echo '{uname}'; }}\n", encoding="utf-8", newline="\n")
+    return {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+        "BASH_ENV": bash_env.as_posix(),
+    }
 
 
 @pytest.mark.parametrize("target", ["windows-arm64", "windows-arm64t"])
@@ -229,7 +265,7 @@ def test_arm64_windows_requires_the_aarch64_msvc_host_toolchain(tmp_path, target
     proc = _run(
         "--target",
         target,
-        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["x86_64"])},
+        env=_fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["x86_64"]),
     )
     assert proc.returncode == 1
     assert "must be built with the aarch64-pc-windows-msvc toolchain" in proc.stderr
@@ -246,7 +282,7 @@ def test_arm64_windows_passes_the_guard_on_an_arm64_host(tmp_path, target: str):
     proc = _run(
         "--target",
         target,
-        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["arm64"])},
+        env=_fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["arm64"]),
     )
     assert "must be built with the aarch64-pc-windows-msvc toolchain" not in proc.stderr
     assert "maturin build --release (MSVC)" in proc.stdout
@@ -262,7 +298,7 @@ def test_windows_gil_target_does_not_require_arm64_when_building_x86_64(tmp_path
     proc = _run(
         "--target",
         "windows-x86_64",
-        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["x86_64"])},
+        env=_fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["x86_64"]),
     )
     assert "aarch64-pc-windows-msvc" not in proc.stderr
     assert "maturin build --release (MSVC)" in proc.stdout
@@ -275,11 +311,35 @@ def test_non_windows_host_still_wins_over_the_toolchain_guard(tmp_path):
     proc = _run(
         "--target",
         "windows-arm64",
-        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["linux"], rustc_host=_FAKE_RUSTC_HOST["arm64"])},
+        env=_fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["linux"], rustc_host=_FAKE_RUSTC_HOST["arm64"]),
     )
     assert proc.returncode == 1
     assert "must be built on Windows" in proc.stderr
     assert "aarch64-pc-windows-msvc" not in proc.stderr
+
+
+@pytest.mark.parametrize("target", ["windows-arm64", "windows-arm64t"])
+def test_arm64_windows_without_rustc_reports_instead_of_dying_silently(tmp_path, target: str):
+    """A Windows host with NO rustc at all must get the ARM64 diagnostic.
+
+    ``rust_host="$(rustc -vV 2>/dev/null | sed ...)"`` used to make the
+    ASSIGNMENT itself fail under ``set -e`` (pipefail turns the 127 of a
+    missing command into the pipeline's status), so the script died with
+    exit 127 and an EMPTY stderr — the requirement to use an ARM64 Windows
+    host never reached the user (the same trap as the ``PYTHON`` lookup,
+    which carries a load-bearing ``|| true`` for exactly this reason).
+    """
+    proc = _run(
+        "--target",
+        target,
+        env=_fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=None),
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "must be built with the aarch64-pc-windows-msvc toolchain" in proc.stderr
+    assert "rustc not on PATH" in proc.stderr
+    # ... and the build must never have started.
+    assert "maturin build --release (MSVC)" not in proc.stdout
+    assert "FAKE maturin invoked" not in proc.stderr
 
 
 def test_windows_pgo_flag_is_not_a_failing_last_command():

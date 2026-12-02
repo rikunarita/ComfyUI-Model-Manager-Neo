@@ -257,9 +257,16 @@ def test_every_shipped_binary_name_is_gitignored():
     ]
     ignored = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "check-ignore", "--stdin"],
-        input="\n".join(names),
+        # Byte input with explicit LF, on purpose. With ``text=True`` Python
+        # writes the paths with Windows CRLF line endings and git's
+        # check-ignore keeps the "\r" as part of the path — the names then
+        # match NO ignore rule, and the test fails on Windows only (measured:
+        # the Windows integration cells of native run 46977913418 reported
+        # every "\r"-suffixed path as not-ignored; only the LAST name, which
+        # ``"\n".join`` leaves unterminated, arrived clean and was covered).
+        # The trailing newline makes the last path a complete line as well.
+        input=("\n".join(names) + "\n").encode(),
         capture_output=True,
-        text=True,
         timeout=60,
     )
     # An ALREADY-tracked path is not reported by check-ignore (tracked files
@@ -272,6 +279,6 @@ def test_every_shipped_binary_name_is_gitignored():
         text=True,
         timeout=60,
     ).stdout.split()
-    covered = set(ignored.stdout.split()) | set(tracked)
+    covered = set(ignored.stdout.decode().split()) | set(tracked)
     missing = [name for name in names if name not in covered]
     assert not missing, f"these shipped binary names are neither ignored nor tracked: {missing}"

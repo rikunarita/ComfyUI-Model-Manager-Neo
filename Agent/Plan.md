@@ -559,7 +559,7 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
 
 > 2026-12-02 同期: 各項目の判定根拠を併記しました。CI の run ID は当該 commit の
 > `native.yml` run、サイズ・PE machine・フォワーダは job log と成果物バイナリの
-> 実測です（詳細は `MEMO.md` §22 / §23 / §24 / §25）。
+> 実測です（詳細は `MEMO.md` §22 – §27）。
 
 - [x] capability probe の run ID が記録された（PGO アームは 4 run 連続 BLOCKED =
       `46125394184` / `46125762011` / `46128155030` / `46129914155` — BENCH §14・
@@ -591,7 +591,11 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       40 MB 目安は advisory 超過のまま）
 - [x] integration matrix が Windows ARM64 で green（同 run: `windows-arm64` GIL と
       `windows-arm64t` 3.15t の 2 セル success。2026-12-02 に `arch: arm64` の明示と
-      解釈系アーキテクチャの断言を追加）
+      解釈系アーキテクチャの断言を追加。**追記 2026-12-02（第 4 精査）**: 同日の
+      dev tip `e01fa77` では §22–24 で追加した 2 テストが Windows 専用の不具合で
+      integration ×3 セルを赤化させていた（fake `uname` が git-wrapper の PATH
+      先頭追記に負ける件と `git check-ignore` への CRLF 流入 — MEMO §27 で修正）。
+      CI の再実走で復緑を確認するまでは本項を「実走確認待ち」として扱う）
 - [x] `publish-native-bin` staging target が 10 本に同期（staging 表・`git add -f`
       検証リストが 10 本。2026-12-02 に台本自体を pytest で実行するテストを追加）
 - [x] README / USAGE ×4 / native docs が同期（2026-12-02 に「Windows は解釈系の

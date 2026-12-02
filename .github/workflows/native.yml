@@ -486,7 +486,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bin-linux
-          # Verification-only: on `main` the publish job commits these eight
+          # Verification-only: on `main` the publish job commits the ten
           # binaries into native/native-bin/, and the downstream jobs of THIS
           # run consume them within minutes. The 90-day default had accumulated
           # 396 live artifacts / 0.80 GiB (measured 2026-10-03, ~120 MiB/day).

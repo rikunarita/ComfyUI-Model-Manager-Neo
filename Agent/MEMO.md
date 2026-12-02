@@ -2354,3 +2354,143 @@ macos セルで skip することを追加）。
 
 - dev の CI 実走確認（§22〜§26 の累積・ユーザ指示待ち）。
 - fresh clone での ARM64 import は実機が無いため未検証（§24.5 と同一条件）。
+
+## 27. セッション 2026-12-02（第 6）— dev tip の native workflow 赤の本体: Windows 専用テスト不具合 2 件（§25/§26 が見逃した差分）
+
+> §25 / §26 と同じ dev tip（`e01fa77`）を独立に精査した並行セッションの
+> 統合コミット。§23 の前例に従い、§25 の検証器実装（トランケーション耐性
+> 3 層 + PE case-insensitive 化 + usage 経路）は**全面的に採用**し、自側の
+> 重複修正（check_pe / check_elf のヘッダ長ガード・`--glibc-floor` 値欠落
+> ガードとその 3 テスト）は破棄した — rebase 衝突として機械的に解決
+> （verify_native_binary.py / test_verify_native_binary.py は §25 版を
+> そのまま採用 = `git diff origin/dev` で差分ゼロ）。本セッションだけで
+> 見つかった差分は次の 4 件。
+
+### 27.1 起点: dev tip の native workflow は赤だった（§24.5 の「実走確認未実施」を回収）
+
+GitHub Actions API 実測（`/actions/runs?branch=dev`、2026-12-02T21:46Z）:
+
+| run           | head      | native 結論 | 失敗ジョブ                                                  |
+| ------------- | --------- | ----------- | ----------------------------------------------------------- |
+| `46977913418` | `e01fa77` | **failure** | integration ×3（windows-latest / windows-11-vs2026-arm ×2） |
+| `46478278751` | `2a173c4` | failure     | native-test ×4（clippy = §22 修正 1 の既知件）              |
+| `46445656066` | `695ab82` | success     | —（§22 が参照した緑 run）                                   |
+
+`46977913418` の失敗は **integration ジョブの pytest ステップのみ**
+（`Integration tests (pytest)`）。build / abi3-import / size-budget /
+native-test は全て緑 = 配布経路そのものは健全。3 Windows セルとも
+**同一の 2 テスト**が失敗:
+
+1. `tests/test_build_native_script.py::test_non_windows_host_still_wins_over_the_toolchain_guard`
+2. `tests/test_distribution.py::test_every_shipped_binary_name_is_gitignored`
+
+いずれも `7fb580b` / `343ade2`（§22–§24 の修正群）で追加されたテストで、
+**追加以降 1 度も Windows で緑になっていない**（直近の run は concurrency
+の cancel-in-progress に中断されるか、clippy / 断言の別件で赤。Linux
+サンドボックスの pytest は緑なので気づかれなかった — §24.5「dev の CI
+実走確認は未実施」がまさにここに効いた）。§25 は verify_native_binary.py
+のみを精査範囲とし、§26 は size-budget のみだったため、この赤は本
+セッションが最初に回収した。
+
+### 27.2 修正 1: fake `uname` は Windows の git-wrapper に必ず負ける → BASH_ENV の関数で上書き
+
+`_fake_toolchain` は `uname` を PATH 先頭の fakebin に置いて「Linux ホスト」を
+演出していた。ところが Windows runner の `shutil.which("bash")` は
+`C:\Program Files\Git\bin\bash.EXE` = **git-wrapper**
+（<https://gitforwindows.org/git-wrapper.html> —「Git/bin/bash.exe will set
+MSYSTEM and PATH and spawn Git/usr/bin/bash.exe」）を返し、wrapper は
+`<Git>\mingw64\bin`・`<Git>\usr\bin`・`%HOME%\bin` を **PATH の先頭へ追記**
+する。よって本物の `/usr/bin/uname.exe` が fakebin より必ず先に解決され、
+「Linux」のつもりのテストは MINGW64 の実 uname を見て OS ガードを通過し
+maturin まで進んでいた（run `46977913418` のログで `FAKE maturin invoked` を
+実測）。fake `rustc`/`maturin` が効いていたのは単に「/usr/bin に存在しない」
+からで、PATH 先頭指定が効いていたわけではない — つまり ARM64 ガードの
+テストは実ホストの影響を受け続けていた。
+
+- 修正: `_fake_toolchain` は `uname` を **BASH_ENV のシェル関数**として定義して
+  返す（PATH + BASH_ENV の辞書）。bash は非対話スクリプト実行前に BASH_ENV を
+  source し、関数は PATH 探索より優先される — ホストに依らず効く
+  （CI と同一の起動形 `bash --noprofile --norc -e -o pipefail` で実証）。
+- 実証: 「本物の uname（/usr/bin）を PATH で fakebin より**前に**置く」構成で
+  BASH_ENV 無し → OS ガード発火（実 uname が勝つ）、BASH_ENV 有り →
+  fake の MINGW64 が勝ち maturin 到達。Windows の実条件（wrapper の先頭追記）
+  を Linux 上で再現して両方向を固定した。
+- 副次: fake スクリプトは `newline="\n"` で書くようにした（Windows の
+  `Path.write_text` は既定で CRLF を書くため）。
+
+### 27.3 修正 2: `git check-ignore --stdin` に CRLF が流れ込む（Windows 専用）
+
+`test_every_shipped_binary_name_is_gitignored` は
+`subprocess.run(..., input="\n".join(names), text=True)` でパスを git に渡して
+いた。`text=True` の書き込みは改行を os.linesep へ翻訳するため、**Windows では
+各行が `\r` 付き**で git に届く。git の check-ignore は `\r` をパスの一部として
+扱い（実測: `\r\n` 区切りで渡すと 1 件も ignore 判定されない）、結果:
+
+- 8 名中 7 名は `\r` 付きで「無視されていない」扱い → dev で追跡されている
+  6 名は `git ls-files` で救われ、**`windows-arm64/mm_core.pyd` だけが未カバー**、
+- `"\n".join` は最終行に改行を付けないため 8 番目（`windows-arm64t`）だけ
+  `\r` なしで届き、ただ一人「ignored」として報告される — 失敗メッセージが
+  `['native/native-bin/windows-arm64/mm_core.pyd']` と**1 件だけ**だった観測を
+  完全に説明する。
+
+修正: バイト入力 `("\n".join(names) + "\n").encode()`（末尾 LF も追記して最終行を
+完全な行にする）+ `stdout.decode()`。Linux では挙動不変（LF が native）。
+
+### 27.4 修正 3: `build_windows` の rustc 探索が set -e で無言死する（§25 の「build-native.sh 新たなバグなし」の反例）
+
+`rust_host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"` は、rustc が
+PATH に無いとき pipefail の 127 が**代入自体**の失敗となり `set -e` が先に落ちる
+— 用意した診断文は一切出ず、**stderr 空・exit 127**（実測:
+`env -i PATH=<fakebin without rustc> bash scripts/build-native.sh --target windows-arm64`
+→ exit 127・stderr 0 行）。§22 修正 6 が `PYTHON=` に対して直したのと同一の罠
+（あちらには「`|| true` が荷重を支える」コメントまであるのに、こちらは未対策
+だった）。
+
+- 修正: `|| true` 追加（荷重保持コメント付き）+ `rust_host` が空のときは
+  「rustc not on PATH, or it printed no host triple」を明示（不正ホストの
+  診断文と区別）。
+- 回帰テスト `test_arm64_windows_without_rustc_reports_instead_of_dying_silently`
+  を追加（rustc を置かない fake toolchain = `rustc_host=None`）。
+  変異（`|| true` を外す）で 2 件 FAIL を確認。
+
+### 27.5 その他: native.yml の「8 本」残存（Phase 7 の 8→10 移行の取りこぼし）
+
+`native-bin-linux` upload step のコメントが「the publish job commits these
+**eight** binaries」のままだった（publish は 10 本をコミットし、当該 job の
+上げ物は 4 本）。「8→10」化の取りこぼしで、Plan §3.4.6 が「commit message は
+『8 本』から『10 本』へ更新」と要求したのと同種。1 行のみの修正で行数を
+変えない（zizmor の行スコープ ignore が行番号基準のため — §22 の機械比較
+テストが実際に 1 行ズレを即座に検出した。§25.5 は「native.yml は 1 行も変更
+していない」と書いたが、この取りこぼしは文言のみで実効検証には影響しない）。
+
+### 27.6 ゲート実測（統合後、すべて緑）
+
+- `pytest tests -q` = **416 passed / 7 skipped**（§26 統合後の 411 に本
+  セッションのユニーク 2 テスト〔×2 パラメータ〕を加えた数。skip = torch
+  無し 1 / huggingface_hub 無し 1（サンドボックス要因）/ dev 追跡成果物が
+  `scan_diagnostics` 以前 1 / 未公開の Windows ARM64 成果物 4）
+- `ruff check` / `ruff format --check`（ruff 0.17.5 = pyproject の pin と同一）
+  / `mypy`（types-PyYAML 導入後 0 件）
+- `bash -n scripts/build-native.sh` / `python -m py_compile scripts/verify_native_binary.py`
+- `actionlint` 1.7.7 = 既知の `windows-11-vs2026-arm` ラベル FP のみ
+- prettier（MEMO・Plan・native.yml を repo 相当オプションで）
+- 変異テスト: rustc `|| true` 削除 = 2 件 FAIL を確認。§25 由来の検証器
+  変異 9 件は §26.5 で独立再実行済み。修正 1・2 は Windows 専用のため本
+  サンドボックスでは変異不能 — 代わりに（a）本物の uname を PATH 前面に置く
+  構成で BASH_ENV の有無両方向、（b）`git check-ignore` への CRLF/LF 供給差、
+  を直接実証した。
+
+### 27.7 GitHub Actions のセッティング
+
+**追加の設定は不要**（§25.6 / §26.6 と同一結論）。本セッションの修正は
+テスト・台本・CI コメントのみで、ジョブ構成は不変。dev push で native /
+CI / Security の 3 workflow が自動起動する。
+
+### 27.8 残件
+
+- dev の CI 実走確認（§22〜§27 の累積・ユーザ指示待ち）。本セッションの
+  確認対象 = integration ×3 Windows セルの復緑（修正 1・2）と native-test ×4
+  の維持緑。§27.1 の 2 テストは Windows 専用のため、このサンドボックスでは
+  緑しか観測できない点に注意（CI が唯一の判定場所）。
+- fresh clone での ARM64 import は引き続き実機が無いため未検証（§24.5 と同一
+  条件 — CI の `abi3-import-windows-arm64` を代替根拠とする）。

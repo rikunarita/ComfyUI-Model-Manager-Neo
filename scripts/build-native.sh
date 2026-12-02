@@ -254,9 +254,18 @@ build_windows() {
   # build is refused (never a silent x64 cross-compile into the arm64 tag).
   if [[ "$arch" == "arm64" ]]; then
     local rust_host
-    rust_host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+    # The trailing `|| true` is load-bearing, exactly like the PYTHON lookup
+    # at the top: without it a MISSING (or failing) rustc makes this
+    # ASSIGNMENT itself fail, `set -e` aborts the script and the diagnostic
+    # below never prints (measured: exit 127 with an empty stderr — the
+    # user learns nothing about the ARM64 host requirement).
+    rust_host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+    if [[ -z "$rust_host" ]]; then
+      echo "windows-arm64[t] must be built with the aarch64-pc-windows-msvc toolchain (rustc not on PATH, or it printed no host triple)" >&2
+      exit 1
+    fi
     if [[ "$rust_host" != "aarch64-pc-windows-msvc" ]]; then
-      echo "windows-arm64[t] must be built with the aarch64-pc-windows-msvc toolchain (rustc host reported '${rust_host:-unknown}')" >&2
+      echo "windows-arm64[t] must be built with the aarch64-pc-windows-msvc toolchain (rustc host reported '$rust_host')" >&2
       exit 1
     fi
   fi
