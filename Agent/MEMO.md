@@ -2650,3 +2650,31 @@ ARM64 ガードが発火してテストが失敗する（実測。主張は unam
 GitHub Actions の追加設定は不要（§27.7 と同一結論）。CI 実走確認は
 次ターン（ユーザ指示時）— §27 修正 1・2（Windows integration の復緑）が
 最終検証。
+
+### 29.4 追差分: §29.2 の「コピー」が macOS で chflags に弾かれる（run 46995241510 で実測）
+
+§29.2 の初版は `shutil.copy2(real_uname, ahead_dir / "uname")` で実
+バイナリを隔離ディレクトリへ複製した。macOS の integration セルで
+`PermissionError: [Errno 1] Operation not permitted`（宛先パス）で赤化
+（native run `46995241510` — Windows ×3 / linux ×2 / size-budget は
+すべて緑で、§27 修正 1・2 の本命はこの run で**復緑を確認済み**）:
+
+- 原因: `copy2` は `copystat` で出典のメタデータも複製する。macOS の
+  `/usr/bin/uname` は SIP 保護（`SF_RESTRICTED` フラグ付き）で、その
+  フラグを一時領域の自前ファイルへ `os.chflags` で写すことは一般ユーザー
+  に許されない — サンドボックス（Linux）では再現しない、macOS 専用の
+  経路。
+- 修正: バイナリを複製せず、1 行の `exec` ラッパー
+  （`#!/bin/sh` + `exec <real-uname> "$@"`）を隔離ディレクトリへ置く。
+  順序の意味（実 uname が fake より前に応答する）は完全に保存され、
+  メタデータ問題は構造的に消える。パスは `shlex.quote`（Windows の
+  `C:\Program Files\...` にも対応）。
+- 検証: 変異（BASH_ENV を返さなくする）で Linux 上 FAILED = §28.3 の
+  変異検出力は無傷。rustc 注入 3 条件でも 42 件緑。
+
+### 29.5 ゲート（§29.4 適用後・すべて緑）
+
+`pytest tests -q` = 417 passed / 7 skipped（CI 相当 418/6）・ruff
+0.17.5 check+format・mypy・prettier。次ターンの CI 実走確認では
+**macos integration セルの復緑**を §27 修正 1・2 の Windows 復緑と並ぶ
+確認対象とすること。

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 
@@ -349,16 +350,23 @@ def test_the_uname_fake_survives_a_real_uname_ahead_of_it(tmp_path):
     real_uname = shutil.which("uname")
     if not real_uname:
         pytest.skip("no uname on PATH to place ahead of the fake (the shadowing cannot be simulated)")
-    # The REAL uname binary, but in an isolated directory: putting its whole
-    # parent directory first on PATH would promote everything else that lives
-    # there as well — on a host with a distro rustc in /usr/bin the REAL rustc
-    # would then shadow the faked aarch64 one and the test would fail for a
-    # reason unrelated to the uname ordering under test (the same leak §28.6
+    # The REAL uname, but reachable through an isolated directory: putting its
+    # whole parent directory first on PATH would promote everything else that
+    # lives there as well — on a host with a distro rustc in /usr/bin the REAL
+    # rustc would then shadow the faked aarch64 one and the test would fail for
+    # a reason unrelated to the uname ordering under test (the same leak §28.6
     # fixed for the "no rustc" arm; the CI runners keep their rustc in
-    # CARGO_HOME/bin, so this only bites developer hosts).
+    # CARGO_HOME/bin, so this only bites developer hosts). The indirection is a
+    # one-line `exec` wrapper rather than a copy of the binary: shutil.copy2
+    # drags the source's metadata along, and on macOS that means
+    # os.chflags(SF_RESTRICTED) from the SIP-protected /usr/bin/uname onto the
+    # temp copy — "Operation not permitted" (measured: native run 46995241510,
+    # the macOS integration cell).
     ahead_dir = tmp_path / "uname-first"
     ahead_dir.mkdir()
-    shutil.copy2(real_uname, ahead_dir / "uname")
+    (ahead_dir / "uname").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(real_uname)} "$@"\n', encoding="utf-8", newline="\n"
+    )
     (ahead_dir / "uname").chmod(0o755)
     env = _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["arm64"])
     env = dict(env)
