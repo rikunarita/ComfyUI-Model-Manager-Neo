@@ -7,8 +7,9 @@ builds or a Windows/macOS host.
 Coverage beyond the per-format helpers (the CLI is what CI actually runs —
 ``python scripts/verify_native_binary.py <tag> <file>``):
 
-* ``check_pe``       — machine selection per tag/flavour, the ``python3.dll``
-  stable-ABI forwarder rule, fail-closed on unknown Windows tags;
+* ``check_pe``       — machine selection per tag/flavour, the FLAVOUR-aware
+  stable-ABI forwarder rule (``python3.dll`` for abi3, ``python3t.dll`` for
+  abi3t per PEP 803), fail-closed on unknown Windows tags;
 * ``check_macho``    — BOTH fat-header layouts (``FAT_MAGIC`` 20-byte entries,
   ``FAT_MAGIC_64`` 32-byte entries) and thin 64-bit Mach-O;
 * ``check_elf``      — e_machine per tag, the libpython ban, the glibc floor;
@@ -17,7 +18,10 @@ Coverage beyond the per-format helpers (the CLI is what CI actually runs —
   argument-count error).
 
 The real committed artifacts, when present, are verified too — that pins the
-shipped bytes against the verifier the CI gate uses.
+shipped bytes against the verifier the CI gate uses, INCLUDING the forwarder
+rule that used to be blind to the abi3t spelling (the shipped
+``windows-x86_64t/mm_core.pyd`` imports ``python3t.dll``; a ``python3\\d*.dll``
+pattern reported an empty import list and let the rule pass vacuously).
 """
 
 from __future__ import annotations
@@ -123,6 +127,40 @@ class TestPeMachineSelection:
         result_ok, _report = _verify.check_pe(data, "windows-arm64")
         assert result_ok is False
 
+    # --- the FLAVOUR-aware forwarder rule (PEP 803) -------------------------
+    # abi3 links python3.dll, abi3t links python3t.dll. Both spellings must be
+    # SEEN by the scan (the old `python3\d*\.dll` pattern saw neither `t`
+    # name, so every abi3t artifact reported an empty list and the rule could
+    # never fire), and a binary carrying the OTHER flavour's forwarder is a
+    # mis-staged build — exactly the hazard the directory-tag rule cannot see.
+    @pytest.mark.parametrize(
+        ("tag", "dll", "ok"),
+        [
+            ("windows-x86_64", b"python3.dll", True),
+            ("windows-x86_64", b"python3t.dll", False),
+            ("windows-x86_64", b"python312.dll", False),
+            ("windows-x86_64t", b"python3t.dll", True),
+            ("windows-x86_64t", b"python3.dll", False),
+            ("windows-x86_64t", b"python315t.dll", False),
+            ("windows-arm64t", b"python3t.dll", True),
+            ("windows-arm64t", b"python315.dll", False),
+        ],
+    )
+    def test_forwarder_is_flavour_aware(self, tag: str, dll: bytes, ok: bool):
+        machine = ARM64 if "arm64" in tag else AMD64
+        result_ok, report = _verify.check_pe(_pe(machine, [dll]), tag)
+        assert result_ok is ok, report
+        assert report["python_dll_imports"] == [dll.decode()]  # the scan SEES it
+        assert report["allowed_forwarder"] == ("python3t.dll" if tag.endswith("t") else "python3.dll")
+        if not ok:
+            assert "error_libpython" in report
+
+    def test_versioned_abi3t_reference_is_reported(self):
+        data = _pe(AMD64, [b"python3t.dll", b"python315t.dll"])
+        result_ok, report = _verify.check_pe(data, "windows-x86_64t")
+        assert result_ok is False
+        assert "python315t.dll" in report["error_libpython"]
+
 
 class TestMachoSlices:
     """Both fat-header layouts must be understood.
@@ -188,6 +226,108 @@ class TestElfChecks:
                 pytest.skip(f"tracked prebuilt {path.name} for {tag} not present")
             ok, report = _verify.check_elf(path.read_bytes(), tag, "2.28")
             assert ok is True, report
+
+
+class TestClosedTagTable:
+    """The tag side is a CLOSED world: an unknown tag, or a tag used with a
+    file of another format, must FAIL.
+
+    Before this guard, ``check_elf`` computed ``expected = None`` for any tag
+    that was not one of the two Linux ones and then skipped the architecture
+    comparison entirely, and ``check_macho`` only checked universal2 slices
+    when the tag happened to be ``macos-universal2``. An ELF file verified
+    under ``windows-arm64`` (or a mistyped ``linux-x86``) therefore reported
+    ``ok`` — a wrong tag in a CI step disabled the very check it was meant to
+    run. The ``windows-*`` path was already fail-closed; ELF64 and Mach-O now
+    are too.
+    """
+
+    @pytest.mark.parametrize(
+        ("tag", "filename", "error_fragment"),
+        [
+            ("windows-arm64", "elf", "is not a elf64 tag"),
+            ("windows-x86_64t", "elf", "is not a elf64 tag"),
+            ("macos-universal2", "elf", "is not a elf64 tag"),
+            ("linux-x86", "elf", "is not a elf64 tag"),  # typo
+            ("linux-x86_64", "macho", "is not a macho tag"),
+            ("windows-arm64", "macho", "is not a macho tag"),
+            ("macos-universal", "macho", "is not a macho tag"),  # typo (no "2")
+        ],
+    )
+    def test_cross_format_tags_fail(self, tag: str, filename: str, error_fragment: str):
+        if filename == "elf":
+            data = _minimal_elf64(_verify.EM_X86_64)
+            ok, report = _verify.check_elf(data, tag, "2.28")
+        else:
+            data = _fat([CPU_X86_64, CPU_ARM64], wide=True)  # a VALID universal2
+            ok, report = _verify.check_macho(data, tag)
+        assert ok is False
+        assert error_fragment in report["error"], report
+
+    @pytest.mark.parametrize("tag", ["linux-x86_64", "linux-x86_64t", "linux-aarch64", "linux-aarch64t"])
+    def test_every_linux_tag_keeps_its_own_machine(self, tag: str):
+        machine = _verify.EM_AARCH64 if "aarch64" in tag else _verify.EM_X86_64
+        ok, report = _verify.check_elf(_minimal_elf64(machine), tag, "2.28")
+        assert ok is True, report
+
+    def test_known_tag_list_is_reported_in_the_error(self):
+        ok, report = _verify.check_elf(_minimal_elf64(_verify.EM_X86_64), "windows-rtx", "2.28")
+        assert ok is False
+        assert "linux-x86_64" in report["error"] and "linux-aarch64t" in report["error"]
+
+
+# (tag, path inside native/native-bin/) for every artifact the publish job
+# ships; entries missing on this branch (dev commits no ARM64 binaries) skip.
+_SHIPPED_ARTIFACTS = [
+    ("linux-x86_64", "linux-x86_64/mm_core.abi3.so"),
+    ("linux-aarch64", "linux-aarch64/mm_core.abi3.so"),
+    ("linux-x86_64t", "linux-x86_64t/mm_core.abi3t.so"),
+    ("linux-aarch64t", "linux-aarch64t/mm_core.abi3t.so"),
+    ("macos-universal2", "macos-universal2/mm_core.abi3.so"),
+    ("macos-universal2t", "macos-universal2t/mm_core.abi3t.so"),
+    ("windows-x86_64", "windows-x86_64/mm_core.pyd"),
+    ("windows-x86_64t", "windows-x86_64t/mm_core.pyd"),
+    ("windows-arm64", "windows-arm64/mm_core.pyd"),
+    ("windows-arm64t", "windows-arm64t/mm_core.pyd"),
+]
+
+
+class TestRealArtifacts:
+    """The committed prebuilt binaries against the verifier the CI gate runs.
+
+    The forwarder case is the reason this exists: the abi3t binaries link
+    ``python3t.dll``, which the old scan could not see at all.
+    """
+
+    @pytest.mark.parametrize(("tag", "relative"), _SHIPPED_ARTIFACTS, ids=[a[0] for a in _SHIPPED_ARTIFACTS])
+    def test_shipped_artifact_passes_its_own_tag(self, tag, relative, monkeypatch, capsys):
+        path = REPO_ROOT / "native" / "native-bin" / relative
+        if not path.exists():
+            pytest.skip(f"{relative} is not committed on this branch (published on main only)")
+        monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", tag, str(path)])
+        assert _verify.main() == 0, capsys.readouterr().out
+
+    @pytest.mark.parametrize("tag", ["windows-x86_64", "windows-x86_64t", "windows-arm64", "windows-arm64t"])
+    def test_shipped_windows_artifacts_report_their_forwarder(self, tag):
+        relative = f"{tag}/mm_core.pyd"
+        path = REPO_ROOT / "native" / "native-bin" / relative
+        if not path.exists():
+            pytest.skip(f"{relative} is not committed on this branch")
+        ok, report = _verify.check_pe(path.read_bytes(), tag)
+        assert ok is True, report
+        expected = "python3t.dll" if tag.endswith("t") else "python3.dll"
+        # Proves the scan is not blind to the abi3t spelling any more: the real
+        # abi3t binaries import python3t.dll, which `python3\d*\.dll` missed.
+        assert report["python_dll_imports"] == [expected], report["python_dll_imports"]
+        assert report["allowed_forwarder"] == expected
+
+    def test_shipped_windows_artifact_fails_under_the_other_architecture(self):
+        path = REPO_ROOT / "native" / "native-bin" / "windows-x86_64" / "mm_core.pyd"
+        if not path.exists():
+            pytest.skip("windows-x86_64/mm_core.pyd is not committed on this branch")
+        ok, report = _verify.check_pe(path.read_bytes(), "windows-arm64")
+        assert ok is False
+        assert "machine" in report["error"]
 
 
 class TestBaseTag:

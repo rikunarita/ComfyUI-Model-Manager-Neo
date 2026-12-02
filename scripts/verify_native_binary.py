@@ -15,13 +15,24 @@ Pure-stdlib container parsing (no readelf/objdump on minimal hosts or CI):
   ``fat_arch_64`` entries).
 * PE (windows-x86_64 / windows-arm64): the machine must match the tag's
   architecture (x86_64 -> AMD64 0x8664, arm64 -> ARM64 0xAA64); the ONLY
-  python import allowed is the stable-ABI forwarder ``python3.dll``.
+  python import allowed is the flavour's stable-ABI forwarder — ``python3.dll``
+  for the abi3 tags, ``python3t.dll`` for the ``<tag>t`` abi3t tags (PEP 803:
+  CPython's ``dynload_win.c`` preloads exactly those two names). A versioned
+  reference (``python312.dll`` / ``python315t.dll``) is a hard fail.
 
 The five ``<tag>t`` abi3t variants (linux-x86_64t /
 linux-aarch64t / macos-universal2t / windows-x86_64t / windows-arm64t — the
 PEP 803 free-threaded stable ABI) go through the SAME container checks: the
 trailing ``t`` is stripped for the architecture expectations (PEP 803 changes
 the ABI, not the file format — the checks are tag-orthogonal).
+
+The tag side is a CLOSED world: the tag must name a known platform tag in the
+format of the file it is used with. Anything else (a typo such as ``linux-x86``,
+an ELF verified under ``windows-arm64``, a Mach-O file under ``linux-x86_64``)
+fails. Previously those combinations skipped every architecture expectation and
+reported ``ok``, so a mistyped tag silently disabled the check it was meant to
+enforce. The ``windows-*`` case was already fail-closed; ELF64 and Mach-O are
+now the same.
 
 Usage: verify_native_binary.py <tag> <file> [--glibc-floor 2.28]
 Exit code 0 = all checks passed; the JSON report is printed either way.
@@ -54,6 +65,18 @@ _PE_MACHINE_BY_TAG = {
     "windows-x86_64": IMAGE_FILE_MACHINE_AMD64,
     "windows-arm64": IMAGE_FILE_MACHINE_ARM64,
 }
+# Base tag -> container format it must be. This table is the verifier's CLOSED
+# world: a tag that is absent from it (a typo, or a tag nobody taught this
+# script) is a hard failure. It used to be open — an ELF file verified under
+# ``windows-arm64`` merely skipped the architecture expectation and PASSED, so
+# a mistyped tag in a CI step disabled the check it was meant to run.
+_FORMAT_BY_BASE_TAG = {
+    "linux-x86_64": "elf64",
+    "linux-aarch64": "elf64",
+    "macos-universal2": "macho",
+    "windows-x86_64": "pe",
+    "windows-arm64": "pe",
+}
 
 
 def _base_tag(tag: str) -> str:
@@ -66,6 +89,19 @@ def _base_tag(tag: str) -> str:
     return tag[:-1] if tag.endswith("t") else tag
 
 
+def _format_mismatch(tag: str, expected: str) -> str | None:
+    """Error text when ``tag`` does not name an ``expected``-format artifact.
+
+    None when it does. Unknown tags fail here as well: the trailing ``t`` is
+    the only tolerated variation, and only on a base tag this script knows.
+    """
+    base = _base_tag(tag)
+    if _FORMAT_BY_BASE_TAG.get(base) == expected:
+        return None
+    known = sorted(t + suffix for t, fmt in _FORMAT_BY_BASE_TAG.items() if fmt == expected for suffix in ("", "t"))
+    return f"{tag} is not a {expected} tag (expected one of: {', '.join(known)})"
+
+
 def _glibc_key(v: str) -> tuple[int, ...]:
     return tuple(int(x) for x in re.findall(r"\d+", v))
 
@@ -73,13 +109,16 @@ def _glibc_key(v: str) -> tuple[int, ...]:
 def check_elf(data: bytes, tag: str, glibc_floor: str) -> tuple[bool, dict]:
     report: dict[str, object] = {"format": "elf64"}
     ok = True
+    mismatch = _format_mismatch(tag, "elf64")
+    if mismatch is not None:
+        return False, {"format": "elf64", "error": mismatch}
     if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
         return False, {"format": "elf64", "error": "not a little-endian ELF64 file"}
     e_machine = struct.unpack_from("<H", data, 18)[0]
     base = _base_tag(tag)
-    expected = EM_X86_64 if base == "linux-x86_64" else EM_AARCH64 if base == "linux-aarch64" else None
+    expected = EM_X86_64 if base == "linux-x86_64" else EM_AARCH64
     report["e_machine"] = e_machine
-    if expected is not None and e_machine != expected:
+    if e_machine != expected:
         report["error"] = f"e_machine {e_machine} != expected {expected} for {tag}"
         ok = False
     e_shoff = struct.unpack_from("<Q", data, 0x28)[0]
@@ -145,6 +184,9 @@ def check_elf(data: bytes, tag: str, glibc_floor: str) -> tuple[bool, dict]:
 
 
 def check_macho(data: bytes, tag: str) -> tuple[bool, dict]:
+    mismatch = _format_mismatch(tag, "macho")
+    if mismatch is not None:
+        return False, {"format": "macho", "error": mismatch}
     magic = struct.unpack_from(">I", data, 0)[0]
     archs: list[int] = []
     if magic in (FAT_MAGIC, FAT_MAGIC_64):
@@ -193,11 +235,25 @@ def check_pe(data: bytes, tag: str) -> tuple[bool, dict]:
         ok = machine == expected
         if not ok:
             report["error"] = f"machine {machine:#x} != expected {expected:#x} for {tag}"
-    pydlls = sorted({m.group(0).decode() for m in re.finditer(rb"python3\d*\.dll", data)})
+    # The Windows stable-ABI forwarder is FLAVOUR-dependent: an abi3 extension
+    # links `python3.dll`, an abi3t extension (PEP 803) links `python3t.dll` —
+    # CPython's dynload_win.c preloads exactly those two (`_Py_CheckPython3` /
+    # `_Py_CheckPython3t`) and the versioned names are the ones a broken build
+    # leaks. The scan therefore has to SEE both spellings and their versioned
+    # forms (`python312.dll`, `python315t.dll`, ...): the previous
+    # `python3\d*\.dll` pattern matched no `t` name at all, so every abi3t
+    # artifact reported an EMPTY import list and the rule silently never ran
+    # (measured on the shipped windows-x86_64t/mm_core.pyd, 2026-11-30).
+    allowed = "python3t.dll" if tag.endswith("t") else "python3.dll"
+    pydlls = sorted({m.group(0).decode() for m in re.finditer(rb"python3[a-z0-9_]*\.dll", data)})
     report["python_dll_imports"] = pydlls
-    bad = [d for d in pydlls if d != "python3.dll"]
+    report["allowed_forwarder"] = allowed
+    bad = [d for d in pydlls if d != allowed]
     if bad:
-        report["error_libpython"] = f"versioned python DLL reference(s): {bad} (abi3 must use python3.dll only)"
+        report["error_libpython"] = (
+            f"versioned python DLL reference(s): {bad} (the "
+            f"{'abi3t' if allowed == 'python3t.dll' else 'abi3'} stable ABI must use {allowed} only)"
+        )
         ok = False
     return ok, report
 

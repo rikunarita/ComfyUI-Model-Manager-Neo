@@ -10,7 +10,9 @@ is reached. These tests therefore pin the validation gate itself:
 * the ``--pgo`` / ``--pgo-train`` rules — ``--pgo`` is Linux-GIL-only,
   ``--pgo-train`` is macOS/Windows-GIL-only, and the two are mutually
   exclusive (so ``<tag>t`` can never be built PGO by accident),
-* the Windows-host and ARM64-host guards (never a silent cross-compile),
+* the Windows-host and ARM64-host guards (never a silent cross-compile) —
+  behaviourally, with a faked `uname`/`rustc`/`maturin` toolchain on PATH,
+* the per-target dispatcher (architecture AND Stable-ABI flavour),
 * the regression guard for the ``A && B && C`` errexit trap that silently
   skipped every non-PGO Windows/ARM64 build.
 
@@ -166,9 +168,8 @@ def test_windows_targets_are_refused_off_windows(target: str):
     """No implicit cross-compile: a Windows tag needs a Windows host."""
     if os.name == "nt":
         pytest.skip("this is the guard for non-Windows hosts")
-    proc = _run("--target", target, "--no-such-flag")
-    # --no-such-flag exits first, at argument parsing, on every host; drop it
-    # and assert the HOST guard instead, which runs after the arg parsing.
+    # No extra flag: the argument validation passes and the HOST guard (which
+    # runs after it) is what must reject the target here.
     proc = _run("--target", target)
     assert proc.returncode == 1
     assert f"windows-{target.removeprefix('windows-').rstrip('t')}" in proc.stderr
@@ -183,22 +184,102 @@ def test_macos_target_is_refused_off_macos():
     assert "must be built on macOS" in proc.stderr
 
 
-def test_arm64_windows_requires_the_aarch64_msvc_host_toolchain():
-    """The ARM64 guard, exercised without an ARM64 host.
+# ---------------------------------------------------------------------------
+# Faked host toolchain: build_windows reads `uname -s` and `rustc -vV`, so the
+# ARM64 guard can be exercised end to end on any host without a compiler.
+# ---------------------------------------------------------------------------
+_FAKE_UN_CHAIN = {
+    # Windows shells report one of these from `uname -s` (case 1 of the guard).
+    "windows": "MINGW64_NT-10.0-26100",
+    "linux": "Linux",
+}
+_FAKE_RUSTC_HOST = {
+    "arm64": "aarch64-pc-windows-msvc",  # a real ARM64 Windows host
+    "x86_64": "x86_64-pc-windows-msvc",  # a Windows host with the wrong host triple
+}
 
-    ``build_windows`` checks the rustc HOST triple before invoking maturin, so
-    on a Windows host with an x86_64 toolchain the arm64 targets must fail
-    loudly rather than cross-compile. This host is neither, so the OS guard
-    fires first — that ordering is itself the contract, and the toolchain text
-    is pinned as a text assertion so a rename cannot silently drop the check.
+
+def _fake_toolchain(tmp_path, *, uname: str, rustc_host: str) -> str:
+    """A PATH dir whose `uname`/`rustc`/`maturin` answer like a faked host."""
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    (bin_dir / "uname").write_text(f"#!/bin/sh\necho '{uname}'\n", encoding="utf-8")
+    (bin_dir / "rustc").write_text(
+        f"#!/bin/sh\necho 'rustc 1.100.1'\necho 'binary: rustc'\necho 'host: {rustc_host}'\n",
+        encoding="utf-8",
+    )
+    # A real maturin must never be reached by these tests: the stub fails so the
+    # only thing under assertion is what the script did BEFORE the build.
+    (bin_dir / "maturin").write_text("#!/bin/sh\necho 'FAKE maturin invoked' >&2\nexit 1\n", encoding="utf-8")
+    for name in ("uname", "rustc", "maturin"):
+        (bin_dir / name).chmod(0o755)
+    return f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}"
+
+
+@pytest.mark.parametrize("target", ["windows-arm64", "windows-arm64t"])
+def test_arm64_windows_requires_the_aarch64_msvc_host_toolchain(tmp_path, target: str):
+    """On a Windows host whose rustc is NOT aarch64, the ARM64 targets must be
+    refused rather than silently cross-compiled.
+
+    Exercised behaviourally (faked `uname`/`rustc` on PATH) instead of by
+    grepping the script: a text assertion cannot tell a guard that runs from a
+    guard whose condition was accidentally inverted, and this is the check that
+    keeps an x64 binary out of the ``windows-arm64`` directory.
     """
-    text = SCRIPT.read_text(encoding="utf-8")
-    assert "aarch64-pc-windows-msvc" in text
-    assert "must be built with the aarch64-pc-windows-msvc toolchain" in text
-    # ...and it must live in build_windows, ahead of the maturin invocation.
-    head, _, tail = text.partition("maturin build --release (MSVC)")
-    assert "aarch64-pc-windows-msvc" in head, "the host guard must precede the build"
-    assert tail, "the maturin invocation marker is gone — update this test"
+    proc = _run(
+        "--target",
+        target,
+        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["x86_64"])},
+    )
+    assert proc.returncode == 1
+    assert "must be built with the aarch64-pc-windows-msvc toolchain" in proc.stderr
+    assert "x86_64-pc-windows-msvc" in proc.stderr
+    # ... and the build must never have started.
+    assert "maturin build --release (MSVC)" not in proc.stdout
+    assert "FAKE maturin invoked" not in proc.stderr
+
+
+@pytest.mark.parametrize("target", ["windows-arm64", "windows-arm64t"])
+def test_arm64_windows_passes_the_guard_on_an_arm64_host(tmp_path, target: str):
+    """The mirror case: with the aarch64 host triple the script proceeds to the
+    build (which the stub then fails, deliberately)."""
+    proc = _run(
+        "--target",
+        target,
+        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["arm64"])},
+    )
+    assert "must be built with the aarch64-pc-windows-msvc toolchain" not in proc.stderr
+    assert "maturin build --release (MSVC)" in proc.stdout
+    if target.endswith("t"):
+        assert "flavour: abi3t" in proc.stdout
+    assert "FAKE maturin invoked" in proc.stderr  # the build really was attempted
+    assert proc.returncode != 0
+
+
+def test_windows_gil_target_does_not_require_arm64_when_building_x86_64(tmp_path):
+    """The ARM64 guard must not leak into the x86_64 target: an x64 toolchain on
+    a Windows host builds windows-x86_64 (the guard is per-arch, not per-OS)."""
+    proc = _run(
+        "--target",
+        "windows-x86_64",
+        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["windows"], rustc_host=_FAKE_RUSTC_HOST["x86_64"])},
+    )
+    assert "aarch64-pc-windows-msvc" not in proc.stderr
+    assert "maturin build --release (MSVC)" in proc.stdout
+
+
+def test_non_windows_host_still_wins_over_the_toolchain_guard(tmp_path):
+    """Ordering contract: the OS guard fires first on a Linux host, so the user
+    is never told to install an ARM64 MSVC toolchain to build a Windows target
+    on Linux."""
+    proc = _run(
+        "--target",
+        "windows-arm64",
+        env={"PATH": _fake_toolchain(tmp_path, uname=_FAKE_UN_CHAIN["linux"], rustc_host=_FAKE_RUSTC_HOST["arm64"])},
+    )
+    assert proc.returncode == 1
+    assert "must be built on Windows" in proc.stderr
+    assert "aarch64-pc-windows-msvc" not in proc.stderr
 
 
 def test_windows_pgo_flag_is_not_a_failing_last_command():
@@ -245,3 +326,54 @@ def test_target_table_covers_every_shipped_tag():
     text = SCRIPT.read_text(encoding="utf-8")
     for target in TARGETS:
         assert f"{target})" in text, f"{target} is missing from the target case table"
+
+
+# The exact dispatcher line per target. The FLAVOUR argument is the part that
+# matters: a `<tag>t` entry that forgets `ft` builds the plain abi3 flavour and
+# writes it into the abi3t directory, i.e. it ships a binary free-threaded
+# users cannot import — and `publish-native-bin` would happily commit it
+# because the directory tag is what classifies the artifact.
+_DISPATCH = {
+    "linux-x86_64": "build_linux x86_64",
+    "linux-aarch64": "build_linux aarch64",
+    "linux-x86_64t": "build_linux x86_64 ft",
+    "linux-aarch64t": "build_linux aarch64 ft",
+    "macos-universal2": "build_macos_universal2",
+    "macos-universal2t": "build_macos_universal2 ft",
+    "windows-x86_64": "build_windows x86_64",
+    "windows-x86_64t": "build_windows x86_64 ft",
+    "windows-arm64": "build_windows arm64",
+    "windows-arm64t": "build_windows arm64 ft",
+}
+
+
+def test_case_table_dispatch_pins_the_arch_and_flavour_per_target():
+    text = SCRIPT.read_text(encoding="utf-8")
+    for target, call in _DISPATCH.items():
+        assert f"{target}) {call} ;;" in text, f"{target} must dispatch to `{call}`"
+
+
+@pytest.mark.parametrize("target", ["macos-universal2", "windows-x86_64", "windows-arm64"])
+def test_pgo_train_is_accepted_for_the_three_gil_targets(tmp_path, target: str):
+    """The positive half of the ``--pgo-train`` rule.
+
+    Only the rejections used to be tested, so an over-broad rejection (e.g.
+    dropping ``windows-arm64`` from the accepted list) would have gone
+    unnoticed: the macOS/Windows hosts that need the flag are not this one.
+    A Windows target on this host passes the ARGUMENT validation and is then
+    stopped by the OS guard — exit 1 with the host message, never the
+    ``--pgo-train`` rejection (exit 2).
+    """
+    if target.startswith("windows") and os.name != "nt":
+        proc = _run("--target", target, "--pgo-train")
+        assert proc.returncode == 1
+        assert "--pgo-train is macOS/Windows-GIL-only" not in proc.stderr
+        assert "must be built on Windows" in proc.stderr
+        return
+    if target.startswith("macos") and platform.system() != "Darwin":
+        proc = _run("--target", target, "--pgo-train")
+        assert proc.returncode == 1
+        assert "--pgo-train is macOS/Windows-GIL-only" not in proc.stderr
+        assert "must be built on macOS" in proc.stderr
+        return
+    pytest.skip(f"{target} can only be built on its own host")

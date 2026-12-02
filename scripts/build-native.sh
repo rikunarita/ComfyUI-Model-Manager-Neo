@@ -63,7 +63,10 @@ SIZE_BUDGET=$((5 * 1024 * 1024))      # <= 5 MB per binary (guideline)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Windows (git-bash) runners may only provide `python`, not `python3`.
-PYTHON="$(command -v python3 || command -v python)"
+# The trailing `|| true` is load-bearing: without it the failing command
+# substitution makes the ASSIGNMENT fail, `set -e` aborts the script and the
+# diagnostic below never prints (measured: exit 1 with empty stderr).
+PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || { echo "python3/python is required" >&2; exit 1; }
 NATIVE_DIR="$REPO_ROOT/native"
 BIN_ROOT="$NATIVE_DIR/native-bin"
