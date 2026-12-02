@@ -861,16 +861,23 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
   整備。開発記録（本メモと環境レポート）は Agent/ に保持し、計画文書は
   完了に伴いツリーから削除しました（git 履歴に保存）。
 
-## 6. 現状のキー値（2026-10-03 時点）
+## 6. 現状のキー値（2026-12-02 時点）
 
 - **version 0.4.0**（pyproject / package.json / native workspace / web バンドルで
-  同期済み。**公開作業はユーザ専任・未実施**）。
+  同期済み。**v0.4.0 はユーザが公開済み** — tag `00aba50`、§7 / §14）。
 - **api_version 6**（4 者同期 — §1.2）。
-- **成果物 8 本**（abi3 ×4 + abi3t ×4・合計 34.98 MiB — §5.3）。
-  PGO 適用済み = linux-x86_64 と Windows の GIL 成果物。
+- **成果物 10 本**（abi3 ×5 + abi3t ×5 = Windows ARM64 の 2 本を追加。合計
+  43,762,408 B = 41.73 MiB（run `46478278751` の size-budget 実測。commit 毎に
+  数十 B 動く — `46456119829` は 43,770,536 B、`46445656066` は 43,761,800 B で、
+  差は core_version に埋め込む commit 文字列由来）。40 MB 目安は advisory の
+  まま超過 — §22 / §23 / native-bin/README.md）。
+  **main の `native/native-bin/` に 10 本すべて公開済み**（ユーザが PR #140 を
+  マージ → publish bot が再ビルド。`windows-arm64` / `windows-arm64t` の PE
+  machine `0xaa64` と flavour フォワーダを実測確認 — §24）。
+  PGO 適用済み = linux-x86_64 と Windows x86_64 の GIL 成果物（ARM64 は非 PGO）。
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
-  pytest 225 passed（native 成果物 + torch あり・2026-10-03 実測）・
-  ci.yml 相当（成果物なし）では成果物依存テストが設計どおり skip。
+  pytest 377 passed + 6 skipped（native 成果物あり・2026-12-02 実測）・
+  成果物なしでは成果物依存テストが設計どおり skip。
 - **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
   双方向クロス検証）が恒久の互換性ゲート**。
 - **ツールチェーン**: CI は Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
@@ -1977,3 +1984,68 @@ dev 追跡成果物が `scan_diagnostics` 以前 1 / 未公開の Windows ARM64 
 `zizmor --offline .github`（1.31.1, No findings）/ `cargo fmt --check` /
 `cargo clippy --workspace --all-targets --all-features -- -D warnings` /
 `cargo test --workspace --exclude mm-core`。CI の実走確認はユーザー指示時（次ターン）。
+
+## 24. セッション 2026-12-02（第 3）— ARM64 断言の格上げと利用者向け文書同期
+
+> §22 / §23 と同じ dev を並行に精査した 3 本目のセッション。§22 の検証器・
+> size-budget・znn-codec・zizmor と、§23 のローダー（`_windows_process_arch`）・
+> publish 台本テスト・`.gitignore`・検証器の CI 接続は**すべて受け入れた前提**で、
+> 残っていた差分だけを記録します。
+
+### 24.1 ARM64 の arch 断言が、検出したい事象を見逃していた
+
+§22 が `abi3-import-windows-arm64` へ戻した断言（および build job 側の同型）は
+`platform.machine()` を見ていました。ところが Windows の `platform.machine()` は
+WMI 経由の**物理 CPU**（§23.1 が同じ一次ソースで確認済み）なので、
+**ARM64 実機で x64 解釈系が動いている**という、まさに検出したかった構成で
+`ARM64` を返して PASS します。言い換えると断言が「恒真に近い」状態でした。
+
+- 修正: 3 か所（`native-build-windows-arm64` の Import smoke /
+  `abi3-import-windows-arm64` の断言ステップ / `integration` の ARM64 セル）を
+  同一の正準ブロックへ統一。判定は §23 のローダーと同じ信号
+  （`PROCESSOR_ARCHITECTURE` が `arm64`/`aarch64`（未設定は許容 = 次の信号が決める）、
+  `sysconfig.get_platform() == "win-arm64"`）+ ハードウェア `platform.machine()`。
+  `integration` の ARM64 セルは x64 解釈系でフル pytest を走らせると無関係な
+  失敗の連鎖になり真因が読めないため、新規に追加しました。
+- 実測: 4 通り（正常 / env=AMD64 / hardware=AMD64 / env 未設定）でロジックを検証。
+  **x64 解釈系 + ARM64 ハードウェア = exit 1**（旧断言は PASS）、正常系 = exit 0。
+- テスト: `tests/test_distribution.py::test_windows_arm64_jobs_assert_the_interpreter_platform`
+  で 3 ジョブの断言内容を機械固定（ubuntu 専用 `abi3-import` に ARM64 断言が
+  入っていないことも検査 = 2a173c4 の赤化の再発防止）。変異（旧 native.yml）で FAILED。
+- zizmor: 追加ステップで行が動くため 13 件を実ファイルから再導出し、
+  `zizmor --offline .github`（1.31.1）= 0 findings。§22 の機械比較テストが守ります。
+
+### 24.2 利用者向け文書に「Windows は解釈系のアーキテクチャで選ぶ」を追加
+
+§23 は開発者向け（`native/native-bin/README.md`）に書きましたが、
+**利用者が自分の環境でどちらの成果物が使われるかを説明できる記述が
+user-facing 文書に無かった**ため、4 言語すべてへ 1 段落ずつ追加しました。
+
+- `README.{md,ja.md,zh-CN.md,zh-TW.md}` / `docs/USAGE{,.ja,.zh-CN,.zh-TW}.md`:
+  成果物表の直後に「Windows では**解釈系の**アーキテクチャで選ばれ、CPU では
+  選ばれない（ARM64 機上の x64 CPython は x64 エミュレーションで動くため
+  x86_64 バイナリを使う）」。
+- `native/README.md`: ローダー判定の開発者向け説明（§23 の実装名
+  `_windows_process_arch()` と cross_check の写像一致テストまで含む）。
+- `Agent/Plan.md` §3.7: 作業 1 の完了条件 15 項目を根拠付きで実態へ同期。
+  ユーザー専任の 2 項目（main publish / fresh clone）は未チェックのまま
+  理由と再開条件を明記（「対応済み」とは書かない）。
+
+### 24.3 ゲート実測（本セッション、すべて緑）
+
+- `pytest tests -q` = **377 passed / 6 skipped**（§23 の 376 に本節の
+  distribution テスト 1 件を加えた数）。
+- `ruff check` / `ruff format --check` / `mypy` / `prettier --check .`
+  （README ×4・USAGE ×4・native 2 文書・Plan・MEMO・native.yml・zizmor.yml）/
+  `zizmor --offline .github`（1.31.1）/ `actionlint`（runner-label の既知 FP のみ）/
+  新規 shell ブロックの `bash -n` 全件。
+- 出荷済み Windows 4 成果物（main から取得）: PE machine `0xaa64` / `0x8664`、
+  flavour フォワーダ `python3.dll` / `python3t.dll` を検証器で実測（すべて ok）。
+
+### 24.4 残件
+
+- **dev の CI 実走確認は未実施**（§1.1 の規程どおりユーザ指示時）。確認対象 =
+  native-test ×4 の復緑（§22）・ローダーの解釈系判定（§23）・本節の 3 断言
+  ステップ・size-budget の形状契約・zizmor 0 findings。
+- fresh clone での ARM64 import は実機（ARM64 Windows）が無いため未検証。
+  CI の `abi3-import-windows-arm64` を代替根拠とします。

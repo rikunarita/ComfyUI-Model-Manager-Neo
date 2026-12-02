@@ -159,6 +159,18 @@ native/
   `--no-default-features --features extension-module,ft`（zigbuild 経路）または
   `--no-default-features --features ft`（maturin 経路 — tool.maturin の features が
   `pyo3/extension-module` を常に付与するため）。
+- **ローダーのプラットフォーム判定**: `native-bin/<tag>` の選択は Linux/macOS が
+  OS + `platform.machine()`（Rosetta / マルチアーキでもプロセスを表す）、
+  **Windows だけはプロセスのアーキテクチャ**です。Windows の
+  `platform.machine()` は WMI（`Win32_Processor.Architecture`）経由で**物理 CPU** を
+  返す実装（CPython `platform._get_machine_win32` — "WOW64 processes mask the native
+  architecture"）なので、ARM64 機上の x64 CPython でも `ARM64` になります。その解釈系が
+  ロードできるのは x86_64 成果物（Windows の x64 エミュレーション）なので、
+  マシン文字列で選ぶと `windows-arm64` を取り違えて import が失敗します。
+  `py/native.py::_windows_process_arch()` が `PROCESSOR_ARCHITECTURE`（無ければ
+  `sysconfig.get_platform()`）で判定し、32bit / 未知アーキは成果物なしとして拒否します。
+  同じ判定は `scripts/bench/front/cross_check.py` が写像として持ち、
+  `tests/test_native_loader.py` が両者の一致を機械比較しています。
 - **`panic = "unwind"` 固定**（release profile）: パニックは PyO3 境界で捕捉され
   Python 例外になる。`abort` は ComfyUI プロセスを殺すため禁止。
 - **lint**: `clippy::pedantic = warn`（CI は `-D warnings` なので実質 deny）、

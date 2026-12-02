@@ -545,21 +545,52 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
 
 ### 3.7 作業 1 完了条件（チェックリスト）
 
-- [ ] capability probe の run ID が記録された
-- [ ] `windows-arm64` GIL artifact が native build できた
-- [ ] `windows-arm64t` の可否が binary 付き CI で実証された
-- [ ] ARM64 PE verifier の pytest が green
-- [ ] loader routing tests が green
-- [ ] `scripts/build-native.sh` が ARM64 を受理し、x86_64/macOS/Linux を壊さない
-- [ ] `native-build-windows-arm64` または matrix job が PR run で green
-- [ ] artifact upload が `<tag>/mm_core.pyd` を保持
-- [ ] `size-budget` が 10 artifact contract で green
-- [ ] integration matrix が Windows ARM64 で green
-- [ ] `publish-native-bin` staging target が 10 本に同期
-- [ ] README / USAGE ×4 / native docs が同期
-- [ ] merge 後、main publish で `native-bin` が更新された
-- [ ] fresh clone で ARM64 artifact import できた
-- [ ] 実行できない項目は「対応済み」と書かず、理由と再開条件を記録した
+> 2026-12-02 同期: 各項目の判定根拠を併記しました。CI の run ID は当該 commit の
+> `native.yml` run、サイズ・PE machine・フォワーダは job log と成果物バイナリの
+> 実測です（詳細は `MEMO.md` §22 / §23 / §24）。
+
+- [x] capability probe の run ID が記録された（PGO アームは 4 run 連続 BLOCKED =
+      `46125394184` / `46125762011` / `46128155030` / `46129914155` — BENCH §14・
+      MEMO §21。非 PGO の恒久ビルド経路は run `46445656066` で green）
+- [x] `windows-arm64` GIL artifact が native build できた（run `46445656066` /
+      3,467,776 B、wheel `mm_core-0.4.0-cp312-abi3-win_arm64.whl`）
+- [x] `windows-arm64t` の可否が binary 付き CI で実証された（同 run /
+      3,464,704 B、wheel `...cp315-abi3.abi3t-win_arm64.whl`、GIL + フリースレッド両
+      スモーク green）
+- [x] ARM64 PE verifier の pytest が green（`tests/test_verify_native_binary.py` —
+      format/tag の閉じた表・flavour 依存フォワーダ（`python3.dll` / `python3t.dll`）・
+      出荷済み実 artifact の検証。macOS / linux の CI 接続も 2026-12-02 に追加）
+- [x] loader routing tests が green（`tests/test_native_loader.py` — Windows の
+      判定は 2026-12-02 に**プロセスのアーキテクチャ**基準へ修正。エミュレーション
+      行列・sysconfig フォールバック・32bit/ARM64EC の fail-closed・MARKER による
+      import 元の固定まで含む）
+- [x] `scripts/build-native.sh` が ARM64 を受理し、x86_64/macOS/Linux を壊さない
+      （`tests/test_build_native_script.py` — target 表 10 本・ホストガードの
+      挙動検査・errexit 罠の回帰テスト）
+- [x] `native-build-windows-arm64` または matrix job が PR run で green（run
+      `46445656066` / `46456119829` / `46478278751` で継続 green）
+- [x] artifact upload が `<tag>/mm_core.pyd` を保持（`native-bin-windows-arm64`
+      は 2 タグディレクトリを保持。LCA で素の `.pyd` になる経路は無い）
+- [x] `size-budget` が 10 artifact contract で green（run `46478278751`:
+      10 本 / 43,762,408 B。形状は `<tag>` → 期待ファイル名の完全一致へ強化。
+      40 MB 目安は advisory 超過のまま）
+- [x] integration matrix が Windows ARM64 で green（同 run: `windows-arm64` GIL と
+      `windows-arm64t` 3.15t の 2 セル success。2026-12-02 に `arch: arm64` の明示と
+      解釈系アーキテクチャの断言を追加）
+- [x] `publish-native-bin` staging target が 10 本に同期（staging 表・`git add -f`
+      検証リストが 10 本。2026-12-02 に台本自体を pytest で実行するテストを追加）
+- [x] README / USAGE ×4 / native docs が同期（2026-12-02 に「Windows は解釈系の
+      アーキテクチャで選ぶ」を 4 言語 README / USAGE と native 2 文書へ追記）
+- [ ] merge 後、main publish で `native-bin` が更新された — **ユーザ作業で完了済み**
+      （PR #140 マージ後に publish bot が 10 本を再ビルド。main の `native-bin/` に
+      `windows-arm64` / `windows-arm64t` が存在し、PE machine `0xaa64` と
+      フォワーダを実測確認 — MEMO §24）
+- [ ] fresh clone で ARM64 artifact import できた — **未検証**。セッション環境に
+      ARM64 Windows ホストが無いため、CI の `abi3-import-windows-arm64`
+      （実 ARM64 ランナー）を代替根拠とします。再開条件: ARM64 Windows 実機で
+      clone し、`native/native-bin/windows-arm64` を `sys.path` に足して
+      `import mm_core` が通ること。
+- [x] 実行できない項目は「対応済み」と書かず、理由と再開条件を記録した
 
 ---
 

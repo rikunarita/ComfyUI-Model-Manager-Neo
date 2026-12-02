@@ -632,7 +632,13 @@ One binary serves **CPython 3.12 and newer** on each platform (the Stable ABI,
 the **abi3t** counterparts (`abi3t-py315`, PEP 803 — proven against both 3.15
 builds in CI), which the loader picks automatically. A free-threaded
 interpreter cannot load the plain abi3 binaries, and the GIL build of 3.15+
-keeps using those. Every artifact is gated by the CI size budget at ≤ 5 MB
+keeps using those.
+
+On Windows the artifact follows the **interpreter's** architecture, not the
+CPU's: an x64 CPython on an ARM64 machine runs under Windows' x64 emulation
+and uses the x86_64 binary, while a native ARM64 CPython uses the ARM64 one.
+
+Every artifact is gated by the CI size budget at ≤ 5 MB
 **per architecture slice** (a hard gate) — the two macOS universal2 binaries
 are fat files carrying both slices, so the file budget there is 10 MB. The
 ten-binary total is tracked against a 40 MB **advisory** guideline that the

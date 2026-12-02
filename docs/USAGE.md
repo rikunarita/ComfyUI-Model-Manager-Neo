@@ -565,6 +565,9 @@ One binary per platform serves **CPython 3.12 and newer** (the Python Stable
 ABI); free-threaded builds are served by the `<tag>t` **abi3t** binaries
 (CPython 3.15+, PEP 803), which the loader picks automatically — a
 free-threaded interpreter cannot load the plain abi3 ones.
+On Windows the binary follows the interpreter's architecture, not the CPU's —
+an x64 CPython on an ARM64 machine runs under Windows' x64 emulation and uses
+the x86_64 binary.
 Interoperability with the official format is enforced in CI: every push
 cross-validates against the official pip `zipnn` 0.5.4 (both directions). On a
 platform outside the table the extension still installs — browsing, downloading
