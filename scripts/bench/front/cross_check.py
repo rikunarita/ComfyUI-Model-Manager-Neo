@@ -22,6 +22,7 @@ import argparse
 import json
 import platform
 import sys
+import sysconfig
 from pathlib import Path
 
 
@@ -31,6 +32,15 @@ def _platform_tag() -> str | None:
     Mirrors ``py/native.py``'s GIL-build base tags — including Windows ARM64
     (``windows-arm64``), which the Windows `windows-11-vs2026-arm` integration
     cell needs for the Rust <-> TypeScript tensor-tree cross-check.
+
+    On Windows the tag follows the INTERPRETER's architecture, not
+    ``platform.machine()``: CPython resolves that to the CPU's native
+    architecture, so an x64 interpreter emulated on ARM64 Windows reports
+    ``ARM64`` while only the x64 artifact can be imported. Deliberately
+    dependency-free (this script must run without the ComfyUI stubs), so the
+    signal is ``sysconfig.get_platform()`` (``win-amd64`` / ``win-arm64`` /
+    ``win32``) rather than ``py.native``'s ``PROCESSOR_ARCHITECTURE`` first
+    choice — both describe the process, and this one needs no environment.
     """
     system = platform.system()
     machine = platform.machine().lower()
@@ -38,10 +48,13 @@ def _platform_tag() -> str | None:
         return "linux-x86_64"
     if system == "Linux" and machine in ("aarch64", "arm64"):
         return "linux-aarch64"
-    if system == "Windows" and machine in ("amd64", "x86_64"):
-        return "windows-x86_64"
-    if system == "Windows" and machine in ("arm64", "aarch64"):
-        return "windows-arm64"
+    if system == "Windows":
+        build = sysconfig.get_platform().lower()
+        if build == "win-amd64":
+            return "windows-x86_64"
+        if build == "win-arm64":
+            return "windows-arm64"
+        return None
     if system == "Darwin" and machine in ("x86_64", "arm64"):
         return "macos-universal2"
     return None

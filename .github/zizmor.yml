@@ -78,6 +78,16 @@ rules:
     # This is the documented fail-safe: line-scoped ignores are brittle on
     # purpose, so a shift re-surfaces the findings and forces a re-review.
     #
+    # Line numbers refreshed again 2026-12-02 (second pass, strict review): the
+    # macOS universal2 jobs gained a container verification step each (+8 lines
+    # / +4) and linux gained one (+11), for the checks `lipo -info` and
+    # `readelf -V` do not make (both slices really present, e_machine, no
+    # versioned libpython DT_NEEDED). Only the ignores below line 520 move; the
+    # numbers were taken from the mechanical test that now pins them
+    # (tests/test_distribution.py::test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps)
+    # and re-verified with `zizmor --offline .github` at the CI pin 1.31.1:
+    # no findings, justifications unchanged.
+    #
     # Line numbers refreshed again 2026-11-28: the Windows ARM64 job
     # (native-build-windows-arm64) inserted ~102 lines after
     # native-build-windows, shifting every later step down. All 11 prior
@@ -94,13 +104,13 @@ rules:
       - native.yml:149 # Swatinem/rust-cache (native-test) — if: !tags + save-if
       - native.yml:298 # Swatinem/rust-cache (native-build-linux)
       - native.yml:312 # astral-sh/setup-uv (native-build-linux) — enable-cache conditional
-      - native.yml:509 # Swatinem/rust-cache (native-build-macos)
-      - native.yml:522 # astral-sh/setup-uv (native-build-macos)
-      - native.yml:625 # Swatinem/rust-cache (native-build-windows)
-      - native.yml:638 # astral-sh/setup-uv (native-build-windows)
-      - native.yml:728 # Swatinem/rust-cache (native-build-windows-arm64) — new 2026-11-28; same mitigation
-      - native.yml:742 # astral-sh/setup-uv (native-build-windows-arm64) — new 2026-11-28; same mitigation
-      - native.yml:1098 # astral-sh/setup-uv (integration) — enable-cache conditional
-      - native.yml:1256 # Swatinem/rust-cache (fuzz-smoke)
-      - native.yml:1350 # Swatinem/rust-cache (pgo-measure)
-      - native.yml:1362 # astral-sh/setup-uv (pgo-measure)
+      - native.yml:523 # Swatinem/rust-cache (native-build-macos)
+      - native.yml:536 # astral-sh/setup-uv (native-build-macos)
+      - native.yml:648 # Swatinem/rust-cache (native-build-windows)
+      - native.yml:661 # astral-sh/setup-uv (native-build-windows)
+      - native.yml:751 # Swatinem/rust-cache (native-build-windows-arm64) — new 2026-11-28; same mitigation
+      - native.yml:765 # astral-sh/setup-uv (native-build-windows-arm64) — new 2026-11-28; same mitigation
+      - native.yml:1121 # astral-sh/setup-uv (integration) — enable-cache conditional
+      - native.yml:1279 # Swatinem/rust-cache (fuzz-smoke)
+      - native.yml:1373 # Swatinem/rust-cache (pgo-measure)
+      - native.yml:1385 # astral-sh/setup-uv (pgo-measure)

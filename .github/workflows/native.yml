@@ -451,6 +451,20 @@ jobs:
             fi
           done
 
+      # The container checks readelf does NOT make: e_machine per tag and "no
+      # versioned libpython DT_NEEDED" (the abi3 single-binary promise). macOS
+      # gets the equivalent universal2 slice check in its own job.
+      - name: Verify the four linux containers (e_machine + no libpython linkage)
+        run: |
+          set -euo pipefail
+          for tag in linux-x86_64 linux-aarch64 linux-x86_64t linux-aarch64t; do
+            case "$tag" in
+              *t) f="native/native-bin/$tag/mm_core.abi3t.so" ;;
+              *) f="native/native-bin/$tag/mm_core.abi3.so" ;;
+            esac
+            python scripts/verify_native_binary.py "$tag" "$f"
+          done
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py315t
         with:
@@ -548,8 +562,15 @@ jobs:
       - name: Build macos-universal2 (maturin = both archs + lipo)
         run: ./scripts/build-native.sh --target macos-universal2 --size-gate
 
-      - name: Verify universal2 fat binary
-        run: lipo -info native/native-bin/macos-universal2/mm_core.abi3.so
+      # `lipo -info` PRINTS the slices and exits 0 even for a THIN file, so it
+      # cannot be the gate for "universal2". The verifier asserts that both
+      # x86_64 and arm64 are really present (and parses FAT_MAGIC_64's 32-byte
+      # arch entries) — the check that catches a build that silently produced a
+      # single-architecture binary.
+      - name: Verify universal2 fat binary (both slices present)
+        run: |
+          lipo -info native/native-bin/macos-universal2/mm_core.abi3.so
+          python scripts/verify_native_binary.py macos-universal2 native/native-bin/macos-universal2/mm_core.abi3.so
 
       - name: Import smoke (CPython 3.12 arm64)
         run: |
@@ -567,8 +588,10 @@ jobs:
       - name: Build macos-universal2t (maturin, abi3t, both archs + lipo)
         run: ./scripts/build-native.sh --target macos-universal2t --size-gate
 
-      - name: Verify universal2t fat binary
-        run: lipo -info native/native-bin/macos-universal2t/mm_core.abi3t.so
+      - name: Verify universal2t fat binary (both slices present)
+        run: |
+          lipo -info native/native-bin/macos-universal2t/mm_core.abi3t.so
+          python scripts/verify_native_binary.py macos-universal2t native/native-bin/macos-universal2t/mm_core.abi3t.so
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py315t

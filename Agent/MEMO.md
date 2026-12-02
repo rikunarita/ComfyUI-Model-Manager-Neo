@@ -1895,3 +1895,85 @@ run は緑のまま、Security タブに HIGH 4 件が積まれる状態だっ�
   main push の `publish-native-bin` が行う。dev のままだと
   `tests/test_verify_native_binary.py` の実 artifact 4 セルと
   `test_native_loader.py` の ARM64 実体セルは skip のまま（意図どおり）。
+
+## 23. セッション 2026-12-02（第 2）— ローダーの Windows アーキテクチャ判定という機能バグと、検証の残穴
+
+> §22 と同じ dev を独立に精査した並行セッション。§22 が CI 赤・検証器の空振り・
+> zizmor 行ズレを担当し、本節はその**取りこぼしの補完**である。統合時は §22 の修正を
+> すべて受け入れたうえで、重複する修正（znn-codec の lint、検証器の closed tag 表、
+> ARM64 断言、size-budget 形状契約）は §22 側の実装を採用し、本節の差分だけを積んだ。
+
+### 23.1 本命: Windows のタグは「CPU」ではなく「解釈系」で決めなければならない
+
+Phase 7 の `windows-arm64` 対応は `platform.machine()` で振り分けていた。ところが
+CPython の `platform._get_machine_win32()` は **WMI に CPU のネイティブ
+アーキテクチャを問い合わせてから**環境変数へフォールバックする（一次ソースで確認:
+`Lib/platform.py` の v3.12.0 / 3.12.11 / 3.13.0 / 3.13.5 / 3.14.0 / 3.15.0 すべてに
+`_wmi_query('CPU', 'Architecture')` 経路があり、コメントは
+"WOW64 processes mask the native architecture"）。
+
+帰結: **ARM64 Windows 上で x64 エミュレーション動作する解釈系は `ARM64` を報告**する。
+Phase 7 の写像はこれを `native-bin/windows-arm64/` へ送るが、x64 プロセスは ARM64 の
+`.pyd` をロードできない（`DLL load failed: not a valid Win32 application`）。
+すぐ隣にある x64 成果物は正常に動くのに、ネイティブコア全体がデグレードする。
+Windows on ARM で CUDA 版 PyTorch を使う構成（Arm ネイティブ wheel は CPU 専用）が
+まさにこの構成であり、特殊ケースではない。
+
+CI では検出できない: ARM64 セルはすべて `architecture: arm64` の解釈系を入れており、
+ローダーのテストも `platform.machine()` を偽装していた（＝シグナル自体を検証して
+いなかった）。**Phase 7 の 12 の成功条件のどれもこの構成を覆っていない。**
+
+- 修正: `_windows_process_arch()` を新設し、**プロセス側**の信号で判定する。
+  `PROCESSOR_ARCHITECTURE`（AMD64 / ARM64 / x86 — Windows が全プロセスに設定）を第一、
+  無ければ `sysconfig.get_platform()`（`win-amd64` / `win-arm64` / `win32` —
+  解釈系自身のビルド文字列由来）へフォールバック。x86（32bit）・ia64・ARM64EC は
+  成果物が無いので fail-closed。Linux/macOS は従来どおり `platform.machine()`
+  （Rosetta/マルチアーキではプロセスを表す）。
+- 未対応理由も解釈系アーキテクチャを含めるようにした（x64 解釈系 + ARM64 ハードは
+  **対応構成**なので「no prebuilt native core for Windows/ARM64」だけでは誤診になる）。
+- `scripts/bench/front/cross_check.py` は依存なしで動かす必要があるため
+  `sysconfig.get_platform()` で同じ規約を写像（`tests/test_native_loader.py` の
+  §22 の機械比較テストも、Windows 行にプロセス arch の信号を渡す形へ拡張して
+  空比較にならないようにした）。
+- テスト: エミュレーション行列（CPU 名が ARM64 でも process=AMD64 →
+  `windows-x86_64[t]`、逆方向も固定）、`sysconfig` フォールバック、32bit/ARM64EC の
+  fail-closed、理由文、そして `load()` が **windows-x86_64 から import した**ことを
+  MARKER で固定（回帰の本体）。変異テスト（process arch を見ずに machine へ戻す）で
+  6 件 FAIL を確認。
+
+### 23.2 publish 台本（10 本の唯一の書き手）にテストが無かった
+
+`publish-native-bin` の staging は main push でしか走らず、間違えれば全利用者に
+届く（Windows の GIL/abi3t は同名 `mm_core.pyd` なので誤分類は ABI 不一致の配布）。
+`tests/test_publish_staging.py` を新設し、**native.yml の当該 step の heredoc を
+実行時に抽出して**合成 artifacts ツリーに対して実行する:
+`<tag>/` 正規レイアウト（バイト一致）・flavour 欠落・重複 tag・裸 `.pyd` の拒否・
+LCA 剥離の content 分類・検証 step の 10 パス。step 名が変われば明示的に落ちる。
+変異（タグ誤記 / タグ削除）で 1〜3 件 FAIL を確認。
+
+### 23.3 `.gitignore` の事実誤り（Windows 成果物の誤コミット防止が説明されていなかった）
+
+「`.pyd` 用のルールは無い」と書かれていたが、実際は先頭の `*.py[cod]` が `.pyd` を
+被覆しており、これが Windows ワークツリーからの debug ビルド誤コミットを防いでいる
+唯一の仕組み。コメントを実態へ直し、`tests/test_distribution.py` に
+`git check-ignore` による 8 種のファイル名の被覆テストを追加（`*.py[cod]` を消す変異で
+ARM64 の 2 本だけが FAIL することを確認）。
+
+### 23.4 検証器を linux / macOS の CI に接続（`lipo -info` は何も断言しない）
+
+`lipo -info` は slice を**表示するだけ**で、thin なファイルでも exit 0。つまり
+universal2 の主張には CI 上の断言が一つも無かった。macOS の 2 成果物を
+`verify_native_binary.py` に通し（両 slice の実在 + FAT_MAGIC_64 の 32byte エントリ）、
+linux の 4 成果物も同スクリプトで検証する（`readelf -V` が見ない e_machine と
+「versioned libpython を DT_NEEDED に持たない」= abi3 の約束）。
+`check_macho` は 4byte 未満のファイルで `struct.error` を投げていたので、
+JSON レポート + exit 1 に直した（macOS tag × 空ファイルで実測）。
+
+### 23.5 ゲート（本セッション実行分・すべて緑）
+
+`pytest tests -q` = **376 passed / 6 skipped**（skip = torch 無し 1 /
+dev 追跡成果物が `scan_diagnostics` 以前 1 / 未公開の Windows ARM64 成果物 4）、`ruff check` / `ruff format --check` /
+`mypy` / `prettier --check .` / `actionlint`（runner-label の既知 FP を除く）/
+`zizmor --offline .github`（1.31.1, No findings）/ `cargo fmt --check` /
+`cargo clippy --workspace --all-targets --all-features -- -D warnings` /
+`cargo test --workspace --exclude mm-core`。CI の実走確認はユーザー指示時（次ターン）。

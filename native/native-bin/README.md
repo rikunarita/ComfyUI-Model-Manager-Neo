@@ -42,6 +42,20 @@ native-bin/
   `EXTENSION_SUFFIXES` は `.pyd` 系のみで、ABI タグ付きファイル名は存在
   しません（元設計の表記を実態に合わせて調整。flavour の分離は
   ディレクトリ名 `<tag>` / `<tag>t` だけが担います）。
+- **Windows のタグは「CPU」ではなく「プロセス（解釈系）のアーキテクチャ」で選ばれます**:
+  CPython の `platform.machine()` は WMI 経由で **CPU のネイティブ**
+  アーキテクチャを返すため（`Lib/platform.py` の
+  `_get_machine_win32()` — 「WOW64 プロセスはネイティブアーキテクチャを
+  隠す」、3.12〜3.15 で不変）、ARM64 Windows 上の **x64 エミュレート
+  解釈系**は `ARM64` を報告します。この構成（Windows on ARM で CUDA 版
+  PyTorch を使う場合の構成 — Arm ネイティブ wheel は CPU 専用）では
+  `windows-x86_64/` の成果物が正しく、ARM64 の `.pyd` は x64 プロセスに
+  ロードできません。
+  `py/native.py` は `PROCESSOR_ARCHITECTURE`（無ければ
+  `sysconfig.get_platform()` の `win-amd64` / `win-arm64`）でプロセス側の
+  アーキテクチャを判定し、ネイティブ ARM64 解釈系だけが
+  `windows-arm64/` を使います。x86（32bit）・ARM64EC 等は成果物が無いため
+  fail-closed で「未対応 + 理由」を返します。
 - サイズ予算: **1 バイナリ ≤ 5 MB = ハード上限**（macOS universal2 は
   per‑arch スライス判定・fat ファイルは ≤ 10 MB）、**10 本合計 ≤ 40 MB =
   目安**（超過は warning のみで run はブロックしない）。現行の出荷構成は

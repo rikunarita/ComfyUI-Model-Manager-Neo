@@ -187,6 +187,13 @@ def check_macho(data: bytes, tag: str) -> tuple[bool, dict]:
     mismatch = _format_mismatch(tag, "macho")
     if mismatch is not None:
         return False, {"format": "macho", "error": mismatch}
+    # A truncated file (a failed copy, a 0-byte artifact) must reach the JSON
+    # report, not escape as `struct.error` from the magic read: under a tag
+    # whose format IS Mach-O the mismatch guard above cannot catch it, so
+    # `verify_native_binary.py macos-universal2 <empty file>` used to print a
+    # traceback instead of a reason.
+    if len(data) < 8:
+        return False, {"format": "macho", "error": f"file is too small to be a Mach-O container ({len(data)} bytes)"}
     magic = struct.unpack_from(">I", data, 0)[0]
     archs: list[int] = []
     if magic in (FAT_MAGIC, FAT_MAGIC_64):

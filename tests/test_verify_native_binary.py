@@ -202,6 +202,25 @@ class TestMachoSlices:
         assert result_ok is False
         assert "unknown magic" in report["error"]
 
+    def test_truncated_file_reports_instead_of_raising(self, tmp_path, monkeypatch, capsys):
+        """A 0-byte / short artifact must produce the JSON report + exit 1.
+
+        Under a macOS tag the closed-tag guard cannot catch it (the tag IS a
+        Mach-O tag), so the magic read used to escape as ``struct.error`` — a
+        traceback with no machine-readable reason in the CI log.
+        """
+        for data in (b"", b"\xca\xfe"):
+            path = tmp_path / "mm_core.abi3.so"
+            path.write_bytes(data)
+            for tag in ("macos-universal2", "macos-universal2t"):
+                monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", tag, str(path)])
+                code = _verify.main()
+                out = capsys.readouterr().out
+                report = json.loads(out)
+                assert code == 1, (tag, data)
+                assert report["ok"] is False
+                assert "too small to be a Mach-O container" in report["error"]
+
 
 class TestElfChecks:
     def test_machine_must_match_the_tag(self, tmp_path):

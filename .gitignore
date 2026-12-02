@@ -224,8 +224,12 @@ node.zip
 # release artifacts (5 abi3 + 5 abi3t; git add -f on main only): once
 # tracked they clone with the repo regardless of this file, so a fresh clone
 # of main imports mm_core directly - no compiler, no pip, no network
-# (the prebuilt distribution). The Windows .pyd needs no rule (no generic *.pyd
-# ignore exists).
+# (the prebuilt distribution).
+# The Windows artifacts (`mm_core.pyd`) are covered by the generic byte-code
+# pattern near the top (`*.py[cod]` — the class matches .pyc/.pyo/.pyd), so no
+# rule is repeated here; tests/test_distribution.py pins that with
+# `git check-ignore`, because losing it would let a Windows worktree commit a
+# debug .pyd over the released one.
 # ---------------------------------------------------------------------------
 
 # dependency-cruiser graph output (pnpm deps:graph)

@@ -30,6 +30,7 @@ import json
 import re
 import tomllib
 
+import pytest
 from harness import REPO_ROOT
 
 
@@ -186,3 +187,49 @@ def test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps():
         "zizmor.yml's line-scoped cache-poisoning ignores are stale — "
         f"config says {ignored}, native.yml has {step_lines}"
     )
+
+
+def test_every_shipped_binary_name_is_gitignored():
+    """A local build must be un-committable for BOTH artifact families.
+
+    ``*.so`` covers Linux/macOS (``mm_core.abi3.so`` / ``.abi3t.so``); the
+    Windows artifacts are ``mm_core.pyd`` and are covered by the generic
+    byte-code pattern ``*.py[cod]`` (its character class matches ``.pyc``,
+    ``.pyo`` and ``.pyd``) rather than by a rule of their own — an easy thing
+    to "clean up" without noticing that it silently made the two Windows
+    release binaries committable from a dev worktree.
+    """
+    if not (REPO_ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
+    import subprocess
+
+    names = [
+        "native/native-bin/linux-x86_64/mm_core.abi3.so",
+        "native/native-bin/linux-aarch64t/mm_core.abi3t.so",
+        "native/native-bin/macos-universal2/mm_core.abi3.so",
+        "native/native-bin/macos-universal2t/mm_core.abi3t.so",
+        "native/native-bin/windows-x86_64/mm_core.pyd",
+        "native/native-bin/windows-arm64/mm_core.pyd",
+        "native/native-bin/windows-x86_64t/mm_core.pyd",
+        "native/native-bin/windows-arm64t/mm_core.pyd",
+    ]
+    ignored = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "check-ignore", "--stdin"],
+        input="\n".join(names),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    # An ALREADY-tracked path is not reported by check-ignore (tracked files
+    # override the ignore rules) — on a main checkout the ten artifacts are
+    # committed, so only the untracked ones can be judged. Compare against the
+    # union of "ignored" and "tracked", and require every name to be in it.
+    tracked = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "--", "native/native-bin"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.split()
+    covered = set(ignored.stdout.split()) | set(tracked)
+    missing = [name for name in names if name not in covered]
+    assert not missing, f"these shipped binary names are neither ignored nor tracked: {missing}"
