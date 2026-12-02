@@ -547,7 +547,7 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
 
 > 2026-12-02 同期: 各項目の判定根拠を併記しました。CI の run ID は当該 commit の
 > `native.yml` run、サイズ・PE machine・フォワーダは job log と成果物バイナリの
-> 実測です（詳細は `MEMO.md` §22 / §23 / §24）。
+> 実測です（詳細は `MEMO.md` §22 / §23 / §24 / §25）。
 
 - [x] capability probe の run ID が記録された（PGO アームは 4 run 連続 BLOCKED =
       `46125394184` / `46125762011` / `46128155030` / `46129914155` — BENCH §14・
@@ -559,7 +559,10 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       スモーク green）
 - [x] ARM64 PE verifier の pytest が green（`tests/test_verify_native_binary.py` —
       format/tag の閉じた表・flavour 依存フォワーダ（`python3.dll` / `python3t.dll`）・
-      出荷済み実 artifact の検証。macOS / linux の CI 接続も 2026-12-02 に追加）
+      出荷済み実 artifact の検証。macOS / linux の CI 接続も 2026-12-02 に追加。
+      2026-12-02（第 4 精査）でトランケーション/破損コンテナの JSON レポート契約
+      （3 形式のヘッダ長ガード・範囲ガード・ウォークのセーフティネット）と
+      PE インポート名スキャンの case-insensitive 化を追加 — MEMO §25）
 - [x] loader routing tests が green（`tests/test_native_loader.py` — Windows の
       判定は 2026-12-02 に**プロセスのアーキテクチャ**基準へ修正。エミュレーション
       行列・sysconfig フォールバック・32bit/ARM64EC の fail-closed・MARKER による

@@ -2075,3 +2075,165 @@ push 後の Security run が osv-full で失敗していたので原因を特定
   ステップ・size-budget の形状契約・zizmor 0 findings。
 - fresh clone での ARM64 import は実機（ARM64 Windows）が無いため未検証。
   CI の `abi3-import-windows-arm64` を代替根拠とします。
+
+## 25. セッション 2026-12-02（第 4）— 検証器（verify_native_binary.py）のトランケーション耐性という契約違反
+
+> §22 / §23 / §24 と同じ dev を独立に精査した 4 本目のセッション。
+> §22〜§24 の修正（closed tag 表・flavour 依存フォワーダ・ローダーの解釈系
+> アーキテクチャ判定・publish 台本テスト・zizmor 行ピン）は**すべて受け入れた
+> 前提**で、残っていた差分だけを記録します。dev tip = `e01fa77`
+> （本セッション開始時）。
+
+### 25.1 本命: 「JSON レポートはどちらの場合も出力する」が 3 形式のうち 1 か所しか守られていなかった
+
+`scripts/verify_native_binary.py` の docstring 契約は「Exit code 0 = all checks
+passed; **the JSON report is printed either way**」です。§23.4 は
+`check_macho` の magic 読み取り（4 バイト未満）についてのみこれを守るように
+修正しましたが、**同じクラッシュ族が残り 2 パスと深部に 5 か所**残って
+いました（すべて実測・再現手順も本節の pytest に固化）:
+
+| #   | 経路          | 入力                                                                                                                        | 旧挙動                                                                          |
+| --- | ------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 1   | `check_pe`    | 64 バイト未満の MZ ファイル（0 バイト成果物・途切れたコピーを含む）                                                         | `e_lfanew` 読み取り（0x3C）で `struct.error`                                    |
+| 2   | `check_pe`    | PE シグネチャでちょうど終わるファイル（`data[pe_off:pe_off+4] == b"PE\0\0"` が成立し得る）                                  | machine 読み取り（pe_off+4）で `struct.error`                                   |
+| 3   | `check_elf`   | 6〜63 バイトの ELF（magic + class/data は正しい）                                                                           | `e_machine`(18) / `e_shoff`(0x28) / `e_shnum`(0x3C) のいずれかで `struct.error` |
+| 4   | `check_elf`   | **大きな .so の部分コピー**（3.5 MB 級が 100 KB で途切れた場合。64 バイトヘッダは完全に正当だが `e_shoff` が EOF 外を指す） | セクションループで `struct.error`                                               |
+| 5   | `check_macho` | fat ヘッダがスライス数を主張するが arch テーブルが EOF 外（§23.4 の修正は 8 バイトの magic 読み取りのみを守っていた）       | `struct.unpack_from(">i", data, 8+i*stride)` で `struct.error`                  |
+
+さらに精査中に **6 番目**を発見: `check_elf` の冒頭判定
+`data[4] != 2 or data[5] != 1` は**直接インデックス**なので、4/5 バイトの
+`\x7fELF` スタブはガードの前段で `IndexError` で死にます（スライス比較なら
+`b""` を返して失敗する）。
+
+- **方向の評価**: いずれも exit code は非 0 のまま（未捕捉例外 = exit 1）なので
+  **CI ゲートの検出方向は弱まっていません**。侵害されていたのは報告契約の
+  方向 — CI ログに機械可読な理由 JSON ではなく素のトレースバックが出る。
+  ただしこの契約は §23.4 が修正した根拠そのもの（「A truncated file … must
+  reach the JSON report, not escape as struct.error」）であり、同じ文章が
+  docstring に書かれたまま残っていた。
+- **修正**: 3 形式すべてに (a) ヘッダ長ガード（ELF64 = 64 B / PE DOS
+  ヘッダ = 0x40 / Mach-O magic = 8 B）・(b) 構造体が指す先の範囲ガード
+  （PE の machine フィールド / Mach-O の fat arch テーブル / ELF の
+  セクションヘッダテーブル終端）・(c) **構造ウォーク全体のセーフティネット**
+  （ファイル自身のオフセット駆動で動く sh_offset / vn_next / 文字列テーブル
+  が EOF 外を指す場合を `struct.error`/`ValueError`/`IndexError` →
+  `malformed or truncated ELF64 container: {exc!r}` の JSON 失敗へ変換）。
+  (c) は列挙し尽くせない破損も契約へ収める網で、検出方向は変わらず
+  （例外脱出も既に exit 1）・例外の repr を理由に残すため診断性も落ちない。
+- **実害の評価（正直に）**: 到達経路は「ビルド成果物のアップロード/ダウンロード
+  が途中で切れた」等の異常時のみで、正常系では発火しません。したがってこれは
+  **検証ツールの品質バグ**（契約違反 + ログの機械可読性喪失）であって
+  配布経路の機能バグではありません。修正は最小差分（ガードの追加のみ、
+  正常系の判定ロジックは無変更）とし、コミット済み実成果物 8 本
+  （linux ×4 / macos ×2 / windows-x86_64 ×2）が修正後も全て ok であることを
+  実測で確認しました。
+
+### 25.2 PE インポート名スキャンの case-blindness（fail-open 方向）
+
+§22 の修正 2 は「regex が abi3t の `t` 名を拾えず空振り」を直しましたが、
+スキャン `python3[a-z0-9_]*\.dll` は**大文字小文字を区別する**まま残って
+いました。Windows の PE インポート名解決は case-insensitive なので
+`Python312.dll` はバージョン付き参照そのもので拒否したいのに、現行スキャンは
+これを**一切拾えません**（= 規則が発火できない fail-open。§22 と同じ失敗族）。
+
+- 修正: `re.IGNORECASE` + `.lower()` 正規化。`PYTHON3.DLL` はフロワーダー
+  として合格（ローダーにとって同一の DLL）、`Python312.dll` はバージョン付き
+  参照として不合格。
+- 実害評価: 現行 pyo3/maturin は小文字の名前を emit するため**現実の成果物では
+  発火しない**（コミット済み windows 2 本で case-insensitive スキャンが同一の
+  1 件のみを検出することを実測）。ただし規則の意図（バージョン付き参照は
+  すべて検出）と実装が乖離している状態は放置しない方針（§22 と同じ判断）。
+
+### 25.3 CLI usage-error 経路の一貫性
+
+`--glibc-floor` を**値なしで**渡すと `argv[i]` の範囲外アクセスで
+`IndexError` トレースバック（exit 1）。他の usage エラー（引数過多/過少）は
+usage バナー + exit 2 です。値取りフラグの取り忘れも同じ usage エラーとして
+扱うように 1 ガード追加。
+
+### 25.4 追加したテスト（+30、変異テスト 9 件で捕捉力を実証）
+
+`tests/test_verify_native_binary.py`:
+
+- `TestMachoSlices::test_fat_table_beyond_the_file_reports`（fat 2 種 ×
+  nfat 2/3 = 3 ケース）
+- `TestTruncatedContainers`（新クラス）: 短い PE（5 サイズ × 2 タグ）・
+  シグネチャで終わる PE・短い ELF（5 サイズ × 2 タグ）・magic スタブ 3 種
+  （IndexError 穴の固定）・**セクションヘッダが EOF 外の大きな ELF**
+  （部分コピーシナリオ）・セクション内容が EOF 外の破損 ELF
+  （セーフティネットの固定）・3 形式の正当コンテナが影響を受けないことの固定
+- `test_the_dll_scan_is_case_insensitive`（6 ケース: 大文字フロワーダー
+  合格 ×3 / 大文字バージョン付き不合格 ×2 / flavour 誤り ×1）
+- `TestCli::test_a_dangling_glibc_floor_flag_returns_usage`
+- 変異テスト（該当ガードを 1 つずつ戻す）: **9 変異すべて CAUGHT**
+  （PE 長ガード / PE machine ガード / ELF 長ガード / class-data のインデックス
+  復帰 / ELF セクションテーブルガード / Mach-O fat ガード / ELF セーフティ
+  ネット / case-insensitive 復帰 / dangling-flag ガード）。復元後 102 passed。
+- セッション開始時 376 passed / 7 skipped → 終了時 **406 passed / 6 skipped**
+  （skipped = torch 1 / dev 未追跡成果物 1 / 未公開 ARM64 成果物 4 —
+  §24.5 と同一、残り 1 件の skip は本環境へ huggingface_hub を導入したことで
+  pass 化）。
+
+### 25.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **`native.yml` 冒頭コメント（6-7 行目）「the ARM64 Windows runner
+  additionally gates the ARM64 host triple」**: `native-test` ジョブには
+  host triple を断言するステップは存在しません（`0c20f8e` がコメントだけ
+  追加してステップは作らなかった）。ただし同ジョブは windows-11-vs2026-arm 上で
+  ワークスペース全体の fmt/clippy/test を aarch64-pc-windows-msvc のホスト
+  ツールチェインで実行するため、triple が壊れればジョブは赤になります
+  （= 実効的な検証はある）。また ARM64 host triple の**明示ゲート**は
+  `native-build-windows-arm64` 側（`build-native.sh` の rustc host 検査 +
+  解釈系アーキテクチャ断言）に存在します。コメント文言の精密化は
+  ワークフローの行ズレ → zizmor 行番号 13 件の再ポイント →
+  機械比較テストの更新という連鎖を誘発するため、実害ゼロの今回は見送り
+  （本記録が根拠）。今後 native.yml を編集する機会に併せて直すのが妥当。
+- **検証器に壊れたパスを渡した場合のトレースバック**（FileNotFoundError /
+  IsADirectoryError）: 契約の「either way」は検証結果の成否についての文言で
+  あり、オペレーターの打ち間違い（usage error）ではトレースバックの方が
+  むしろ診断しやすい。`--glibc-floor` の値欠落だけが「usage エラーなのに
+  クラッシュ」だったので 25.3 のみ修正。
+- **`scripts/bench/front/cross_check.py` が flavour（`<tag>t`）を考慮しない件**:
+  GIL 専用の写像です（`_base_platform_tag` と同じ表）。フリースレッド解釈系で
+  実行されると `.abi3.so` が解決できず import に失敗しますが、その場合は
+  `{"skipped": ...}` を返してハーネスが skip 扱いにする設計（docstring 明記）
+  であり、CI では `matrix.tag == 'linux-x86_64'`（GIL セル）でのみ起動する
+  ため**設計どおり**。`tests/test_native_loader.py` が loader の base tag との
+  機械比較で drift を監視済み。
+- **`py/native.py`**: §23 の `_windows_process_arch()` 実装を独自に再精査
+  （`PROCESSOR_ARCHITECTURE` の既知値網羅: AMD64/EM64T/x86_64 → x86_64、
+  ARM64/AArch64 → arm64、x86/ARM64EC/IA64 → fail-closed、空白値 →
+  sysconfig フォールバック、`PROCESSOR_ARCHITEW6432` は 32bit プロセス
+  （= もともと fail-closed）でのみ意味を持つため不要）。
+  **新たなバグは見つからず**。`is_free_threaded` の 2 信号
+  （`Py_GIL_DISABLED` / `abiflags` の `t`）も検証済み（`abiflags` の字母は
+  d/m/u/t のみで `t` はフリースレッド専用）。
+- **`scripts/build-native.sh`**: ARM64 target 表（10 本）・`--pgo`/`--pgo-train`
+  の受理規則・`win_arm64` wheel glob（`cp315*abi3t*win_arm64.whl`）・
+  rustc host ガードを再精査。**新たなバグなし**（§22/§23/§24 修正後の状態）。
+
+### 25.6 ゲート実測（本セッション、すべて緑）
+
+- `pytest tests -q` = **406 passed / 6 skipped**
+- `ruff check` / `ruff format --check`（**CI ピン ruff 0.17.5** で実行。
+  サンドボックス初期状態の ruff 0.11.2 は UP038 を既存コード 5 件に誤報告
+  するため、ピン版で再判定）
+- `mypy` = Success: no issues found in 16 source files
+- `zizmor --offline .github`（**CI ピン 1.31.1**）= No findings (15 ignored,
+  48 suppressed)
+- `prettier --check`（Agent/MEMO.md・Agent/Plan.md・README.md — Python は
+  .prettierignore 対象外 = ruff 管轄）
+- コミット済み実成果物 8 本を修正後の検証器で再検証（macos 2 本は fat 両
+  スライス・linux は glibc 床と DT_NEEDED・windows はフォワーダ）= すべて ok
+- GitHub Actions の追加設定は不要: 本修正は `ci.yml`（pytest）と `native.yml`
+  （ビルド 6 セルの検証器実行）の既存トリガー（push: [main, dev]）で自動検証
+  される。実走結果の確認は §1.1 の規程どおりユーザー指示時（次ターン）。
+
+### 25.7 残件
+
+- dev の CI 実走確認（本セッション分を含む §22〜§25 の累積）はユーザ指示時。
+  確認対象に本節の追加: `native-build-*` 6 セルの検証器ステップが
+  新ガード下でも緑であること（= 実ビルド成果物がヘッダ長・範囲ガードに
+  合格すること）。
+- §25.5 に記録した native.yml 冒頭コメントの文言は、次回のワークフロー編集時に
+  併せて精密化する（zizmor 行番号の再ポイントを同時に実施すること）。

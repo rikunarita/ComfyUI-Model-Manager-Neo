@@ -161,6 +161,32 @@ class TestPeMachineSelection:
         assert result_ok is False
         assert "python315t.dll" in report["error_libpython"]
 
+    # --- import-name CASE (PE import resolution is case-insensitive) --------
+    # `Python312.dll` is a versioned reference the loader resolves exactly
+    # like `python312.dll`, so the scan must not be blind to it; `PYTHON3.DLL`
+    # is the plain forwarder and must pass. The case-sensitive scan answered
+    # an empty import list for both — the same fail-open family as the `t`
+    # blind spot above (the rule exists but cannot fire on a spelling Windows
+    # accepts).
+    @pytest.mark.parametrize(
+        ("tag", "dll", "ok"),
+        [
+            ("windows-arm64", b"PYTHON3.DLL", True),
+            ("windows-arm64", b"Python3.Dll", True),
+            ("windows-arm64t", b"PYTHON3T.DLL", True),
+            ("windows-arm64", b"Python312.DLL", False),
+            ("windows-x86_64t", b"PYTHON315T.dll", False),
+            ("windows-x86_64", b"PYTHON3T.DLL", False),  # wrong flavour, upper
+        ],
+    )
+    def test_the_dll_scan_is_case_insensitive(self, tag: str, dll: bytes, ok: bool):
+        machine = ARM64 if "arm64" in tag else AMD64
+        result_ok, report = _verify.check_pe(_pe(machine, [dll]), tag)
+        assert result_ok is ok, report
+        assert report["python_dll_imports"] == [dll.decode().lower()], report
+        if not ok:
+            assert "error_libpython" in report
+
 
 class TestMachoSlices:
     """Both fat-header layouts must be understood.
@@ -220,6 +246,186 @@ class TestMachoSlices:
                 assert code == 1, (tag, data)
                 assert report["ok"] is False
                 assert "too small to be a Mach-O container" in report["error"]
+
+    @pytest.mark.parametrize(
+        ("nfat", "wide"),
+        [(2, False), (2, True), (3, True)],
+        ids=["FAT_MAGIC 2 slices", "FAT_MAGIC_64 2 slices", "FAT_MAGIC_64 3 slices"],
+    )
+    def test_fat_table_beyond_the_file_reports(self, nfat, wide):
+        """A fat header claiming more slices than the file carries must report.
+
+        The magic-size guard only covers the 8-byte header; the arch TABLE it
+        points at (20/32 bytes per slice) is a second read the 2026-12-02 fix
+        did not cover — a truncated copy that kept ``magic + nfat`` but lost
+        the table escaped as ``struct.error``.
+        """
+        stride = 32 if wide else 20
+        data = struct.pack(">II", 0xCAFEBABF if wide else 0xCAFEBABE, nfat) + b"\x00" * (stride - 2)
+        result_ok, report = _verify.check_macho(data, "macos-universal2")
+        assert result_ok is False
+        assert "fat arch table out of range" in report["error"], report
+        assert str(nfat) in report["error"]
+
+
+class TestTruncatedContainers:
+    """Every container path must answer a truncated file with the JSON report.
+
+    The CLI's documented contract is ``Exit code 0 = all checks passed; the
+    JSON report is printed either way``. The Mach-O magic guard was the first
+    instance of honouring it (2026-12-02); PE and ELF64 carried the same hole
+    plus three deeper ones, all measured before this fix:
+
+    * a PE shorter than its DOS header (the ``e_lfanew`` read at 0x3C),
+    * a PE that ends exactly at its signature (the machine read at pe_off+4),
+    * an ELF64 shorter than its 64-byte header (``e_machine`` / ``e_shoff`` /
+      ``e_shnum``), and a partially-copied LARGE artifact whose section-header
+      table points far past EOF,
+    * a structurally corrupt ELF whose section offsets walk past EOF.
+
+    None of these weakened the gate — an escape was already exit 1 — but the
+    CI log got a bare traceback instead of the machine-readable reason the
+    contract promises.
+    """
+
+    @pytest.mark.parametrize("nbytes", [2, 10, 30, 50, 63], ids=lambda n: f"{n} bytes")
+    def test_short_pe_files_report_instead_of_raising(self, tmp_path, monkeypatch, capsys, nbytes):
+        # A file that keeps the "MZ" stub but not the 64-byte DOS header (the
+        # e_lfanew field lives at 0x3C). Shorter non-MZ files never reach
+        # check_pe — main() dispatches them to check_macho, whose closed-tag
+        # guard rejects them as a JSON failure too.
+        data = (b"MZ" + b"\x00" * nbytes)[:nbytes]
+        path = tmp_path / "mm_core.pyd"
+        path.write_bytes(data)
+        for tag in ("windows-arm64", "windows-arm64t"):
+            monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", tag, str(path)])
+            code = _verify.main()
+            out = capsys.readouterr().out
+            report = json.loads(out)  # a traceback would leave this unparsable
+            assert code == 1, (tag, nbytes)
+            assert report["ok"] is False
+            assert report["format"] == "pe"
+            assert "too small to be a PE container" in report["error"], (tag, report)
+
+    def test_pe_ending_exactly_at_the_signature_reports(self, tmp_path, monkeypatch, capsys):
+        """``data[pe_off:pe_off+4] == b"PE\\0\\0"`` can be TRUE with nothing after it.
+
+        The signature slice check is satisfiable by a file that ends right
+        there, and the machine read at ``pe_off + 4`` then needs two bytes the
+        file does not have (measured: pe_off=0x80, file length 0x84).
+        """
+        pe_off = 0x80
+        data = bytearray(pe_off + 4)
+        data[0:2] = b"MZ"
+        struct.pack_into("<I", data, 0x3C, pe_off)
+        data[pe_off : pe_off + 4] = b"PE\0\0"
+        path = tmp_path / "mm_core.pyd"
+        path.write_bytes(bytes(data))
+        monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", "windows-arm64", str(path)])
+        code = _verify.main()
+        report = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert report["ok"] is False
+        assert "truncated PE header" in report["error"], report
+
+    @pytest.mark.parametrize("nbytes", [6, 10, 30, 50, 63], ids=lambda n: f"{n} bytes")
+    def test_short_elf_files_report_instead_of_raising(self, tmp_path, monkeypatch, capsys, nbytes):
+        # Magic + class/data present, then the header runs out before
+        # e_machine (18) / e_shoff (0x28) / e_shentsize (0x3A) / e_shnum (0x3C).
+        data = b"\x7fELF\x02\x01" + b"\x00" * (nbytes - 6)
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(data)
+        for tag in ("linux-x86_64", "linux-x86_64t"):
+            monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", tag, str(path)])
+            code = _verify.main()
+            report = json.loads(capsys.readouterr().out)
+            assert code == 1, (tag, nbytes)
+            assert report["ok"] is False
+            assert report["format"] == "elf64"
+            assert "too small to be an ELF64 container" in report["error"], (tag, report)
+
+    @pytest.mark.parametrize(
+        "data",
+        [b"\x7fELF", b"\x7fELF\x02", b"\x7fELF\x02\x00"],
+        ids=["magic only", "+class", "+class,LE=0"],
+    )
+    def test_elf_magic_stub_without_class_bytes_reports(self, tmp_path, monkeypatch, capsys, data):
+        """A bare magic stub must not raise IndexError on ``data[4]``/``data[5]``.
+
+        The old class/data comparison indexed the bytes directly, so a 4/5-byte
+        file escaped as ``IndexError: index out of range`` before any guard
+        could run; the slice comparison answers ``b""`` and fails cleanly.
+        """
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(data)
+        monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", "linux-x86_64", str(path)])
+        code = _verify.main()
+        report = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert report["ok"] is False
+        assert "not a little-endian ELF64 file" in report["error"], report
+
+    def test_elf_with_a_section_table_past_eof_reports(self, tmp_path, monkeypatch, capsys):
+        """The realistic truncation: a partial copy of a LARGE artifact.
+
+        Its 64-byte header is fully valid — the size guard above cannot fire —
+        but ``e_shoff`` points at the section table of the ORIGINAL file, far
+        beyond the truncated copy's end (measured with a 100 KB stand-in for a
+        3.5 MB artifact whose table lives at 3.4 MB).
+        """
+        ehdr = bytearray(64)
+        ehdr[0:4] = b"\x7fELF"
+        ehdr[4], ehdr[5], ehdr[6] = 2, 1, 1
+        struct.pack_into("<H", ehdr, 18, _verify.EM_X86_64)
+        struct.pack_into("<Q", ehdr, 0x28, 3_400_000)  # e_shoff
+        struct.pack_into("<H", ehdr, 0x3A, 64)  # e_shentsize
+        struct.pack_into("<H", ehdr, 0x3C, 20)  # e_shnum
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(bytes(ehdr) + b"\x00" * 100_000)
+        monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", "linux-x86_64", str(path)])
+        code = _verify.main()
+        report = json.loads(capsys.readouterr().out)
+        assert code == 1
+        assert report["ok"] is False
+        assert "section header table out of range" in report["error"], report
+        assert "truncated file" in report["error"], report
+
+    def test_elf_with_corrupt_section_offsets_reports(self):
+        """A header-plausible file whose section CONTENT walks past EOF.
+
+        The section-header table itself is inside the file, so the range guard
+        passes; only the walk hits the bad offset. The parser must still
+        answer with a JSON failure (the documented contract), not a traceback.
+        """
+        ehdr = bytearray(64)
+        ehdr[0:4] = b"\x7fELF"
+        ehdr[4], ehdr[5], ehdr[6] = 2, 1, 1
+        struct.pack_into("<H", ehdr, 18, _verify.EM_X86_64)
+        struct.pack_into("<Q", ehdr, 0x28, 64)  # e_shoff: right after the header
+        struct.pack_into("<H", ehdr, 0x3A, 64)  # e_shentsize
+        struct.pack_into("<H", ehdr, 0x3C, 1)  # one section header
+        sh = bytearray(64)
+        struct.pack_into("<I", sh, 4, _verify.SHT_DYNAMIC)  # sh_type
+        struct.pack_into("<Q", sh, 0x18, 1_000_000)  # sh_offset: far past EOF
+        struct.pack_into("<Q", sh, 0x20, 16)  # sh_size
+        struct.pack_into("<I", sh, 0x28, 0)  # sh_link
+        result_ok, report = _verify.check_elf(bytes(ehdr) + bytes(sh), "linux-x86_64", "2.28")
+        assert result_ok is False
+        assert "malformed or truncated ELF64 container" in report["error"], report
+
+    @pytest.mark.parametrize("tag", ["linux-x86_64", "windows-arm64", "macos-universal2"])
+    def test_valid_containers_are_unaffected_by_the_guards(self, tag):
+        """The guards are pure additions: a well-formed container of any of the
+        three formats still verifies exactly as before (a guard that
+        over-reached and rejected VALID artifacts would be a worse bug than
+        the traceback it replaced)."""
+        if tag.startswith("linux"):
+            ok, report = _verify.check_elf(_minimal_elf64(_verify.EM_X86_64), tag, "2.28")
+        elif tag.startswith("windows"):
+            ok, report = _verify.check_pe(_pe(ARM64 if "arm64" in tag else AMD64), tag)
+        else:
+            ok, report = _verify.check_macho(_fat([CPU_X86_64, CPU_ARM64], wide=True), tag)
+        assert ok is True, report
 
 
 class TestElfChecks:
@@ -428,6 +634,16 @@ class TestCli:
         code, report = self._run(monkeypatch, capsys, argv)
         assert code == 2
         assert report is None  # the docstring/usage banner, not JSON
+
+    def test_a_dangling_glibc_floor_flag_returns_usage(self, tmp_path, monkeypatch, capsys):
+        # `--glibc-floor` with no value used to escape as IndexError (the
+        # missing-value branch indexed one past the end) while every OTHER
+        # malformed invocation printed the banner and returned 2.
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(_minimal_elf64(_verify.EM_X86_64))
+        code, report = self._run(monkeypatch, capsys, ["linux-x86_64", str(path), "--glibc-floor"])
+        assert code == 2
+        assert report is None  # the usage banner
 
     def test_glibc_floor_is_accepted_in_both_spellings(self, tmp_path, monkeypatch, capsys):
         # The floor only gates GLIBC_* symbol versions; the synthetic ELF has
