@@ -284,3 +284,30 @@ def test_non_binary_files_do_not_count(tmp_path, runner):
     code, output = _run(tmp_path, runner, layout)
     assert code == 0, output
     assert "binaries: 10, total:" in output
+
+
+def test_the_total_guideline_is_advisory_not_a_gate(tmp_path, runner):
+    """The 40 MB total is a GUIDELINE: an overage warns, it never fails.
+
+    User decision (Agent/MEMO.md §1.1): the per-binary 5 MiB budget is the
+    hard gate, the total is advisory and the shipped set already exceeds it
+    (~41.7 MiB). Nothing exercised this branch — making it ``exit 1`` left the
+    whole suite green (measured), which would turn every future release run
+    red for a documented, accepted overage.
+
+    The fixture stays inside every per-binary budget (8 x 4 MiB single-arch +
+    2 x 6 MiB FAT) so ONLY the total branch can fire: 44 MiB = 10 % over.
+    """
+    if runner is None:
+        pytest.skip("bash with GNU stat/od is required for the size-budget script")
+    layout = _layout()
+    sizes = {rel: (6 * 1024 * 1024 if rel.startswith("macos-") else 4 * 1024 * 1024) for rel in layout}
+    code, output = _run(tmp_path, runner, layout, sizes=sizes)
+    assert code == 0, output
+    assert "OVER BUDGET" not in output
+    assert "::warning::" in output
+    assert "exceeds the 40 MB guideline by 10%" in output
+    assert "advisory, non-blocking" in output
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "**OVER GUIDELINE** (> 40 MB by 10%)" in summary
+    assert "total: **46137344 bytes**" in summary
