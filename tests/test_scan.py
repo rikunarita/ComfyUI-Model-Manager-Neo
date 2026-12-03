@@ -254,18 +254,25 @@ def test_scan_models_index_persists_frontmatter(tmp_path, monkeypatch, index_cac
     manager = import_ext("manager")
     _set_engine(monkeypatch, "1")
     first = manager.ModelManager().scan_models("checkpoints", False)
-    # the index snapshot file was written
+    # the index snapshot file was written to the directory the test configured
+    # (``index_cache`` is the SAME path py/manager.py hands to the native core,
+    # so a cache relocated to a different key or name fails here).
     assert (index_cache / "mm-scan-index.bin").exists()
     # a second scan (index warm) returns the same result
     second = manager.ModelManager().scan_models("checkpoints", False)
     assert first == second
-    # mm_core sees at least one cached index dir. The committed prebuilt binary
-    # on this branch predates the scan_diagnostics rename (it exports
-    # phase5_diagnostics); the getattr shim keeps the assertion runnable there.
-    # CI builds from source, so the shim is only for the tracked prebuilt.
-    diag_fn = getattr(mm, "scan_diagnostics", None) or getattr(mm, "phase5_diagnostics", None)
-    assert diag_fn is not None, "mm_core exports neither scan_diagnostics nor phase5_diagnostics"
-    assert diag_fn()["indexDirs"] >= 1
+    # ...and the warm scan really went through the persistent index instead of
+    # silently re-walking (which would also make both results equal): the
+    # native core reports the live index directories it holds.
+    #
+    # A core PREDATING this export family cannot answer the question at all.
+    # That happens only on a `dev` checkout, whose tracked prebuilt binaries
+    # come from the last `main` publish while the exporting source is already
+    # merged — so this leg SKIPS there and runs wherever artifact and source
+    # agree (CI's integration cells, which stage fresh builds, and `main`).
+    if not hasattr(mm, "scan_diagnostics"):
+        pytest.skip(f"the tracked prebuilt core (api_version {mm.api_version()}) predates scan_diagnostics")
+    assert mm.scan_diagnostics()["indexDirs"] >= 1
 
 
 # ---------------------------------------------------------------------------

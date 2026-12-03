@@ -632,10 +632,20 @@ One binary serves **CPython 3.12 and newer** on each platform (the Stable ABI,
 the **abi3t** counterparts (`abi3t-py315`, PEP 803 — proven against both 3.15
 builds in CI), which the loader picks automatically. A free-threaded
 interpreter cannot load the plain abi3 binaries, and the GIL build of 3.15+
-keeps using those. Every artifact is gated at ≤ 5 MB by the CI size budget,
-with the ten-binary total checked against a 40 MB guideline. The
-linux-x86_64 and Windows x86_64 GIL binaries are **PGO-optimized**: the profile is
-regenerated from a deterministic workload in every CI build, and A/B
+keeps using those.
+
+On Windows the artifact follows the **interpreter's** architecture, not the
+CPU's: an x64 CPython on an ARM64 machine runs under Windows' x64 emulation
+and uses the x86_64 binary, while a native ARM64 CPython uses the ARM64 one.
+
+Every artifact is gated by the CI size budget at ≤ 5 MB
+**per architecture slice** (a hard gate) — the two macOS universal2 binaries
+are fat files carrying both slices, so the file budget there is 10 MB. The
+ten-binary total is tracked against a 40 MB **advisory** guideline that the
+shipped set currently exceeds at about 41.7 MB, mostly from the two macOS
+universal2 fat binaries (6.4 MB each); the per-binary gate is what is enforced.
+The linux-x86_64 and Windows x86_64 GIL binaries are **PGO-optimized**: the
+profile is regenerated from a deterministic workload in every CI build, and A/B
 measurements in CI show up to ~10 % faster first-run throughput against the
 non-optimized build ([BENCH §13](docs/BENCH.md)); the abi3t binaries ship
 non-PGO for now.

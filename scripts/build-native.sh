@@ -63,7 +63,10 @@ SIZE_BUDGET=$((5 * 1024 * 1024))      # <= 5 MB per binary (guideline)
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Windows (git-bash) runners may only provide `python`, not `python3`.
-PYTHON="$(command -v python3 || command -v python)"
+# The trailing `|| true` is load-bearing: without it the failing command
+# substitution makes the ASSIGNMENT fail, `set -e` aborts the script and the
+# diagnostic below never prints (measured: exit 1 with empty stderr).
+PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || { echo "python3/python is required" >&2; exit 1; }
 NATIVE_DIR="$REPO_ROOT/native"
 BIN_ROOT="$NATIVE_DIR/native-bin"
@@ -188,7 +191,14 @@ build_macos_universal2() {
   local out_name="mm_core.abi3.so" tag="macos-universal2"
   local wheel_glob="mm_core-*-cp312-abi3-*universal2.whl" extract_suffix=".abi3.so"
   local -a pgo_flag=() feat=()
-  [[ "$PGO_TRAIN" -eq 1 ]] && pgo_flag=(--pgo) && log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  # Explicit `if` for the same reason as build_windows: a `[[ … ]] && A && B`
+  # chain is exempt from errexit only while it is not the list's last command,
+  # and this block sits immediately above the abi3t `if` / `log` — one edit
+  # away from becoming the trap. Keep the shape uniform across both builders.
+  if [[ "$PGO_TRAIN" -eq 1 ]]; then
+    pgo_flag=(--pgo)
+    log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  fi
   if [[ "$flavour" == "ft" ]]; then
     # abi3t (PEP 803), non-PGO. tool.maturin's features already
     # carry pyo3/extension-module, so the CLI only adds `ft` and drops the
@@ -244,9 +254,18 @@ build_windows() {
   # build is refused (never a silent x64 cross-compile into the arm64 tag).
   if [[ "$arch" == "arm64" ]]; then
     local rust_host
-    rust_host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"
+    # The trailing `|| true` is load-bearing, exactly like the PYTHON lookup
+    # at the top: without it a MISSING (or failing) rustc makes this
+    # ASSIGNMENT itself fail, `set -e` aborts the script and the diagnostic
+    # below never prints (measured: exit 127 with an empty stderr — the
+    # user learns nothing about the ARM64 host requirement).
+    rust_host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+    if [[ -z "$rust_host" ]]; then
+      echo "windows-arm64[t] must be built with the aarch64-pc-windows-msvc toolchain (rustc not on PATH, or it printed no host triple)" >&2
+      exit 1
+    fi
     if [[ "$rust_host" != "aarch64-pc-windows-msvc" ]]; then
-      echo "windows-arm64[t] must be built with the aarch64-pc-windows-msvc toolchain (rustc host reported '${rust_host:-unknown}')" >&2
+      echo "windows-arm64[t] must be built with the aarch64-pc-windows-msvc toolchain (rustc host reported '$rust_host')" >&2
       exit 1
     fi
   fi
@@ -257,7 +276,15 @@ build_windows() {
   fi
   local wheel_glob="mm_core-*-cp312-abi3-${wheel_arch}.whl"
   local -a pgo_flag=() feat=()
-  [[ "$PGO_TRAIN" -eq 1 ]] && pgo_flag=(--pgo) && log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  # NOTE the explicit `if` (not `[[ … ]] && …`): under `set -e` a compound
+  # command is exempt from errexit ONLY when it is not the LAST command of the
+  # list, so the `A && B && C` chain used for the GIL path would exit the
+  # script silently whenever --pgo-train was absent — and every `windows-*t`
+  # call reaches this line WITHOUT the flag (it is GIL-only above).
+  if [[ "$PGO_TRAIN" -eq 1 ]]; then
+    pgo_flag=(--pgo)
+    log "PGO: maturin --pgo (pgo-command trains in a temporary venv)"
+  fi
   if [[ "$flavour" == "ft" ]]; then
     # abi3t (PEP 803), non-PGO. PEP 803 keeps the plain `.pyd`
     # name on Windows — the GIL and t artifacts are separated by their

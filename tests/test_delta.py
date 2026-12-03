@@ -8,7 +8,7 @@ vendored C core (the native Rust pipeline is the only engine):
   with ``kind: "delta"``, stats ``originalBytes``/``compressedBytes``), and
   the historic ERROR WORDING reaches the UI verbatim;
 * the compressor writes the official STREAMING delta form (cross-validation
-  against the official pip zipnn 0.5.4 lives in the official interoperability gate CI gate,
+  against the official pip zipnn 0.5.4 lives in the official interoperability gate,
   ``scripts/cross_validation/official_cross.py`` — the transition-era cross-path tests
   against the vendored C core were retired together with it);
 * the ``.neo-delta.json`` sidecar keeps ``basePad``/``ftPad`` and gains

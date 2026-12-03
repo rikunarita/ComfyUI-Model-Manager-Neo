@@ -21,7 +21,8 @@
 //! Codes deliberately far above the upstream enum (which ends at 30), so the
 //! official zipnn 0.5.4 decoder can never mistake them for its own: it
 //! rejects every unknown code with an explicit `ValueError: Unsupported
-//! Dtype N` (demonstrated against the pip build in `scripts/l5` section E —
+//! Dtype N` (demonstrated against the pip build in
+//! `scripts/cross_validation/official_cross.py` section E —
 //! no silent corruption). Files containing
 //! extension-band blobs carry the `znn_neo_extended="1"` metadata marker.
 //!

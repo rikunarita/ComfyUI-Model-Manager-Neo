@@ -54,3 +54,13 @@ default = ["watch"]
 # `watch_roots` (notify + notify-debouncer-full directly —
 # extended-notify is NOT used).
 watch = ["dep:notify", "dep:notify-debouncer-full"]
+
+# NOTE: this crate deliberately does NOT carry a `[lints] workspace = true`
+# table. The workspace policy is `clippy::pedantic = warn` + `-D warnings` in
+# CI, and the format core still holds ~630 pedantic findings (measured
+# 2026-11-30 on rustc 1.100.1: 449 in the lib target, 625 in the lib-test
+# target), so inheriting it here turns `native-test` red on every OS before a
+# single test runs. Adopting the policy for this crate is a dedicated piece of
+# work, not a one-line edit; the unsafe discipline it also encodes is enforced
+# independently by `#![deny(unsafe_code)]` in src/lib.rs. mm-core (the PyO3
+# binding crate) DOES inherit the workspace lints.

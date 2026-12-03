@@ -31,7 +31,7 @@ _CORPUS: dict[str, Path] | None = None
 def _corpus_dir(tmp_path_factory) -> dict[str, Path]:
     global _CORPUS
     if _CORPUS is None:
-        _CORPUS = build_corpus(tmp_path_factory.mktemp("l4-corpus"))
+        _CORPUS = build_corpus(tmp_path_factory.mktemp("native-pipeline-corpus"))
     return _CORPUS
 
 

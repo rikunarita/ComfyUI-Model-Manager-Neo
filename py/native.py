@@ -1,6 +1,6 @@
 """Loader for the Rust native core (``mm_core``).
 
-the baseline measurements scaffold of the native-core refresh: the heavy ZipNN/scan/hash
+The baseline measurements scaffolded the native-core refresh: the heavy ZipNN/scan/hash
 work moves into a Rust extension module that ships as
 **prebuilt binaries** under ``native/native-bin/<platform tag>/``. Loading is
 deliberately dumb and side-effect free — platform detection, one ``sys.path``
@@ -8,7 +8,7 @@ entry, one ``import``, one version check. **No compilation, no pip, no
 network**; when anything does not line up, the module simply
 reports ``available() is False`` plus a human-readable ``reason()``.
 
-the prebuilt distribution removed the ``MM_NATIVE`` transition switch: the prebuilt core under
+The prebuilt distribution removed the ``MM_NATIVE`` transition switch: the prebuilt core under
 ``native-bin/`` is the SINGLE native path (the vendored C core and its Python
 frontends are gone). ``load()`` never raises — when the binary is missing or
 the handshake fails it reports ``available() is False`` plus a human-readable
@@ -16,7 +16,7 @@ the handshake fails it reports ``available() is False`` plus a human-readable
 fail with that reason (there is no other engine), while resilient read paths
 (scan / header / hashes) keep their pure-Python fallbacks.
 
-The abi3t work (2026-10) added the interpreter-FLAVOUR routing on top of that
+The abi3t work added the interpreter-FLAVOUR routing on top of that
 contract: free-threaded CPython 3.15+ is served by the ``<tag>t`` abi3t
 artifacts (PEP 803 — a free-threaded build cannot load the plain abi3
 binaries), GIL builds stay on ``<tag>`` (abi3-py312 floor), and interpreters
@@ -100,6 +100,45 @@ def is_free_threaded() -> bool:
     return sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or "t" in getattr(sys, "abiflags", "")
 
 
+def _windows_process_arch() -> str | None:
+    """The architecture of THIS interpreter on Windows: ``x86_64``/``arm64``.
+
+    ``platform.machine()`` is deliberately NOT used on Windows. CPython's
+    ``platform._get_machine_win32()`` asks WMI for the CPU's NATIVE architecture
+    first — its own comment reads "WOW64 processes mask the native
+    architecture" (Lib/platform.py, unchanged from CPython 3.12 through 3.15) —
+    so an **x64 interpreter running under emulation on ARM64 Windows** reports
+    ``ARM64``. That configuration is real and must keep working — x64 CPython is
+    how the CUDA build of PyTorch is used there (the native Windows-ARM wheels
+    are CPU-only) — and it MUST load the x64 artifact: an x64 process can never
+    import an ARM64 ``.pyd``. The signals that describe the PROCESS rather than
+    the silicon are:
+
+    * ``PROCESSOR_ARCHITECTURE`` — set by Windows for every process
+      (AMD64 / ARM64 / x86 / …). Primary signal.
+    * ``sysconfig.get_platform()`` — derived from the interpreter's own build
+      string (``win-amd64`` / ``win-arm64`` / ``win32``); used when the
+      environment variable is missing (stripped environment, test harness).
+
+    Returns None for 32-bit x86 and for anything unrecognised (ia64, arm64ec,
+    …): fail closed. No prebuilt artifact exists for those, and a guess would
+    surface as an opaque import error instead of an actionable ``reason()``.
+    """
+    process = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().lower()
+    if process:
+        if process in ("amd64", "x86_64", "em64t"):
+            return "x86_64"
+        if process in ("arm64", "aarch64"):
+            return "arm64"
+        return None
+    build = sysconfig.get_platform().lower()
+    if build == "win-amd64":
+        return "x86_64"
+    if build == "win-arm64":
+        return "arm64"
+    return None
+
+
 def _base_platform_tag() -> str | None:
     """The OS/architecture tag WITHOUT the flavour suffix, or None.
 
@@ -108,6 +147,12 @@ def _base_platform_tag() -> str | None:
     ``macos-universal2`` (one fat binary serves both
     Intel and Apple Silicon). Anything else (32-bit, exotic architectures)
     has no prebuilt support.
+
+    On Windows the tag follows the INTERPRETER's architecture, not the CPU's:
+    it is chosen from ``PROCESSOR_ARCHITECTURE`` / ``sysconfig.get_platform()``
+    because ``platform.machine()`` reports the native CPU there (see
+    :func:`_windows_process_arch`). On Linux/macOS ``platform.machine()``
+    already describes the process (Rosetta/multiarch included).
     """
     system = platform.system()
     machine = platform.machine().lower()
@@ -117,11 +162,12 @@ def _base_platform_tag() -> str | None:
         if machine in ("aarch64", "arm64"):
             return "linux-aarch64"
     elif system == "Windows":
-        # Windows reports AMD64 for x86_64 and ARM64 for aarch64 (both
-        # spellings seen in the wild). Each has its own prebuilt binary.
-        if machine in ("amd64", "x86_64"):
+        # Each Windows architecture has its own prebuilt binary directory; the
+        # GIL/abi3t split then happens on top of it in platform_tag().
+        arch = _windows_process_arch()
+        if arch == "x86_64":
             return "windows-x86_64"
-        if machine in ("arm64", "aarch64"):
+        if arch == "arm64":
             return "windows-arm64"
     elif system == "Darwin" and machine in ("x86_64", "arm64"):
         return "macos-universal2"
@@ -179,6 +225,23 @@ def tag_rejection_reason() -> str | None:
     return None
 
 
+def _unsupported_platform_reason() -> str:
+    """The "no artifact for this machine" reason, with the Windows detail.
+
+    On Linux/macOS ``platform.machine()`` is enough. On Windows it names the
+    CPU, which under emulation differs from the interpreter (see
+    :func:`_windows_process_arch`), so the interpreter's own architecture is
+    included — that is the value a bug report needs.
+    """
+    system, machine = platform.system(), platform.machine()
+    if system == "Windows":
+        return (
+            f"no prebuilt native core for Windows/{machine} "
+            f"(interpreter architecture: {_windows_process_arch() or 'unsupported'})"
+        )
+    return f"no prebuilt native core for {system}/{machine}"
+
+
 def load() -> bool:
     """Try to make ``mm_core`` importable (idempotent).
 
@@ -195,8 +258,11 @@ def load() -> bool:
     if tag is None:
         # Interpreter-floor rejections (GIL < 3.12 / free-threaded < 3.15)
         # carry their own actionable reason; anything else is the classic
-        # unsupported-OS/architecture case.
-        _reason = tag_rejection_reason() or (f"no prebuilt native core for {platform.system()}/{platform.machine()}")
+        # unsupported-OS/architecture case. On Windows the reported CPU name
+        # and the interpreter's own architecture differ under emulation, so
+        # both are named (an x64 interpreter on ARM64 hardware is a supported
+        # configuration and must be diagnosable).
+        _reason = tag_rejection_reason() or _unsupported_platform_reason()
         return False
 
     bin_dir = utils.join_path(config.extension_uri, _NATIVE_DIR, _NATIVE_BIN_DIR, tag)

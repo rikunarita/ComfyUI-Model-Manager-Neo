@@ -42,9 +42,10 @@
 - **上流 zipnn への issue は起票しない**: C コアのメモリ安全欠陥は Neo 実装内で
   完全に修正し、回帰テストで固定することで担保します（証跡は BENCH §6.4）。
 - **バイナリサイズは目安で管理**: 1 本 ≤5 MB（fat binary は per-slice ≤5 MB・
-  ファイル ≤10 MB）、8 本合計 ≤40 MB（合計 40 MB 目安 — 超過は warning のみで
+  ファイル ≤10 MB）、10 本合計 ≤40 MB（合計 40 MB 目安 — 超過は warning のみで
   run はブロックしません）。CI のサイズゲートは早期警戒装置として維持し、
-  目安超過時はユーザ判断で上限を改定する運用です。
+  目安超過時はユーザ判断で上限を改定する運用です。現行 10 本は約 43.8 MB で
+  目安を約 4 % 超過（1 本あたりのハード上限は全て緑）。
 - **HTTP 層は Rust 化しない**: reqwest / axum / utoipa は不採用
   （実測根拠は §4.3）。
 - **extended-notify は導入しない**: notify + debouncer-full を直接採用
@@ -67,7 +68,7 @@
   [`Plan.md`](Plan.md) §1 を正とします（2026-11-05 に文書化）。
 - **Rust テスト配置**: 単体 = インライン `#[cfg(test)]`（private 到達可）、
   統合 = `native/crates/znn-codec/tests/`（公開 API のみ）、敵対的 = `fuzz/`。
-  差分テストハーネス（旧 `scripts/diff` 系）は プリビルト配布 で退役し、official interoperability gate 公式クロス検証が
+  差分テストハーネス（旧 `scripts/diff` 系）は プリビルト配布 で退役し、公式相互運用ゲートのクロス検証が
   恒久ゲートです。
 - **push 前検証は「native 成果物あり」と「なし」の両方で pytest を実行**:
   ci.yml = なし、native.yml = あり。「なし」の再現は
@@ -656,10 +657,10 @@ SHA-256 端到端完全性検証を新設）、**メモリ効率**（圧縮ピ�
   （10 Hz ポーリング・GIL 非接触・catch_unwind・完了の権威シグナルは
   outcome レコード）、ws イベント / stats 形状のゴールデン互換、起動時の
   `.tmp` クリーンアップ（15 分の年齢ガード）。公式 pip zipnn 0.5.4 との
-  双方向クロス検証ゲート（official interoperability gate）を CI に新設。圧縮ピークRAM / データ完全性検証 / 起動時可用性 達成。
+  双方向クロス検証ゲート（公式相互運用ゲート）を CI に新設。圧縮ピークRAM / データ完全性検証 / 起動時可用性 達成。
 - **デルタ圧縮 + バッチプリミティブ（2026-09-25）**: 両側 mmap +
   1 MiB ストリーミング XOR（デルタピークRAM = ピーク 1 GB 未満・匿名域 O(チャンク)）、
-  公式 streaming コンテナ連鎖形式（公式解凍側が 100 % 受理することを official interoperability gate-D で
+  公式 streaming コンテナ連鎖形式（公式解凍側が 100 % 受理することを公式相互運用ゲート D で
   実証）、`.neo-delta.json` サイドカー + `ftSha256` インライン検証、
   `walk_models` / `move_with_sidecars`（Python 現行とのゴールデン parity・
   GIL 解放をテストで機械固定）。Cコア既知欠陥 = 付録 C の SEGFAULT クラス 3/3 が
@@ -671,7 +672,7 @@ SHA-256 端到端完全性検証を新設）、**メモリ効率**（圧縮ピ�
   `znn_neo_extended` マーカー、`/zipnn/inspect` ルート、UI（dtype 内訳・
   Neo バッジ・確認ダイアログ・i18n×3）、相互運用マトリクスの 5 文書化。
   公式 zipnn は Neo 帯を `ValueError: Unsupported Dtype N` で明示拒否
-  （静かな破損ゼロ — official interoperability gate E 系で CI 固定）。互換帯の出力バイト同一を維持
+  （静かな破損ゼロ — 公式相互運用ゲート E 系で CI 固定）。互換帯の出力バイト同一を維持
   （golden differential quick 1,121/1,121）。
 - **スキャン / インデックス / ハッシュ / 更新伝播（2026-09-27）**:
   Rust 並列 walk（os.scandir 意味論の忠実移植 + ゴールデン parity）、
@@ -713,7 +714,7 @@ SHA-256 端到端完全性検証を新設）、**メモリ効率**（圧縮ピ�
   `MM_NATIVE` 撤去（単一経路化 — 読み取り系のレジリエンス経路のみ
   Python フォールバックを維持する設計判断を記録）、`publish-native-bin`
   配布機構（main 専用・成果物の content 分類・`git add -f`・bot コミットは
-  再トリガーされずループ不可）、golden differential / native-diff の退役（official interoperability gate が恒久ゲート・
+  再トリガーされずループ不可）、golden differential / native-diff の退役（公式相互運用ゲートが恒久ゲート・
   証跡 JSON は残置）、v0.3.0 のバージョン同期 + web 再ビルド、
   README×2 / USAGE×3 の全面改訂（フォーク元 2.8.5 との差分を一次照合し
   「Backend & engine」差分表を新設）、純標準ライブラリの `python3 -S` による
@@ -785,7 +786,7 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
 - **工程 4（CI 拡張）**: abi3-import 4 セル・size-budget（found 8 ハード +
   本別 5/10 MB ハード + 合計 40 MB 目安（超過は warning のみ・ユーザ決定））・
   publish 8 エントリ（ディレクトリタグ優先のステージング・bare `.pyd` 拒否）・ubuntu の t integration セル（3.15.0-rc.2t × フル pytest（ubuntu のみ・他 OS は import smoke）・
-  torch / tsc / official interoperability gate の脚は GIL セル限定へ条件変更）。
+  torch / tsc / 公式相互運用ゲートの脚は GIL セル限定へ条件変更）。
 - **工程 5（文書・バッジ）**: README×4・USAGE×4・native/README・pgo README・
   配布計画の状態更新。
 - **決定事項（合計サイズ目安と 3.15 系）**: 合計サイズ 40 MB・目安化（ユーザ決定）、
@@ -860,17 +861,24 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
   整備。開発記録（本メモと環境レポート）は Agent/ に保持し、計画文書は
   完了に伴いツリーから削除しました（git 履歴に保存）。
 
-## 6. 現状のキー値（2026-10-03 時点）
+## 6. 現状のキー値（2026-12-02 時点）
 
 - **version 0.4.0**（pyproject / package.json / native workspace / web バンドルで
-  同期済み。**公開作業はユーザ専任・未実施**）。
+  同期済み。**v0.4.0 はユーザが公開済み** — tag `00aba50`、§7 / §14）。
 - **api_version 6**（4 者同期 — §1.2）。
-- **成果物 8 本**（abi3 ×4 + abi3t ×4・合計 34.98 MiB — §5.3）。
-  PGO 適用済み = linux-x86_64 と Windows の GIL 成果物。
+- **成果物 10 本**（abi3 ×5 + abi3t ×5 = Windows ARM64 の 2 本を追加。合計
+  43,762,408 B = 41.73 MiB（run `46478278751` の size-budget 実測。commit 毎に
+  数十 B 動く — `46456119829` は 43,770,536 B、`46445656066` は 43,761,800 B で、
+  差は core_version に埋め込む commit 文字列由来）。40 MB 目安は advisory の
+  まま超過 — §22 / §23 / native-bin/README.md）。
+  **main の `native/native-bin/` に 10 本すべて公開済み**（ユーザが PR #140 を
+  マージ → publish bot が再ビルド。`windows-arm64` / `windows-arm64t` の PE
+  machine `0xaa64` と flavour フォワーダを実測確認 — §24）。
+  PGO 適用済み = linux-x86_64 と Windows x86_64 の GIL 成果物（ARM64 は非 PGO）。
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
-  pytest 225 passed（native 成果物 + torch あり・2026-10-03 実測）・
-  ci.yml 相当（成果物なし）では成果物依存テストが設計どおり skip。
-- **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**official interoperability gate（公式 zipnn 0.5.4 との
+  pytest 377 passed + 6 skipped（native 成果物あり・2026-12-02 実測）・
+  成果物なしでは成果物依存テストが設計どおり skip。
+- **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
   双方向クロス検証）が恒久の互換性ゲート**。
 - **ツールチェーン**: CI は Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
   mypy（pyproject 統合）/ uv。Python floor 3.12・CI の解釈系セルは
@@ -1492,7 +1500,7 @@ exclude は「公開 24 h 以内の版をセキュリティ都合で即日入れ
 ci.yml への 2026-10-07 導入（630e6bd）から **24 日 clean**（≥2 週の展開条件を満たす）→
 native.yml の 8 つの `uv pip install` ステップへ `UV_MALWARE_CHECK: "1"` を展開
 （cross toolchain ×2 / loader regression / maturin ×2 / python test deps / torch cross-check /
-zipnn official interoperability gate）。先頭ブロックに完全な rollback 規程コメント、他 7 箇所は参照 1 行。
+zipnn 公式相互運用ゲート）。先頭ブロックに完全な rollback 規程コメント、他 7 箇所は参照 1 行。
 **zizmor ignore 行番号を規程どおり更新**（env 挿入で native.yml が +25 行シフト;
 cache-poisoning 11 件のうち 483→496 / 496→509 / 597→612 / 610→625 / 844→861 / 992→1015 /
 1086→1109 / 1098→1121、136/285/299 は不変）。更新前の `zizmor --offline` 再実行で 7 件が
@@ -1746,3 +1754,951 @@ expected 11, but get 10` で失敗し profraw 0 件 → `llvm-profdata merge` �
   native-test ×4 が失敗していた）。→ run `46128116843`（head `3d7c5aa`）で native-test ×4 を
   含む全 job が success（`46125712945` の失敗から復帰）を確認済み。
 - 一時ワークフローは削除コミットで dev から除去（作業 3 §5.6-1）。
+
+## 22. セッション 2026-12-02 — Windows ARM64 配布（現行 Plan）の厳密精査: CI 赤 1 件・検証器の空振り 2 件を修正
+
+> 対象 = `Agent/Plan.md`（Windows ARM64 配布・表記整合・残件完全クローズ計画書）の
+> **実装そのもの**の再精査。誤修正を避けるため、各指摘は「一次証跡（実ファイル・
+> GitHub Actions API・実測ログ）→ 原因 → 最小差分」の順で確定させた。
+> dev tip = `2a173c4`（本セッション開始時）。
+
+### 起点: dev tip の native workflow は赤だった
+
+GitHub Actions API 実測（`/actions/runs?branch=dev`）:
+
+| run           | head      | native                                      | CI      | Security |
+| ------------- | --------- | ------------------------------------------- | ------- | -------- |
+| `46478278751` | `2a173c4` | **failure**                                 | success | success  |
+| `46456119829` | `ae4d387` | failure（別件・後述）                       | success | success  |
+| `46445656066` | `695ab82` | success（native/README に記録済みの緑 run） | success | success  |
+
+`46478278751` の失敗は native-test ×4（ubuntu / windows-latest /
+windows-11-vs2026-arm / macos-latest）の **cargo clippy** のみ。
+`native-build-*` / `abi3-import*` / `size-budget` / `integration` は全て緑で、
+**ARM64 のビルド・import・統合は実 runner で成立していた**（配布経路そのものは健全）。
+
+### 修正 1（ブロッカー）: znn-codec が workspace lints を継承して clippy が全滅
+
+- 原因: `2a173c4` が `native/crates/znn-codec/Cargo.toml` に `[lints] workspace = true`
+  を追加していた（commit message は Git Bash / ABI 断言の話のみで言及なし）。
+  workspace 方針は `clippy::pedantic = warn` + CI の `-D warnings` なので、
+  この 1 行で format core の pedantic 指摘 **449（lib）+ 625（lib-test）= 631 件**が
+  一斉に error 化した（rustc 1.100.1 で実測）。
+- 判断: format core の pedantic 採用は 600 件超の修正を伴う独立作業であり、
+  本セッションの範囲外。`1d037f1` 時点の状態（`[lints]` なし）へ戻し、
+  **同じ事故を繰り返さないための NOTE を Cargo.toml に残した**
+  （unsafe 規律は `src/lib.rs` の `#![deny(unsafe_code)]` が独立に担保している旨も明記）。
+- 検証: rustc 1.100.1（CI と同一）+ `cargo clippy --workspace --all-targets
+--all-features -- -D warnings` = 0 件、`cargo fmt --all -- --check` = 緑、
+  `cargo test --workspace --exclude mm-core` = 緑。
+
+### 修正 2（検証器の空振り・本命）: abi3t の Python DLL 検査が一切走っていなかった
+
+`scripts/verify_native_binary.py` の PE 検査は `python3\d*\.dll` で DLL 名を走査して
+いたが、**abi3t（PEP 803）の Windows フォワーダーは `python3t.dll`** であり
+（CPython `Python/dynload_win.c` の `_Py_CheckPython3t` が先読みする名前）、
+この regex は `t` 付き名称を 1 つも拾えない。結果:
+
+1. 実バイナリ `native/native-bin/windows-x86_64t/mm_core.pyd` は
+   `python3t.dll` を import しているのに、検証器のレポートは
+   `python_dll_imports: []`（＝空）で **合格**していた。
+2. したがって「バージョン付き Python DLL 参照は fail」という規則は
+   abi3t 成果物（`windows-x86_64t` / 新規 `windows-arm64t`）で**常に空振り**。
+   `python315t.dll` を引いていても検出できなかった。
+
+- 修正: 走査 regex を `python3[a-z0-9_]*\.dll` へ広げ、許容名を **flavour 依存**
+  （abi3 → `python3.dll` / abi3t → `python3t.dll`）にした。レポートに
+  `allowed_forwarder` を追加。実 artifact 2 本で「期待名を実際に検出している」
+  ことを pytest で固定（`windows-arm64` / `windows-arm64t` は main 公開後に自動で
+  同じ検査に入る）。
+- 副次効果: 逆方向の誤ステージ（abi3 バイナリを `<tag>t` に置く）も検出できる。
+
+### 修正 3（検証器の空振り・その 2）: 未知 tag / format 違いが「合格」していた
+
+`check_elf` は Linux 以外の tag で `expected = None` になり e_machine 比較を丸ごと
+スキップ、`check_macho` は `macos-universal2` 以外の tag では slice 検査に入らない。
+つまり **`verify_native_binary.py linux-x86 <macho>` も
+`verify_native_binary.py windows-arm64 <elf>` も ok を返していた**（実測）。
+CI の tag 打ち間違いが「その検査を無効化する」方向に倒れる fail-open。
+
+- 修正: base tag → 期待コンテナ形式の閉じた表（`_FORMAT_BY_BASE_TAG`）を導入し、
+  未知 tag・format 不一致は hard fail（`windows-*` は元から fail-closed だったので
+  3 形式すべてが同じ向きに揃った）。
+- 検証: 既存 40 テストは無変更で緑、追加した cross-format / typo tag ケースも緑。
+
+### 修正 4: zizmor の行スコープ ignore が 4 件ズレて HIGH 4 件が復活
+
+`2a173c4` は abi3-import ジョブから 10 行を削除したため、`.github/zizmor.yml` の
+行番号 ignore のうち後半 4 件（integration の setup-uv、fuzz-smoke の rust-cache、
+pgo-measure の rust-cache / setup-uv）が **10 行下を指したまま**になっていた。
+CI pin の zizmor **1.31.1** で実測: `zizmor --offline .github` =
+`63 findings (11 ignored, 48 suppressed, 4 high)`。Advanced-Security モードのため
+run は緑のまま、Security タブに HIGH 4 件が積まれる状態だった。
+
+- 修正: 13 件の行番号を現行 native.yml に一致させ（149/298/312/509/522/625/638/
+  728/742/1098/1256/1350/1362）、再発防止に
+  `tests/test_distribution.py::test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps`
+  を追加（ignore 一覧と `rust-cache@|setup-uv@` の実在行を機械比較）。
+- 検証: 修正後 `zizmor --offline .github` = **No findings to report (15 ignored, 48
+  suppressed)**。変異テスト（1 行だけ戻す）で新テストが FAILED することを確認。
+
+### 修正 5: size-budget の形状契約が「数だけ」だった
+
+`found -lt 10` は 11 本以上を許し、**10 本あれば中身が違っても通る**（例:
+`windows-arm64t` 欠落 + 余計な 1 本 = 10）。`<tag>` → 期待ファイル名
+（`.pyd` / `.abi3.so` / `.abi3t.so`）の完全一致検査に変更し、`-ne 10` に締めた。
+合成 artifact ツリーで 3 ケース（正常 / 誤命名 / ネストした LCA）を実測して確認。
+
+### 修正 6: その他の小さな実バグ
+
+- `scripts/build-native.sh`: `PYTHON="$(command -v python3 || command -v python)"`
+  は両方失敗時に **代入自体が非 0 → `set -e` が先に落ち、用意した診断文が出ない**
+  （実測: stderr 空のまま exit 1）。`|| true` を足して診断を生かした。
+- `native/crates/znn-codec/src/znn_tensor.rs`: `assert!(dtype == "F4" || true);`
+  = 恒真の死んだ断言（サブバイト 3 dtype はすべて 7 elems がバイト境界に乗らない）。
+  削除し、意図をコメントで残した。
+- `.github/workflows/native.yml`: `abi3-import-windows-arm64` は「ARM64 実機で
+  import する」ことが存在理由なのに **interpreter の arch 断言が無かった**
+  （`0905099` の断言は誤って linux 側ジョブに入り `2a173c4` で削除されていた）。
+  同ジョブへ `platform.machine()` 断言を戻した。あわせて integration の ARM64
+  2 セルに `architecture: arm64` を明示（他セルは空 → 従来どおり runner 既定）。
+- docs: README ×4 の「全 artifact ≤5 MB」は macOS universal2 fat（実測 6.4 MiB）と
+  矛盾していたため「per architecture slice ≤5 MB / fat ファイルは 10 MB」へ精密化。
+  MEMO §1.1 の恒久規程「8 本合計」→「10 本合計」（実出荷構成に同期）。Plan §3.4.2 の
+  「許容 Python import は常に `python3.dll`」も flavour 依存へ修正（修正 2 の記録）。
+
+### 追加したテスト（甘かった箇所の穴埋め）
+
+- `tests/test_build_native_script.py`: ARM64 ツールチェインガードを**文章検査から
+  挙動検査へ**（fake `uname`/`rustc`/`maturin` を PATH 先頭に置き、x64 host では
+  拒否・arm64 host では build へ進むことを両方向で固定）。`--pgo-train` の
+  「受理される側」、case 表の arch+flavour（`<tag>t` に `ft` が無いと abi3
+  バイナリを `t` ディレクトリへ入れてしまう）も固定。死んだ `_run` 呼び出しを削除。
+- `tests/test_native_loader.py`: `scripts/bench/front/cross_check.py` の
+  platform→tag 写像を loader と機械比較（`f63900e` で実際にズレた箇所）。
+- `tests/test_verify_native_binary.py`: closed tag 表・flavour 依存 forwarder・
+  **コミット済み実 artifact 全 8 本**を自身の tag で検証（ARM64 2 本は未公開のため
+  main 公開後に自動参加）。
+- 変異テストで捕捉力を実証: dispatch の `ft` 落とし = 2 件 FAIL、
+  `--pgo-train` 受理リスト削除 = 1 件 FAIL、rustc host ガード反転 = 4 件 FAIL、
+  cross_check の windows-arm64 削除 = 1 件 FAIL、zizmor 行番号 1 件戻し = 1 件 FAIL。
+
+### ゲート実測（本セッション、すべて緑）
+
+- `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets
+--all-features -- -D warnings` / `cargo test --workspace --exclude mm-core`
+- `pytest tests` = **365 passed, 5 skipped**（開始時 322 passed / 1 skipped）
+- `ruff check` / `ruff format --check` / `mypy`
+- `prettier --check`（README ×4・Plan・MEMO・native README・native.yml・zizmor.yml）
+- `zizmor --offline .github`（1.31.1 = CI pin）= 0 findings
+- `actionlint` = 既知の runner label 情報不足のみ（`windows-11-vs2026-arm` は
+  GitHub 公式ドキュメントに記載済みの実在ラベル）
+
+### 次アクション（ユーザ確認待ち）
+
+- 本セッションの修正は dev へ push 済み。**native / CI / Security の実走結果は
+  次ターンでユーザが要求した時点で確認**する（第 1.1 節「CI 実行結果の確認」規程）。
+- `native-bin` の 10 本化（`windows-arm64` / `windows-arm64t` の実バイナリ）は
+  main push の `publish-native-bin` が行う。dev のままだと
+  `tests/test_verify_native_binary.py` の実 artifact 4 セルと
+  `test_native_loader.py` の ARM64 実体セルは skip のまま（意図どおり）。
+
+## 23. セッション 2026-12-02（第 2）— ローダーの Windows アーキテクチャ判定という機能バグと、検証の残穴
+
+> §22 と同じ dev を独立に精査した並行セッション。§22 が CI 赤・検証器の空振り・
+> zizmor 行ズレを担当し、本節はその**取りこぼしの補完**である。統合時は §22 の修正を
+> すべて受け入れたうえで、重複する修正（znn-codec の lint、検証器の closed tag 表、
+> ARM64 断言、size-budget 形状契約）は §22 側の実装を採用し、本節の差分だけを積んだ。
+
+### 23.1 本命: Windows のタグは「CPU」ではなく「解釈系」で決めなければならない
+
+Phase 7 の `windows-arm64` 対応は `platform.machine()` で振り分けていた。ところが
+CPython の `platform._get_machine_win32()` は **WMI に CPU のネイティブ
+アーキテクチャを問い合わせてから**環境変数へフォールバックする（一次ソースで確認:
+`Lib/platform.py` の v3.12.0 / 3.12.11 / 3.13.0 / 3.13.5 / 3.14.0 / 3.15.0 すべてに
+`_wmi_query('CPU', 'Architecture')` 経路があり、コメントは
+"WOW64 processes mask the native architecture"）。
+
+帰結: **ARM64 Windows 上で x64 エミュレーション動作する解釈系は `ARM64` を報告**する。
+Phase 7 の写像はこれを `native-bin/windows-arm64/` へ送るが、x64 プロセスは ARM64 の
+`.pyd` をロードできない（`DLL load failed: not a valid Win32 application`）。
+すぐ隣にある x64 成果物は正常に動くのに、ネイティブコア全体がデグレードする。
+Windows on ARM で CUDA 版 PyTorch を使う構成（Arm ネイティブ wheel は CPU 専用）が
+まさにこの構成であり、特殊ケースではない。
+
+CI では検出できない: ARM64 セルはすべて `architecture: arm64` の解釈系を入れており、
+ローダーのテストも `platform.machine()` を偽装していた（＝シグナル自体を検証して
+いなかった）。**Phase 7 の 12 の成功条件のどれもこの構成を覆っていない。**
+
+- 修正: `_windows_process_arch()` を新設し、**プロセス側**の信号で判定する。
+  `PROCESSOR_ARCHITECTURE`（AMD64 / ARM64 / x86 — Windows が全プロセスに設定）を第一、
+  無ければ `sysconfig.get_platform()`（`win-amd64` / `win-arm64` / `win32` —
+  解釈系自身のビルド文字列由来）へフォールバック。x86（32bit）・ia64・ARM64EC は
+  成果物が無いので fail-closed。Linux/macOS は従来どおり `platform.machine()`
+  （Rosetta/マルチアーキではプロセスを表す）。
+- 未対応理由も解釈系アーキテクチャを含めるようにした（x64 解釈系 + ARM64 ハードは
+  **対応構成**なので「no prebuilt native core for Windows/ARM64」だけでは誤診になる）。
+- `scripts/bench/front/cross_check.py` は依存なしで動かす必要があるため
+  `sysconfig.get_platform()` で同じ規約を写像（`tests/test_native_loader.py` の
+  §22 の機械比較テストも、Windows 行にプロセス arch の信号を渡す形へ拡張して
+  空比較にならないようにした）。
+- テスト: エミュレーション行列（CPU 名が ARM64 でも process=AMD64 →
+  `windows-x86_64[t]`、逆方向も固定）、`sysconfig` フォールバック、32bit/ARM64EC の
+  fail-closed、理由文、そして `load()` が **windows-x86_64 から import した**ことを
+  MARKER で固定（回帰の本体）。変異テスト（process arch を見ずに machine へ戻す）で
+  6 件 FAIL を確認。
+
+### 23.2 publish 台本（10 本の唯一の書き手）にテストが無かった
+
+`publish-native-bin` の staging は main push でしか走らず、間違えれば全利用者に
+届く（Windows の GIL/abi3t は同名 `mm_core.pyd` なので誤分類は ABI 不一致の配布）。
+`tests/test_publish_staging.py` を新設し、**native.yml の当該 step の heredoc を
+実行時に抽出して**合成 artifacts ツリーに対して実行する:
+`<tag>/` 正規レイアウト（バイト一致）・flavour 欠落・重複 tag・裸 `.pyd` の拒否・
+LCA 剥離の content 分類・検証 step の 10 パス。step 名が変われば明示的に落ちる。
+変異（タグ誤記 / タグ削除）で 1〜3 件 FAIL を確認。
+
+### 23.3 `.gitignore` の事実誤り（Windows 成果物の誤コミット防止が説明されていなかった）
+
+「`.pyd` 用のルールは無い」と書かれていたが、実際は先頭の `*.py[cod]` が `.pyd` を
+被覆しており、これが Windows ワークツリーからの debug ビルド誤コミットを防いでいる
+唯一の仕組み。コメントを実態へ直し、`tests/test_distribution.py` に
+`git check-ignore` による 8 種のファイル名の被覆テストを追加（`*.py[cod]` を消す変異で
+ARM64 の 2 本だけが FAIL することを確認）。
+
+### 23.4 検証器を linux / macOS の CI に接続（`lipo -info` は何も断言しない）
+
+`lipo -info` は slice を**表示するだけ**で、thin なファイルでも exit 0。つまり
+universal2 の主張には CI 上の断言が一つも無かった。macOS の 2 成果物を
+`verify_native_binary.py` に通し（両 slice の実在 + FAT_MAGIC_64 の 32byte エントリ）、
+linux の 4 成果物も同スクリプトで検証する（`readelf -V` が見ない e_machine と
+「versioned libpython を DT_NEEDED に持たない」= abi3 の約束）。
+`check_macho` は 4byte 未満のファイルで `struct.error` を投げていたので、
+JSON レポート + exit 1 に直した（macOS tag × 空ファイルで実測）。
+
+### 23.5 ゲート（本セッション実行分・すべて緑）
+
+`pytest tests -q` = **376 passed / 6 skipped**（skip = torch 無し 1 /
+dev 追跡成果物が `scan_diagnostics` 以前 1 / 未公開の Windows ARM64 成果物 4）、`ruff check` / `ruff format --check` /
+`mypy` / `prettier --check .` / `actionlint`（runner-label の既知 FP を除く）/
+`zizmor --offline .github`（1.31.1, No findings）/ `cargo fmt --check` /
+`cargo clippy --workspace --all-targets --all-features -- -D warnings` /
+`cargo test --workspace --exclude mm-core`。CI の実走確認はユーザー指示時（次ターン）。
+
+## 24. セッション 2026-12-02（第 3）— ARM64 断言の格上げと利用者向け文書同期
+
+> §22 / §23 と同じ dev を並行に精査した 3 本目のセッション。§22 の検証器・
+> size-budget・znn-codec・zizmor と、§23 のローダー（`_windows_process_arch`）・
+> publish 台本テスト・`.gitignore`・検証器の CI 接続は**すべて受け入れた前提**で、
+> 残っていた差分だけを記録します。
+
+### 24.1 ARM64 の arch 断言が、検出したい事象を見逃していた
+
+§22 が `abi3-import-windows-arm64` へ戻した断言（および build job 側の同型）は
+`platform.machine()` を見ていました。ところが Windows の `platform.machine()` は
+WMI 経由の**物理 CPU**（§23.1 が同じ一次ソースで確認済み）なので、
+**ARM64 実機で x64 解釈系が動いている**という、まさに検出したかった構成で
+`ARM64` を返して PASS します。言い換えると断言が「恒真に近い」状態でした。
+
+- 修正: 3 か所（`native-build-windows-arm64` の Import smoke /
+  `abi3-import-windows-arm64` の断言ステップ / `integration` の ARM64 セル）を
+  同一の正準ブロックへ統一。判定は §23 のローダーと同じ信号
+  （`PROCESSOR_ARCHITECTURE` が `arm64`/`aarch64`（未設定は許容 = 次の信号が決める）、
+  `sysconfig.get_platform() == "win-arm64"`）+ ハードウェア `platform.machine()`。
+  `integration` の ARM64 セルは x64 解釈系でフル pytest を走らせると無関係な
+  失敗の連鎖になり真因が読めないため、新規に追加しました。
+- 実測: 4 通り（正常 / env=AMD64 / hardware=AMD64 / env 未設定）でロジックを検証。
+  **x64 解釈系 + ARM64 ハードウェア = exit 1**（旧断言は PASS）、正常系 = exit 0。
+- テスト: `tests/test_distribution.py::test_windows_arm64_jobs_assert_the_interpreter_platform`
+  で 3 ジョブの断言内容を機械固定（ubuntu 専用 `abi3-import` に ARM64 断言が
+  入っていないことも検査 = 2a173c4 の赤化の再発防止）。変異（旧 native.yml）で FAILED。
+- zizmor: 追加ステップで行が動くため 13 件を実ファイルから再導出し、
+  `zizmor --offline .github`（1.31.1）= 0 findings。§22 の機械比較テストが守ります。
+
+### 24.2 利用者向け文書に「Windows は解釈系のアーキテクチャで選ぶ」を追加
+
+§23 は開発者向け（`native/native-bin/README.md`）に書きましたが、
+**利用者が自分の環境でどちらの成果物が使われるかを説明できる記述が
+user-facing 文書に無かった**ため、4 言語すべてへ 1 段落ずつ追加しました。
+
+- `README.{md,ja.md,zh-CN.md,zh-TW.md}` / `docs/USAGE{,.ja,.zh-CN,.zh-TW}.md`:
+  成果物表の直後に「Windows では**解釈系の**アーキテクチャで選ばれ、CPU では
+  選ばれない（ARM64 機上の x64 CPython は x64 エミュレーションで動くため
+  x86_64 バイナリを使う）」。
+- `native/README.md`: ローダー判定の開発者向け説明（§23 の実装名
+  `_windows_process_arch()` と cross_check の写像一致テストまで含む）。
+- `Agent/Plan.md` §3.7: 作業 1 の完了条件 15 項目を根拠付きで実態へ同期。
+  ユーザー専任の 2 項目（main publish / fresh clone）は未チェックのまま
+  理由と再開条件を明記（「対応済み」とは書かない）。
+
+### 24.3 ゲート実測（本セッション、すべて緑）
+
+- `pytest tests -q` = **377 passed / 6 skipped**（§23 の 376 に本節の
+  distribution テスト 1 件を加えた数）。
+- `ruff check` / `ruff format --check` / `mypy` / `prettier --check .`
+  （README ×4・USAGE ×4・native 2 文書・Plan・MEMO・native.yml・zizmor.yml）/
+  `zizmor --offline .github`（1.31.1）/ `actionlint`（runner-label の既知 FP のみ）/
+  新規 shell ブロックの `bash -n` 全件。
+- 出荷済み Windows 4 成果物（main から取得）: PE machine `0xaa64` / `0x8664`、
+  flavour フォワーダ `python3.dll` / `python3t.dll` を検証器で実測（すべて ok）。
+
+### 24.4 依存の CRITICAL advisory を解消（cross-spawn）
+
+push 後の Security run が osv-full で失敗していたので原因を特定しました。
+リポジトリ側の変更ではなく、**advisory フィードの更新**（published
+2026-12-01T02:58:48Z）が原因です。
+
+- 検出（job log 実測）: scanner `Exit code: 1` → `results.json` 未生成 →
+  reporter が「OSV-Scanner failed without writing results.json」で fail。
+  reporter サマリは「1 Critical / 1 vulnerability can be fixed」。
+- advisory: `GHSA-ghv9-86vm-4v8m` = CVE-2026-137199
+  「cross-spawn: Command injection on Windows when spawning batch files」
+  （CVSS 9.2・npm・7.0.0–7.0.6 が対象・7.1.0 で修正。6.x は 6.0.7）。
+  ローカルの osv-scanner v2.7.1 でも同じ `pnpm-lock.yaml` 2 件を再現。
+- 対応: `pnpm-workspace.yaml` の overrides に `cross-spawn: "7.1.2"`
+  （依存元は **eslint 10.15.0 = dev のみ**。出荷 `web/` には入りませんが、
+  Security ゲートが赤なので解消）。7.1.2 は 2026-11-29 公開で pnpm 12 の
+  minimumReleaseAge を満たすため exclude 不要。
+- 検証: `pnpm install --frozen-lockfile` 緑 / osv-scanner 再走査
+  = **No issues found** / `pnpm typecheck`・`lint`・`format:check`・
+  `pytest 377 passed 6 skipped` 緑 / `pnpm build` はバンドル byte 同一
+  （`web/version.yaml` の build_time のみ動くので dev 依存のみの前例 5fd2b22 に
+  倣い web/ は未変更）。
+- 補足: `pnpm lint:css` は本サンドボックスの Node 20 で `Set.prototype.union` が
+  無いため stylelint 18 が起動できません（CI は Node 26.10.0 固定・変更前後で
+  同一の失敗を確認 = 環境要因）。
+
+### 24.5 残件
+
+- **dev の CI 実走確認は未実施**（§1.1 の規程どおりユーザ指示時）。確認対象 =
+  native-test ×4 の復緑（§22）・ローダーの解釈系判定（§23）・本節の 3 断言
+  ステップ・size-budget の形状契約・zizmor 0 findings。
+- fresh clone での ARM64 import は実機（ARM64 Windows）が無いため未検証。
+  CI の `abi3-import-windows-arm64` を代替根拠とします。
+
+## 25. セッション 2026-12-02（第 4）— 検証器（verify_native_binary.py）のトランケーション耐性という契約違反
+
+> §22 / §23 / §24 と同じ dev を独立に精査した 4 本目のセッション。
+> §22〜§24 の修正（closed tag 表・flavour 依存フォワーダ・ローダーの解釈系
+> アーキテクチャ判定・publish 台本テスト・zizmor 行ピン）は**すべて受け入れた
+> 前提**で、残っていた差分だけを記録します。dev tip = `e01fa77`
+> （本セッション開始時）。
+
+### 25.1 本命: 「JSON レポートはどちらの場合も出力する」が 3 形式のうち 1 か所しか守られていなかった
+
+`scripts/verify_native_binary.py` の docstring 契約は「Exit code 0 = all checks
+passed; **the JSON report is printed either way**」です。§23.4 は
+`check_macho` の magic 読み取り（4 バイト未満）についてのみこれを守るように
+修正しましたが、**同じクラッシュ族が残り 2 パスと深部に 5 か所**残って
+いました（すべて実測・再現手順も本節の pytest に固化）:
+
+| #   | 経路          | 入力                                                                                                                        | 旧挙動                                                                          |
+| --- | ------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| 1   | `check_pe`    | 64 バイト未満の MZ ファイル（0 バイト成果物・途切れたコピーを含む）                                                         | `e_lfanew` 読み取り（0x3C）で `struct.error`                                    |
+| 2   | `check_pe`    | PE シグネチャでちょうど終わるファイル（`data[pe_off:pe_off+4] == b"PE\0\0"` が成立し得る）                                  | machine 読み取り（pe_off+4）で `struct.error`                                   |
+| 3   | `check_elf`   | 6〜63 バイトの ELF（magic + class/data は正しい）                                                                           | `e_machine`(18) / `e_shoff`(0x28) / `e_shnum`(0x3C) のいずれかで `struct.error` |
+| 4   | `check_elf`   | **大きな .so の部分コピー**（3.5 MB 級が 100 KB で途切れた場合。64 バイトヘッダは完全に正当だが `e_shoff` が EOF 外を指す） | セクションループで `struct.error`                                               |
+| 5   | `check_macho` | fat ヘッダがスライス数を主張するが arch テーブルが EOF 外（§23.4 の修正は 8 バイトの magic 読み取りのみを守っていた）       | `struct.unpack_from(">i", data, 8+i*stride)` で `struct.error`                  |
+
+さらに精査中に **6 番目**を発見: `check_elf` の冒頭判定
+`data[4] != 2 or data[5] != 1` は**直接インデックス**なので、4/5 バイトの
+`\x7fELF` スタブはガードの前段で `IndexError` で死にます（スライス比較なら
+`b""` を返して失敗する）。
+
+- **方向の評価**: いずれも exit code は非 0 のまま（未捕捉例外 = exit 1）なので
+  **CI ゲートの検出方向は弱まっていません**。侵害されていたのは報告契約の
+  方向 — CI ログに機械可読な理由 JSON ではなく素のトレースバックが出る。
+  ただしこの契約は §23.4 が修正した根拠そのもの（「A truncated file … must
+  reach the JSON report, not escape as struct.error」）であり、同じ文章が
+  docstring に書かれたまま残っていた。
+- **修正**: 3 形式すべてに (a) ヘッダ長ガード（ELF64 = 64 B / PE DOS
+  ヘッダ = 0x40 / Mach-O magic = 8 B）・(b) 構造体が指す先の範囲ガード
+  （PE の machine フィールド / Mach-O の fat arch テーブル / ELF の
+  セクションヘッダテーブル終端）・(c) **構造ウォーク全体のセーフティネット**
+  （ファイル自身のオフセット駆動で動く sh_offset / vn_next / 文字列テーブル
+  が EOF 外を指す場合を `struct.error`/`ValueError`/`IndexError` →
+  `malformed or truncated ELF64 container: {exc!r}` の JSON 失敗へ変換）。
+  (c) は列挙し尽くせない破損も契約へ収める網で、検出方向は変わらず
+  （例外脱出も既に exit 1）・例外の repr を理由に残すため診断性も落ちない。
+- **実害の評価（正直に）**: 到達経路は「ビルド成果物のアップロード/ダウンロード
+  が途中で切れた」等の異常時のみで、正常系では発火しません。したがってこれは
+  **検証ツールの品質バグ**（契約違反 + ログの機械可読性喪失）であって
+  配布経路の機能バグではありません。修正は最小差分（ガードの追加のみ、
+  正常系の判定ロジックは無変更）とし、コミット済み実成果物 8 本
+  （linux ×4 / macos ×2 / windows-x86_64 ×2）が修正後も全て ok であることを
+  実測で確認しました。
+
+### 25.2 PE インポート名スキャンの case-blindness（fail-open 方向）
+
+§22 の修正 2 は「regex が abi3t の `t` 名を拾えず空振り」を直しましたが、
+スキャン `python3[a-z0-9_]*\.dll` は**大文字小文字を区別する**まま残って
+いました。Windows の PE インポート名解決は case-insensitive なので
+`Python312.dll` はバージョン付き参照そのもので拒否したいのに、現行スキャンは
+これを**一切拾えません**（= 規則が発火できない fail-open。§22 と同じ失敗族）。
+
+- 修正: `re.IGNORECASE` + `.lower()` 正規化。`PYTHON3.DLL` はフロワーダー
+  として合格（ローダーにとって同一の DLL）、`Python312.dll` はバージョン付き
+  参照として不合格。
+- 実害評価: 現行 pyo3/maturin は小文字の名前を emit するため**現実の成果物では
+  発火しない**（コミット済み windows 2 本で case-insensitive スキャンが同一の
+  1 件のみを検出することを実測）。ただし規則の意図（バージョン付き参照は
+  すべて検出）と実装が乖離している状態は放置しない方針（§22 と同じ判断）。
+
+### 25.3 CLI usage-error 経路の一貫性
+
+`--glibc-floor` を**値なしで**渡すと `argv[i]` の範囲外アクセスで
+`IndexError` トレースバック（exit 1）。他の usage エラー（引数過多/過少）は
+usage バナー + exit 2 です。値取りフラグの取り忘れも同じ usage エラーとして
+扱うように 1 ガード追加。
+
+### 25.4 追加したテスト（+30、変異テスト 9 件で捕捉力を実証）
+
+`tests/test_verify_native_binary.py`:
+
+- `TestMachoSlices::test_fat_table_beyond_the_file_reports`（fat 2 種 ×
+  nfat 2/3 = 3 ケース）
+- `TestTruncatedContainers`（新クラス）: 短い PE（5 サイズ × 2 タグ）・
+  シグネチャで終わる PE・短い ELF（5 サイズ × 2 タグ）・magic スタブ 3 種
+  （IndexError 穴の固定）・**セクションヘッダが EOF 外の大きな ELF**
+  （部分コピーシナリオ）・セクション内容が EOF 外の破損 ELF
+  （セーフティネットの固定）・3 形式の正当コンテナが影響を受けないことの固定
+- `test_the_dll_scan_is_case_insensitive`（6 ケース: 大文字フロワーダー
+  合格 ×3 / 大文字バージョン付き不合格 ×2 / flavour 誤り ×1）
+- `TestCli::test_a_dangling_glibc_floor_flag_returns_usage`
+- 変異テスト（該当ガードを 1 つずつ戻す）: **9 変異すべて CAUGHT**
+  （PE 長ガード / PE machine ガード / ELF 長ガード / class-data のインデックス
+  復帰 / ELF セクションテーブルガード / Mach-O fat ガード / ELF セーフティ
+  ネット / case-insensitive 復帰 / dangling-flag ガード）。復元後 102 passed。
+- セッション開始時 376 passed / 7 skipped → 終了時 **406 passed / 6 skipped**
+  （skipped = torch 1 / dev 未追跡成果物 1 / 未公開 ARM64 成果物 4 —
+  §24.5 と同一、残り 1 件の skip は本環境へ huggingface_hub を導入したことで
+  pass 化）。
+
+### 25.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **`native.yml` 冒頭コメント（6-7 行目）「the ARM64 Windows runner
+  additionally gates the ARM64 host triple」**: `native-test` ジョブには
+  host triple を断言するステップは存在しません（`0c20f8e` がコメントだけ
+  追加してステップは作らなかった）。ただし同ジョブは windows-11-vs2026-arm 上で
+  ワークスペース全体の fmt/clippy/test を aarch64-pc-windows-msvc のホスト
+  ツールチェインで実行するため、triple が壊れればジョブは赤になります
+  （= 実効的な検証はある）。また ARM64 host triple の**明示ゲート**は
+  `native-build-windows-arm64` 側（`build-native.sh` の rustc host 検査 +
+  解釈系アーキテクチャ断言）に存在します。コメント文言の精密化は
+  ワークフローの行ズレ → zizmor 行番号 13 件の再ポイント →
+  機械比較テストの更新という連鎖を誘発するため、実害ゼロの今回は見送り
+  （本記録が根拠）。今後 native.yml を編集する機会に併せて直すのが妥当。
+- **検証器に壊れたパスを渡した場合のトレースバック**（FileNotFoundError /
+  IsADirectoryError）: 契約の「either way」は検証結果の成否についての文言で
+  あり、オペレーターの打ち間違い（usage error）ではトレースバックの方が
+  むしろ診断しやすい。`--glibc-floor` の値欠落だけが「usage エラーなのに
+  クラッシュ」だったので 25.3 のみ修正。
+- **`scripts/bench/front/cross_check.py` が flavour（`<tag>t`）を考慮しない件**:
+  GIL 専用の写像です（`_base_platform_tag` と同じ表）。フリースレッド解釈系で
+  実行されると `.abi3.so` が解決できず import に失敗しますが、その場合は
+  `{"skipped": ...}` を返してハーネスが skip 扱いにする設計（docstring 明記）
+  であり、CI では `matrix.tag == 'linux-x86_64'`（GIL セル）でのみ起動する
+  ため**設計どおり**。`tests/test_native_loader.py` が loader の base tag との
+  機械比較で drift を監視済み。
+- **`py/native.py`**: §23 の `_windows_process_arch()` 実装を独自に再精査
+  （`PROCESSOR_ARCHITECTURE` の既知値網羅: AMD64/EM64T/x86_64 → x86_64、
+  ARM64/AArch64 → arm64、x86/ARM64EC/IA64 → fail-closed、空白値 →
+  sysconfig フォールバック、`PROCESSOR_ARCHITEW6432` は 32bit プロセス
+  （= もともと fail-closed）でのみ意味を持つため不要）。
+  **新たなバグは見つからず**。`is_free_threaded` の 2 信号
+  （`Py_GIL_DISABLED` / `abiflags` の `t`）も検証済み（`abiflags` の字母は
+  d/m/u/t のみで `t` はフリースレッド専用）。
+- **`scripts/build-native.sh`**: ARM64 target 表（10 本）・`--pgo`/`--pgo-train`
+  の受理規則・`win_arm64` wheel glob（`cp315*abi3t*win_arm64.whl`）・
+  rustc host ガードを再精査。**新たなバグなし**（§22/§23/§24 修正後の状態）。
+  **2026-12-02（第 6 セッション）での訂正**: この記述は誤りでした —
+  `rust_host="$(rustc -vV 2>/dev/null | sed …)"` が rustc 不在のとき
+  `set -e` + pipefail で**無言死**（exit 127・stderr 空・診断文不出力）する
+  実バグが残っており、§27 修正 3 が `|| true` + 明示診断で修正しました
+  （§22 修正 6 が `PYTHON=` に直したのと同一の罠。本セッションは
+  「ホストガードの*条件*」を検証して「ガードが到達不能になる経路」を見落と
+  していた）。§25.5 の他の「修正しない」判断は §26.4 / §27.4 が独立再検証
+  して踏襲。
+
+### 25.6 ゲート実測（本セッション、すべて緑）
+
+- `pytest tests -q` = **406 passed / 6 skipped**
+- `ruff check` / `ruff format --check`（**CI ピン ruff 0.17.5** で実行。
+  サンドボックス初期状態の ruff 0.11.2 は UP038 を既存コード 5 件に誤報告
+  するため、ピン版で再判定）
+- `mypy` = Success: no issues found in 16 source files
+- `zizmor --offline .github`（**CI ピン 1.31.1**）= No findings (15 ignored,
+  48 suppressed)
+- `prettier --check`（Agent/MEMO.md・Agent/Plan.md・README.md — Python は
+  .prettierignore 対象外 = ruff 管轄）
+- コミット済み実成果物 8 本を修正後の検証器で再検証（macos 2 本は fat 両
+  スライス・linux は glibc 床と DT_NEEDED・windows はフォワーダ）= すべて ok
+- GitHub Actions の追加設定は不要: 本修正は `ci.yml`（pytest）と `native.yml`
+  （ビルド 6 セルの検証器実行）の既存トリガー（push: [main, dev]）で自動検証
+  される。実走結果の確認は §1.1 の規程どおりユーザー指示時（次ターン）。
+
+### 25.7 残件
+
+- dev の CI 実走確認（本セッション分を含む §22〜§25 の累積）はユーザ指示時。
+  確認対象に本節の追加: `native-build-*` 6 セルの検証器ステップが
+  新ガード下でも緑であること（= 実ビルド成果物がヘッダ長・範囲ガードに
+  合格すること）。
+- §25.5 に記録した native.yml 冒頭コメントの文言は、次回のワークフロー編集時に
+  併せて精密化する（zizmor 行番号の再ポイントを同時に実施すること）。
+
+## 26. セッション 2026-12-02（第 5）— §25 との統合と、size-budget 台本の pytest 化・検証器ネットの幅固定
+
+> §25 と**同じ dev tip（`e01fa77`）を独立に精査した並行セッション**の統合
+> 記録。§23 の前例（「§22 の修正をすべて受け入れ、重複は §22 側の実装を
+> 採用し、本節の差分だけを積む」）と同じ手順で処理した。
+
+### 26.1 統合: §25 の検証器実装を全面的に採用（自コミットは破棄）
+
+本セッションも §25 と同一の「JSON レポートは either way」契約違反を独立に
+再現していた（PE 2 経路 / ELF 3 経路 / fat arch テーブル / `--glibc-floor`
+値欠落 = 8 経路・変異 8 件で自テストの捕捉力まで実証済み）。push 時点で
+remote dev に `b330fe4`（§25）が存在したため、**§25 側の実装を採用し、
+自側の重複修正（`TestTruncatedOrCorruptContainers` 13 テスト + Plan §3.4.2
+追記）は破棄**した。採用の根拠:
+
+- §25 は本セッションの 8 経路をすべて含み、さらに 2 件を先に見つけていた:
+  **`data[4]` / `data[5]` の直接インデックス**（4/5 バイトの `\x7fELF`
+  スタブで IndexError。スライス比較へ修正）と **PE インポート名スキャンの
+  case-sensitivity**（fail-open 方向 — 本セッションは「出荷 4 本に case 変異
+  なし・誤検知リスクと釣り合わない」と**修正を見送った判断**だったが、
+  §25 は実成果物 2 本で case-insensitive が同一の 1 件のみ検出することを
+  実測したうえで修正しており、リスク評価が完了しているため問題ない）。
+- 統合後の独立検証（本セッション独自の再現 12 ケース + argv ケースを
+  §25 実装に対して実行）= **すべて exit 1 / exit 2、クラッシュ 0 件**。
+  実成果物 8 本もすべて exit 0 のまま。
+- §25 の変異 9 件についても本セッションが独立に再実行 = 8 件 CAUGHT。
+
+### 26.2 本命（§25 が見逃していた差分）: セーフティネットの「幅」が無テストだった
+
+§25 実装に対する**独立変異テスト**で 1 件 SURVIVED があった:
+`except (struct.error, ValueError, IndexError)` を `except struct.error` へ
+狭めても §25 のテストは**全緑のまま**だった。つまり net の 3 アームのうち
+`struct.error` しか固定されておらず、ValueError / IndexError アームは
+列挙されているだけで誰も検証していない状態（= 「両端を個別にテストしても
+接続部が無テスト」の接合部型ギャップ、§4.5 の反復パターン）。
+
+- 修正: `TestTruncatedContainers` に 2 セル追加
+  （`sh_link` がセクション表の範囲外 → `sections[sh_link]` の IndexError /
+  DT_NEEDED の文字列オフセットが EOF 外 → strtab 走査の ValueError）。
+  追加後に同じ変異（net を struct.error へ狭める）= **CAUGHT**、
+  復元で 104 passed。テストは 102 → 104。
+
+### 26.3 size-budget 台本（ハードゲート）の pytest 化 — §25 も未カバーの差分
+
+`size-budget` の「Enforce the size budget」ステップは配布のハードゲート
+（1 本 5 MiB・10 本形状契約・40 MB advisory）だが、**§25 を含め誰も自動テスト
+していなかった**（§22 修正 5 は合成ツリー 3 ケースの手動実測のみで恒久
+テスト化されていない）。publish staging は §23.2 で pytest 化済みなのに
+対になるサイズゲートだけが残っていた — publish は「誤配布が全利用者に届く」、
+size-budget は「fail-open だと形状契約が無害化する」で、リスクの向きは
+違うが両方ジョイント型ギャップ。
+
+- `tests/test_size_budget.py`（新規 7 テスト）: ステップを **YAML パースで
+  名前から抽出**（`run: |` ブロックのためテキスト固定不能。リネーム時は
+  明示的に落ちる）し、`bash -e -o pipefail`（GitHub の既定シェルと同じ）+
+  `GITHUB_STEP_SUMMARY` 一時ファイルで合成 `artifacts/` ツリーに対して実行:
+  正常 10 本（summary 行の内容まで固定）/ 誤記名 tag / 11 本目の混入 /
+  5 MiB 超過 / **FAT_MAGIC の content 検出で倍額化されること（対照: ELF
+  magic では同サイズが不合格）** / LCA 剥離フラット配置 / 非バイナリ混在。
+- 台本は GNU flavoured（`stat -c` / `od -An -tx1`）のため、実行可否は
+  **ツールの実プローブ**で判定（macOS の BSD stat は skip。GitHub の Windows
+  runner は Git の GNU coreutils が PATH にあるため実行される。§2.3 の
+  「環境の癖」の趣旨 — プラットフォーム名ではなく道具そのものを問う）。
+- **変異 5 件すべて CAUGHT**: 形状ループ削除 / `-ne 10`→`-lt 10` /
+  FAT 判定削除 / 予算の無制限化（行削除は抽出アサートが先に発火）。
+- `pyyaml` は ci.yml / native.yml 両方が pytest セルへ明示 install 済みで
+  `py/manager.py` の module-level import でも既に必須のため依存は増えない。
+
+### 26.4 精査して「不具合なし」と確認した項目（§25 と重複しない分）
+
+- **ジョイント整合を機械比較**: base tag 5 種 ×2 flavour の 10 タグ集合が
+  `py/native.py`（loader）/ `scripts/build-native.sh`（case 表）/
+  `verify_native_binary.py`（closed tag 表）/ native.yml（publish staging・
+  size-budget の 2 か所）/ `tests/test_publish_staging.py`・
+  `tests/test_size_budget.py` の TARGETS / `test_verify_native_binary.py` の
+  shipped artifacts の **7 か所で完全一致**、ファイル名契約
+  （`mm_core.pyd` / `.abi3.so` / `.abi3t.so`）も全一致。§25.5 は loader・
+  build-native.sh の個別再精査を記録しているが、7 ファイル横断の集合一致は
+  本セッションが追加で機械確認した。
+- **ARM64EC の向きを Microsoft 文書で照合**: Arm64EC の相互運用表
+  （「x64/Arm64EC プロセスは x64 と Arm64EC バイナリをロードできる」・
+  ARM64X は親プロセスの arch を継承）より、EC 解釈系が
+  `PROCESSOR_ARCHITECTURE` に `AMD64` を報告する経路は x64 成果物へ到達し
+  **ロード可能**（= 誤配送ではない）、`ARM64EC` 文字列が来た場合は §23 実装
+  どおり fail-closed。§25.5 の既知値列挙（ARM64EC → fail-closed）に
+  「AMD64 を報告する EC 経路は正当」という裏付けを補完する形。
+
+### 26.5 ゲート（統合後・すべて緑）
+
+- `pytest tests -q` = **414 passed / 7 skipped**（§25 統合後の 412/7 + 本
+  セッション 2〔ネット幅〕。§25 の 406/6 との差は本環境が huggingface_hub
+  を install していないため 1 件余分に skip する環境差 + size-budget 7 件 −
+  破棄した自側重複 13 件の置き換え分）。**成果物なしモード**（ci.yml 相当 =
+  `mm_core.abi3.so` を退避）でも 279 passed / 142 skipped で全緑
+  （§1.2 の両モード規程どおり）。
+- `ruff check` / `ruff format --check`（0.17.5 = CI ピン）/ `mypy` /
+  `prettier --check .` / `actionlint`（既知 runner-label FP のみ）/
+  `zizmor --offline .github`（1.31.1 = CI ピン）= No findings。
+- 変異テスト: §25 実装の独立再現 9 件中 8 CAUGHT（残り 1 件 = ネット幅が
+  §26.2 で固定済み）+ size-budget 5 件 = 統合後は**全変異 CAUGHT**。
+- native.yml は 1 行も変更していないため zizmor の行スコープ ignore は
+  無修正で緑（§22 の機械比較テストが守る）。
+
+### 26.6 GitHub Actions のセッティング
+
+**追加の設定は不要と判断した**（§25.6 と同一結論）。Phase 7 が必要とする
+恒久ジョブは §21〜§24 で native.yml に揃っており、本セッションの修正は
+テスト側のみ。dev push で native / CI / Security の 3 workflow が自動起動
+する。実走確認は §1.1 の規程どおり**次ターンのユーザ指示時**（確認対象に
+size-budget 台本テストが ubuntu / windows セルで skip なしで走ること・
+macos セルで skip することを追加）。
+
+### 26.7 残件
+
+- dev の CI 実走確認（§22〜§26 の累積・ユーザ指示待ち）。
+- fresh clone での ARM64 import は実機が無いため未検証（§24.5 と同一条件）。
+
+## 27. セッション 2026-12-02（第 6）— dev tip の native workflow 赤の本体: Windows 専用テスト不具合 2 件（§25/§26 が見逃した差分）
+
+> §25 / §26 と同じ dev tip（`e01fa77`）を独立に精査した並行セッションの
+> 統合コミット。§23 の前例に従い、§25 の検証器実装（トランケーション耐性
+> 3 層 + PE case-insensitive 化 + usage 経路）は**全面的に採用**し、自側の
+> 重複修正（check_pe / check_elf のヘッダ長ガード・`--glibc-floor` 値欠落
+> ガードとその 3 テスト）は破棄した — rebase 衝突として機械的に解決
+> （verify_native_binary.py / test_verify_native_binary.py は §25 版を
+> そのまま採用 = `git diff origin/dev` で差分ゼロ）。本セッションだけで
+> 見つかった差分は次の 4 件。
+
+### 27.1 起点: dev tip の native workflow は赤だった（§24.5 の「実走確認未実施」を回収）
+
+GitHub Actions API 実測（`/actions/runs?branch=dev`、2026-12-02T21:46Z）:
+
+| run           | head      | native 結論 | 失敗ジョブ                                                  |
+| ------------- | --------- | ----------- | ----------------------------------------------------------- |
+| `46977913418` | `e01fa77` | **failure** | integration ×3（windows-latest / windows-11-vs2026-arm ×2） |
+| `46478278751` | `2a173c4` | failure     | native-test ×4（clippy = §22 修正 1 の既知件）              |
+| `46445656066` | `695ab82` | success     | —（§22 が参照した緑 run）                                   |
+
+`46977913418` の失敗は **integration ジョブの pytest ステップのみ**
+（`Integration tests (pytest)`）。build / abi3-import / size-budget /
+native-test は全て緑 = 配布経路そのものは健全。3 Windows セルとも
+**同一の 2 テスト**が失敗:
+
+1. `tests/test_build_native_script.py::test_non_windows_host_still_wins_over_the_toolchain_guard`
+2. `tests/test_distribution.py::test_every_shipped_binary_name_is_gitignored`
+
+いずれも `7fb580b` / `343ade2`（§22–§24 の修正群）で追加されたテストで、
+**追加以降 1 度も Windows で緑になっていない**（直近の run は concurrency
+の cancel-in-progress に中断されるか、clippy / 断言の別件で赤。Linux
+サンドボックスの pytest は緑なので気づかれなかった — §24.5「dev の CI
+実走確認は未実施」がまさにここに効いた）。§25 は verify_native_binary.py
+のみを精査範囲とし、§26 は size-budget のみだったため、この赤は本
+セッションが最初に回収した。
+
+### 27.2 修正 1: fake `uname` は Windows の git-wrapper に必ず負ける → BASH_ENV の関数で上書き
+
+`_fake_toolchain` は `uname` を PATH 先頭の fakebin に置いて「Linux ホスト」を
+演出していた。ところが Windows runner の `shutil.which("bash")` は
+`C:\Program Files\Git\bin\bash.EXE` = **git-wrapper**
+（<https://gitforwindows.org/git-wrapper.html> —「Git/bin/bash.exe will set
+MSYSTEM and PATH and spawn Git/usr/bin/bash.exe」）を返し、wrapper は
+`<Git>\mingw64\bin`・`<Git>\usr\bin`・`%HOME%\bin` を **PATH の先頭へ追記**
+する。よって本物の `/usr/bin/uname.exe` が fakebin より必ず先に解決され、
+「Linux」のつもりのテストは MINGW64 の実 uname を見て OS ガードを通過し
+maturin まで進んでいた（run `46977913418` のログで `FAKE maturin invoked` を
+実測）。fake `rustc`/`maturin` が効いていたのは単に「/usr/bin に存在しない」
+からで、PATH 先頭指定が効いていたわけではない — つまり ARM64 ガードの
+テストは実ホストの影響を受け続けていた。
+
+- 修正: `_fake_toolchain` は `uname` を **BASH_ENV のシェル関数**として定義して
+  返す（PATH + BASH_ENV の辞書）。bash は非対話スクリプト実行前に BASH_ENV を
+  source し、関数は PATH 探索より優先される — ホストに依らず効く
+  （CI と同一の起動形 `bash --noprofile --norc -e -o pipefail` で実証）。
+- 実証: 「本物の uname（/usr/bin）を PATH で fakebin より**前に**置く」構成で
+  BASH_ENV 無し → OS ガード発火（実 uname が勝つ）、BASH_ENV 有り →
+  fake の MINGW64 が勝ち maturin 到達。Windows の実条件（wrapper の先頭追記）
+  を Linux 上で再現して両方向を固定した。
+- 副次: fake スクリプトは `newline="\n"` で書くようにした（Windows の
+  `Path.write_text` は既定で CRLF を書くため）。
+
+### 27.3 修正 2: `git check-ignore --stdin` に CRLF が流れ込む（Windows 専用）
+
+`test_every_shipped_binary_name_is_gitignored` は
+`subprocess.run(..., input="\n".join(names), text=True)` でパスを git に渡して
+いた。`text=True` の書き込みは改行を os.linesep へ翻訳するため、**Windows では
+各行が `\r` 付き**で git に届く。git の check-ignore は `\r` をパスの一部として
+扱い（実測: `\r\n` 区切りで渡すと 1 件も ignore 判定されない）、結果:
+
+- 8 名中 7 名は `\r` 付きで「無視されていない」扱い → dev で追跡されている
+  6 名は `git ls-files` で救われ、**`windows-arm64/mm_core.pyd` だけが未カバー**、
+- `"\n".join` は最終行に改行を付けないため 8 番目（`windows-arm64t`）だけ
+  `\r` なしで届き、ただ一人「ignored」として報告される — 失敗メッセージが
+  `['native/native-bin/windows-arm64/mm_core.pyd']` と**1 件だけ**だった観測を
+  完全に説明する。
+
+修正: バイト入力 `("\n".join(names) + "\n").encode()`（末尾 LF も追記して最終行を
+完全な行にする）+ `stdout.decode()`。Linux では挙動不変（LF が native）。
+
+### 27.4 修正 3: `build_windows` の rustc 探索が set -e で無言死する（§25 の「build-native.sh 新たなバグなし」の反例）
+
+`rust_host="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"` は、rustc が
+PATH に無いとき pipefail の 127 が**代入自体**の失敗となり `set -e` が先に落ちる
+— 用意した診断文は一切出ず、**stderr 空・exit 127**（実測:
+`env -i PATH=<fakebin without rustc> bash scripts/build-native.sh --target windows-arm64`
+→ exit 127・stderr 0 行）。§22 修正 6 が `PYTHON=` に対して直したのと同一の罠
+（あちらには「`|| true` が荷重を支える」コメントまであるのに、こちらは未対策
+だった）。
+
+- 修正: `|| true` 追加（荷重保持コメント付き）+ `rust_host` が空のときは
+  「rustc not on PATH, or it printed no host triple」を明示（不正ホストの
+  診断文と区別）。
+- 回帰テスト `test_arm64_windows_without_rustc_reports_instead_of_dying_silently`
+  を追加（rustc を置かない fake toolchain = `rustc_host=None`）。
+  変異（`|| true` を外す）で 2 件 FAIL を確認。
+
+### 27.5 その他: native.yml の「8 本」残存（Phase 7 の 8→10 移行の取りこぼし）
+
+`native-bin-linux` upload step のコメントが「the publish job commits these
+**eight** binaries」のままだった（publish は 10 本をコミットし、当該 job の
+上げ物は 4 本）。「8→10」化の取りこぼしで、Plan §3.4.6 が「commit message は
+『8 本』から『10 本』へ更新」と要求したのと同種。1 行のみの修正で行数を
+変えない（zizmor の行スコープ ignore が行番号基準のため — §22 の機械比較
+テストが実際に 1 行ズレを即座に検出した。§25.5 は「native.yml は 1 行も変更
+していない」と書いたが、この取りこぼしは文言のみで実効検証には影響しない）。
+
+### 27.6 ゲート実測（統合後、すべて緑）
+
+- `pytest tests -q` = **416 passed / 7 skipped**（§26 統合後の 411 に本
+  セッションのユニーク 2 テスト〔×2 パラメータ〕を加えた数。skip = torch
+  無し 1 / huggingface_hub 無し 1（サンドボックス要因）/ dev 追跡成果物が
+  `scan_diagnostics` 以前 1 / 未公開の Windows ARM64 成果物 4）
+- `ruff check` / `ruff format --check`（ruff 0.17.5 = pyproject の pin と同一）
+  / `mypy`（types-PyYAML 導入後 0 件）
+- `bash -n scripts/build-native.sh` / `python -m py_compile scripts/verify_native_binary.py`
+- `actionlint` 1.7.7 = 既知の `windows-11-vs2026-arm` ラベル FP のみ
+- prettier（MEMO・Plan・native.yml を repo 相当オプションで）
+- 変異テスト: rustc `|| true` 削除 = 2 件 FAIL を確認。§25 由来の検証器
+  変異 9 件は §26.5 で独立再実行済み。修正 1・2 は Windows 専用のため本
+  サンドボックスでは変異不能 — 代わりに（a）本物の uname を PATH 前面に置く
+  構成で BASH_ENV の有無両方向、（b）`git check-ignore` への CRLF/LF 供給差、
+  を直接実証した。
+
+### 27.7 GitHub Actions のセッティング
+
+**追加の設定は不要**（§25.6 / §26.6 と同一結論）。本セッションの修正は
+テスト・台本・CI コメントのみで、ジョブ構成は不変。dev push で native /
+CI / Security の 3 workflow が自動起動する。
+
+### 27.8 残件
+
+- dev の CI 実走確認（§22〜§27 の累積・ユーザ指示待ち）。本セッションの
+  確認対象 = integration ×3 Windows セルの復緑（修正 1・2）と native-test ×4
+  の維持緑。§27.1 の 2 テストは Windows 専用のため、このサンドボックスでは
+  緑しか観測できない点に注意（CI が唯一の判定場所）。
+- fresh clone での ARM64 import は引き続き実機が無いため未検証（§24.5 と同一
+  条件 — CI の `abi3-import-windows-arm64` を代替根拠とする）。
+
+## 28. セッション 2026-12-02（第 4・最終）— §26/§27 との統合と、uname 偽装の変異検出力
+
+> §25 を push した直後に同一 dev tip を精査していた §26（`da08776`）と
+> §27（`4a44238`）が相次いで統合コミットを push しました。本セッションは
+> 自側の重複コミット（Windows 統合 2 テストの修正 = §27 修正 1・2 と同一の
+> BASH_ENV / bytes 入力アプローチ）を**破棄**し、§23 の前例に従って
+> push 済みの §26/§27 を全面的に採用したうえで、残る独自差分 2 件だけを
+> 積み直したものです。
+
+### 28.1 統合の内容（自コミット破棄の根拠）
+
+§27 修正 1・2 は本セッションが独立に導いたのと同じ機構（`uname` を
+`$BASH_ENV` のシェル関数へ・`check-ignore` への bytes 入力）で、かつ
+rustc 不在アーム（`rustc_host=None`）の回帰テストを含む上位互換でした。
+また §27 修正 3（`build-native.sh` の rustc 無言死）は §25.5 が見逃していた
+実バグで、修正 4（native.yml の "eight binaries" コメント取りこぼし）も
+本セッションの範囲外でした — いずれもそのまま採用。
+
+採用版（`4a44238`）で全ゲートを再実行し緑を確認:
+`pytest 417 passed / 6 skipped`（§26 統合後 411 + §27 の 6 = 2 テスト ×
+3 パラメータの内 4 環境差分を含む数）・`ruff check`/`format`（CI ピン
+0.17.5）・`mypy`・`prettier`・`zizmor 1.31.1`（CI ピン）No findings。
+
+### 28.2 差分 1: §25.5 の誤結論を訂正（build-native.sh「新たなバグなし」）
+
+§25.5 は「`scripts/build-native.sh` を再精査、新たなバグなし」と記録して
+いましたが、§27 修正 3 がその反例（rustc 不在時の errexit 無言死）を発見
+・修正済みです。恒久記録として誤りのまま残すのは不整合なので、§25.5 の
+該当箇所に訂正注記を追記しました（誤検証の内容: 「ホストガードの*条件*」は
+検証したが「ガード自体が到達不能になる経路」は見ていなかった）。
+
+### 28.3 差分 2: uname 偽装の機構を Linux でも変異検出可能にした（§27.6 の「変異不能」は過大）
+
+§27.6 は「修正 1 は Windows 専用のため本サンドボックスでは変異不能」と
+記録し、BASH_ENV の有無両方向を手動実証で代替しました。しかし **PATH の
+先頭に本物の uname を置けば同一条件が任意のホストで再現できる**ため、
+変異検出は不可能ではありません:
+
+- `test_the_uname_fake_survives_a_real_uname_ahead_of_it`（新規）:
+  `shutil.which("uname")` の親ディレクトリを PATH 先頭に置いた
+  （= Git Bash の git-wrapper が作るのと同じ順序）うえで、偽装した
+  MINGW64 uname が台本に見えていることを固定（OS ガード素通り + maturin
+  到達で判定）。
+- 変異テスト（BASH_ENV を返さなくする = PATH のみの偽装へ戻す）:
+  **本テストが Linux で FAILED**（本物の uname が "Linux" を返して OS
+  ガードが発火し maturin に到達できなくなる）。復元で 42 passed。
+  §27 版では Linux 実行は fakebin の `uname` ファイルが効いているため
+  この退化を検出できず、Windows CI だけが判定場所でした。
+- 補足: 判定に MINGW64 側（`_FAKE_UN_CHAIN["windows"]`）を使うのは
+  「Linux 値」では本物の uname と区別できないため（Linux ホストでは
+  本物も "Linux" を返す）。逆方向の判別こそが変異検出の要件。
+
+### 28.4 ゲート実測（§28 差分適用後・すべて緑）
+
+- `pytest tests -q` = **418 passed / 6 skipped**（§27 採用版の 417 + 本節 1）
+- `ruff check` / `ruff format --check`（CI ピン 0.17.5）・`mypy`・
+  `prettier --check`（MEMO・Plan）・`zizmor --offline .github`（CI ピン
+  1.31.1）= No findings
+- 変異テスト: §28.3 の BASH_ENV 削除 = 1 件 FAILED（復元で緑）
+
+### 28.5 残件（§27.8 と同一 + 本節分）
+
+- dev の CI 実走確認はユーザ指示時（次ターン）。確認対象: integration
+  ×3 Windows セルの復緑（§27 修正 1・2 が効いていること）・native-test ×4
+  維持緑・size-budget 10 本形状契約（§26 の pytest 化でローカル再現済み）。
+- §25.7 / §27 と同じく、native.yml 冒頭コメントの "gates the ARM64 host
+  triple" 文言は次回ワークフロー編集時に精密化する。
+
+### 28.6 追差分: §27 の「rustc 不在」テストが CI ランナーの rustc で赤化（隔離性の修正）
+
+§28.1 で採用した §27 修正 3 の回帰テスト
+`test_arm64_windows_without_rustc_reports_instead_of_dying_silently` が、
+**ci.yml の verify ジョブ（ubuntu）で赤**になりました（run `46992301061`
+= 4a44238 の CI。§27 の検証は rustc の無いサンドボックスで実施されていた
+ため局部緑）:
+
+- 原因: `rustc_host=None` は「fake rustc を置かない」だけで、継承した PATH
+  から本物の rustc が解決できることを防いでいません。GitHub の ubuntu
+  ランナーは rustup の rustc を同梱しているため、`rustc -vV` が
+  `host: x86_64-unknown-linux-gnu` を返し、台本の新診断
+  「rustc not on PATH」ではなく旧形式の「rustc host reported …」が出て
+  アサーションが外れました（job log で実測）。
+- 修正: `rustc_host=None` のとき継承 PATH から **rustc を提供する
+  ディレクトリを除去**（`rustc` / `rustc.exe` の存在で判定。python3 は
+  台本の `PYTHON=` 探索に必要なため残す — cargo/bin と python の格納
+  ディレクトリは分離しており、共存しない）。他の fake-toolchain
+  テストは fakebin が PATH 先頭で実 rustc を影から守るため影響なし。
+- 検証（CI 条件を局部で再現）: PATH に rustc を注入して実行 —
+  修正後は全 42 件緑。変異テスト（フィルタを恒等変換に無効化）で
+  同一条件で **2 件 FAILED**（= CI の赤を局部で再現）し、復元で緑。
+  修正前の実装では rustc の無いサンドボックスではこの退化を検出不能
+  （CI ランナーだけが判定場所）だった点も §28.3 と同型です。
+- `pytest tests -q` = **418 passed / 6 skipped**（件数不変）。
+
+## 29. セッション 2026-12-02（第 7）— §28.6 の隔離を関数へ格上げ（distro rustc ホストで台本が死ぬ件）と、§28.3 テストの同じ漏れ
+
+> §28（c628ab4）push 後の dev を受け取った追精査。差分 2 件 — いずれも
+> 「テストが想定する環境を PATH 操作だけで作る」ことの残った穴で、
+> CI ランナーでは発火しない（rustc が `CARGO_HOME/bin` にあるため）
+> が**開発者ホスト**で発火する類。
+
+### 29.1 §28.6 の PATH フィルタが distro rustc ホストで台本ごと殺す
+
+§28.6 は「rustc 不在」を再現するために**rustc を含む PATH ディレクトリを
+丸ごと除去**した。GitHub ランナーでは rustc が `~/.cargo/bin` にあって
+python3 は別ディレクトリなので成立するが、**ディストロの rustc
+（`/usr/bin/rustc`）を持つホストでは /usr/bin ごと消える**ため、台本が
+ガードに到達する前に必要ツールを失って死ぬ（実測:
+`scripts/build-native.sh: line 64: dirname: command not found` →
+`python3/python is required` — `REPO_ROOT` の dirname と PYTHON 探索が
+両方 /usr/bin 由来のため）。これは「テストが主張したいこと（ARM64
+ガードの rustc 不在診断）」と無関係な理由での赤化。
+
+- 修正: PATH は**触らず**、BASH_ENV に `rustc() { return 127; }` を追加して
+  rustc を「応答しない rustc」へ影から置き換える（§27 と同じ BASH_ENV
+  機構の rustc 版）。`rustc -vV | sed …` は空の `rust_host` を返し、
+  ガードの「rustc not on PATH, or it printed no host triple」アームが
+  そのまま検証される。dirname / python3 / sed は全て PATH に残るため、
+  どのホストでも台本は生きたままガードに到達する。
+- 検証: rustc を「無し / /usr/local/bin（ランナー相当）/ /usr/bin +
+  /usr/local/bin（distro 相当）」の 3 条件で注入して 42 件すべて緑。
+  変異テスト 2 方向: (a) 台本の `|| true` を外す = 2 件 FAILED、
+  (b) rustc の関数スタブを外す（rustc 注入下）= 2 件 FAILED —
+  修正前（PATH フィルタ版）は条件 3 で 2 件 FAILED していた。
+
+### 29.2 §28.3 の uname 順序テストも同じ漏れ（`shutil.which("uname")` の親ディレクトリを先頭に置く）
+
+§28.3 は「本物の uname が PATH の先頭にある」ことを
+`os.path.dirname(shutil.which("uname"))` を PATH 先頭へ置くことで再現した。
+これも /usr/bin を丸ごと先頭に押し上げるため、distro rustc ホストでは
+**本物の rustc が fakebin の fake aarch64 rustc より先に解決**され、
+ARM64 ガードが発火してテストが失敗する（実測。主張は uname の順序なのに）。
+
+- 修正: 本物の uname バイナリだけを `tmp_path/uname-first/` へコピーして
+  その 1 ディレクトリを先頭に置く。順序の意味（実 uname が fake より前）
+  は完全に保存され、同居ツールの漏れは構造的に消える。
+- 検証: 変異（BASH_ENV を返さなくする）で Linux 上 FAILED = §28.3 の
+  変異検出力は無傷。rustc 3 条件でも 42 件緑。
+
+### 29.3 ゲート実測（本セッション、すべて緑）
+
+`pytest tests -q` = **417 passed / 7 skipped**（sandbox は huggingface_hub
+未導入のため 1 件余分に skip。CI 相当は 418/6）・`ruff check` /
+`ruff format --check`（0.17.5 = CI ピン）・`mypy`・prettier（MEMO）。
+GitHub Actions の追加設定は不要（§27.7 と同一結論）。CI 実走確認は
+次ターン（ユーザ指示時）— §27 修正 1・2（Windows integration の復緑）が
+最終検証。
+
+### 29.4 追差分: §29.2 の「コピー」が macOS で chflags に弾かれる（run 46995241510 で実測）
+
+§29.2 の初版は `shutil.copy2(real_uname, ahead_dir / "uname")` で実
+バイナリを隔離ディレクトリへ複製した。macOS の integration セルで
+`PermissionError: [Errno 1] Operation not permitted`（宛先パス）で赤化
+（native run `46995241510` — Windows ×3 / linux ×2 / size-budget は
+すべて緑で、§27 修正 1・2 の本命はこの run で**復緑を確認済み**）:
+
+- 原因: `copy2` は `copystat` で出典のメタデータも複製する。macOS の
+  `/usr/bin/uname` は SIP 保護（`SF_RESTRICTED` フラグ付き）で、その
+  フラグを一時領域の自前ファイルへ `os.chflags` で写すことは一般ユーザー
+  に許されない — サンドボックス（Linux）では再現しない、macOS 専用の
+  経路。
+- 修正: バイナリを複製せず、1 行の `exec` ラッパー
+  （`#!/bin/sh` + `exec <real-uname> "$@"`）を隔離ディレクトリへ置く。
+  順序の意味（実 uname が fake より前に応答する）は完全に保存され、
+  メタデータ問題は構造的に消える。パスは `shlex.quote`（Windows の
+  `C:\Program Files\...` にも対応）。
+- 検証: 変異（BASH_ENV を返さなくする）で Linux 上 FAILED = §28.3 の
+  変異検出力は無傷。rustc 注入 3 条件でも 42 件緑。
+
+### 29.5 ゲート（§29.4 適用後・すべて緑）
+
+`pytest tests -q` = 417 passed / 7 skipped（CI 相当 418/6）・ruff
+0.17.5 check+format・mypy・prettier。次ターンの CI 実走確認では
+**macos integration セルの復緑**を §27 修正 1・2 の Windows 復緑と並ぶ
+確認対象とすること。
+
+### 29.6 CI 実走（f4998cf — 3 workflow とも緑を確認済み）
+
+§1.1 の規程（ユーザ指示時の確認）より早く、§29.4 の修正が macOS セルを
+壊していないかの確認のため push 直後に実走を観測した:
+
+| run           | workflow | head      | 結論    |
+| ------------- | -------- | --------- | ------- |
+| `46997738791` | native   | `f4998cf` | success |
+| `46997738675` | CI       | `f4998cf` | success |
+| `46997739115` | Security | `f4998cf` | success |
+
+native は **全ジョブ緑**（native-test ×4・build ×4・abi3-import ×4・
+abi3-import-windows-arm64 ×4・size-budget・fuzz-smoke・integration ×6
+〔windows ×3 / linux ×2 / macos ×1〕・publish は dev なので skip）。
+これが §22 以降の修正群を含む dev tip で初めて native が全体緑になった
+run。§27.8 の「確認対象」はすべて達成済み:
+
+- integration ×3 Windows セルの復緑（§27 修正 1・2）= run `46995241510`
+  （f1c5116）で最初に緑、`46997738791` で維持。
+- macos integration の復緑（§29.4）= `46997738791`。
+- native-test ×4 の維持緑（§22 の clippy 件は §22 修正 1 で解消済み）。
+
+残る未検証は §27.8 の fresh clone（ARM64 Windows 実機）のみ。

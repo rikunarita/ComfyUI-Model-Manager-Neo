@@ -2,8 +2,8 @@
 
 `py/native.py` が **sys.path に追加して import するだけ** のプリビルド
 `mm_core` 拡張モジュールを置くディレクトリです（コンパイル不要・pip 不要・
-ネットワーク不要）。Phase 8 で旧 `third_party/`（vendored C コア）
-が撤去され、ここが**唯一のネイティブコア供給経路**になりました: ZipNN の
+ネットワーク不要）。旧 `third_party/`（vendored C コア）の撤去により、
+ここが**唯一のネイティブコア供給経路**になりました: ZipNN の
 圧縮/解凍/デルタ/バッチ、スキャン、ヘッダ解析、ハッシュ、プレビュー WebP
 codec はすべてこのコアが実行します（ロード失敗時の挙動は機能ごと —
 ZipNN 系は明確なエラー、読み取り系は Python フォールバックへデグレード）。
@@ -26,7 +26,7 @@ native-bin/
 
 - **GIL 成果物（abi3・CPython Stable ABI、フロア `abi3-py312`）**: 5 プラット
   フォーマ × 1 バイナリが CPython **3.12 以降**の全バージョンで動作します
-  （旧 C コアの版別 .so ×6 が不要 — K13/K16）。
+  （旧 C コアの版別 .so ×6 が不要）。
 - **フリースレッド成果物（abi3t・PEP 803、フロア `abi3t-py315`）**: `<tag>t/`
   ディレクトリの 5 本。CPython **3.15 以降**のフリースレッド build と GIL
   build の**両方**がロードできます（逆にフリースレッド build は通常の abi3
@@ -42,16 +42,33 @@ native-bin/
   `EXTENSION_SUFFIXES` は `.pyd` 系のみで、ABI タグ付きファイル名は存在
   しません（元設計の表記を実態に合わせて調整。flavour の分離は
   ディレクトリ名 `<tag>` / `<tag>t` だけが担います）。
+- **Windows のタグは「CPU」ではなく「プロセス（解釈系）のアーキテクチャ」で選ばれます**:
+  CPython の `platform.machine()` は WMI 経由で **CPU のネイティブ**
+  アーキテクチャを返すため（`Lib/platform.py` の
+  `_get_machine_win32()` — 「WOW64 プロセスはネイティブアーキテクチャを
+  隠す」、3.12〜3.15 で不変）、ARM64 Windows 上の **x64 エミュレート
+  解釈系**は `ARM64` を報告します。この構成（Windows on ARM で CUDA 版
+  PyTorch を使う場合の構成 — Arm ネイティブ wheel は CPU 専用）では
+  `windows-x86_64/` の成果物が正しく、ARM64 の `.pyd` は x64 プロセスに
+  ロードできません。
+  `py/native.py` は `PROCESSOR_ARCHITECTURE`（無ければ
+  `sysconfig.get_platform()` の `win-amd64` / `win-arm64`）でプロセス側の
+  アーキテクチャを判定し、ネイティブ ARM64 解釈系だけが
+  `windows-arm64/` を使います。x86（32bit）・ARM64EC 等は成果物が無いため
+  fail-closed で「未対応 + 理由」を返します。
 - サイズ予算: **1 バイナリ ≤ 5 MB = ハード上限**（macOS universal2 は
   per‑arch スライス判定・fat ファイルは ≤ 10 MB）、**10 本合計 ≤ 40 MB =
-  目安**（超過は warning のみで run はブロックしない）。
+  目安**（超過は warning のみで run はブロックしない）。現行の出荷構成は
+  **43,761,800 B（約 41.7 MiB）で目安を約 1.82 MB 超過**しています
+  （内訳は native.yml `size-budget` の job summary。最大の要因は macOS
+  universal2 fat 2 本 = 各 6,763,312 / 6,763,536 B。ハード上限は全て緑）。
   CI の `size-budget` ジョブが毎 run でゲートし、10 本すべての存在
   （5 abi3 + 5 abi3t の形状契約）も検査します（FAT_MAGIC を content 判定
   するためディレクトリ断片が失われても堅牢）。
 - `.gitignore` は `*.so` を無視したままです（**dev/PR ワークツリーでローカルの
   debug ビルドを誤コミットしないため**）。main では `publish-native-bin` ジョブが
   release 成果物を `git add -f` で強制追加します — 一度追跡されれば clone に
-  含まれるため、K16（新規 clone がコンパイラ・pip・ネットワークなしで動作）は
+  含まれるため、「新規 clone がコンパイラ・pip・ネットワークなしで動作する」要件は
   gitignore と両立します。
 
 ## バイナリの生成と更新（CI）

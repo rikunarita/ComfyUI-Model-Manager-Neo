@@ -6,7 +6,7 @@ Written against the loader's public surface: ``platform_tag`` / ``load`` /
 / ``diagnostics`` — plus, since the abi3t work (2026-10), the interpreter-flavour
 surface ``is_free_threaded`` / ``tag_rejection_reason`` (abi3t ``<tag>t``
 routing and the GIL-3.12 / free-threaded-3.15 floor guards). The prebuilt distribution removed
-the ``MM_NATIVE`` switch: ``load()`` never raises, it reports
+The prebuilt distribution removed the ``MM_NATIVE`` switch: ``load()`` never raises, it reports
 ``available() is False`` + ``reason()``, and the ZipNN routes turn that into
 their actionable error (covered in test_routes).
 The loader caches its attempt in module state, so every test reloads
@@ -110,6 +110,25 @@ def _force_interpreter(monkeypatch, *, version=(3, 12, 7), free_threaded=False, 
     )
 
 
+def _force_windows_process_arch(monkeypatch, process_arch: str | None, *, build_platform: str | None = None):
+    """Pin the two signals ``py.native`` reads for the WINDOWS process arch.
+
+    ``platform.machine()`` is deliberately NOT one of them: CPython asks WMI for
+    the CPU's NATIVE architecture ("WOW64 processes mask the native
+    architecture", Lib/platform.py 3.12 through 3.15), so an x64 interpreter emulated on
+    ARM64 Windows reports ``ARM64`` while the artifact it can actually import is
+    the x64 one. ``process_arch`` is what ``PROCESSOR_ARCHITECTURE`` reports;
+    ``build_platform`` is what ``sysconfig.get_platform()`` returns, used when
+    the variable is absent (pass ``process_arch=None`` to exercise that path).
+    """
+    if process_arch is None:
+        monkeypatch.delenv("PROCESSOR_ARCHITECTURE", raising=False)
+    else:
+        monkeypatch.setenv("PROCESSOR_ARCHITECTURE", process_arch)
+    if build_platform is not None:
+        monkeypatch.setattr(sysconfig, "get_platform", lambda: build_platform)
+
+
 # The REAL host interpreter, captured at import time: the autouse baseline
 # below monkeypatches exactly these three signals, so a test that has to
 # consult the truth cannot read them back from `sys` / `sysconfig` afterwards.
@@ -159,25 +178,71 @@ def test_platform_tag_mapping(monkeypatch):
     native = _fresh_native()
     import platform
 
+    # (system, platform.machine(), PROCESSOR_ARCHITECTURE) -> expected tag.
+    #
+    # On WINDOWS the CPU name in platform.machine() is not what decides:
+    # CPython resolves it through WMI to the NATIVE architecture, so the two
+    # Windows rows below that disagree with their machine name are the
+    # emulation matrix, not typos —
+    #   * x64 interpreter on ARM64 hardware: machine() "ARM64" + AMD64 process
+    #     -> windows-x86_64 (an x64 process cannot import an ARM64 .pyd; this
+    #     is the usual ComfyUI-on-Windows-ARM configuration),
+    #   * the reverse pairing is pinned too, so the CPU name can never override
+    #     the process architecture in either direction.
     cases = [
-        (("Linux", "x86_64"), "linux-x86_64"),
-        (("Linux", "amd64"), "linux-x86_64"),
-        (("Linux", "aarch64"), "linux-aarch64"),
-        (("Linux", "arm64"), "linux-aarch64"),
-        (("Windows", "AMD64"), "windows-x86_64"),
-        (("Windows", "x86_64"), "windows-x86_64"),
-        (("Windows", "ARM64"), "windows-arm64"),
-        (("Windows", "arm64"), "windows-arm64"),
-        (("Windows", "aarch64"), "windows-arm64"),
-        (("Darwin", "arm64"), "macos-universal2"),
-        (("Darwin", "x86_64"), "macos-universal2"),
-        (("Plan9", "mips"), None),
-        (("Linux", "riscv64"), None),
+        (("Linux", "x86_64", None), "linux-x86_64"),
+        (("Linux", "amd64", None), "linux-x86_64"),
+        (("Linux", "aarch64", None), "linux-aarch64"),
+        (("Linux", "arm64", None), "linux-aarch64"),
+        (("Windows", "AMD64", "AMD64"), "windows-x86_64"),
+        (("Windows", "ARM64", "ARM64"), "windows-arm64"),
+        (("Windows", "ARM64", "AMD64"), "windows-x86_64"),
+        (("Windows", "AMD64", "ARM64"), "windows-arm64"),
+        # Casing is not guaranteed for either signal: the loader lowercases
+        # both, so every spelling seen in the wild must map.
+        (("Windows", "ARM64", "arm64"), "windows-arm64"),
+        (("Windows", "ARM64", "AARCH64"), "windows-arm64"),
+        (("Windows", "ARM64", "x86_64"), "windows-x86_64"),
+        (("Windows", "ARM64", "Amd64"), "windows-x86_64"),
+        (("Windows", "ARM64", "ARM64EC"), None),
+        (("Windows", "ARM64", "X86"), None),
+        (("Darwin", "ARM64", None), "macos-universal2"),
+        (("Darwin", "arm64", None), "macos-universal2"),
+        (("Darwin", "x86_64", None), "macos-universal2"),
+        # 32-bit / exotic architectures have no prebuilt support.
+        (("Windows", "ARMv7", "ARMv7"), None),
+        (("Windows", "x86", "x86"), None),
+        (("Plan9", "mips", None), None),
+        (("Linux", "riscv64", None), None),
     ]
-    for (system, machine), expected in cases:
+    for (system, machine, process_arch), expected in cases:
         monkeypatch.setattr(platform, "system", lambda s=system: s)
         monkeypatch.setattr(platform, "machine", lambda m=machine: m)
-        assert native.platform_tag() == expected, (system, machine)
+        _force_windows_process_arch(monkeypatch, process_arch)
+        assert native.platform_tag() == expected, (system, machine, process_arch)
+
+
+def test_windows_arch_falls_back_to_the_interpreter_build_platform(monkeypatch):
+    """With no ``PROCESSOR_ARCHITECTURE`` the interpreter's build string decides.
+
+    ``sysconfig.get_platform()`` is derived from the interpreter's own build
+    ("win-amd64" / "win-arm64" / "win32"), so it describes the PROCESS too — an
+    x64 interpreter on ARM64 hardware is "win-amd64" there as well. Pinned
+    because a stripped environment must not degrade to "no artifact".
+    """
+    import platform
+
+    native = _fresh_native()
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    for build_platform, expected in (
+        ("win-amd64", "windows-x86_64"),
+        ("win-arm64", "windows-arm64"),
+        ("win32", None),
+        ("linux-x86_64", None),
+    ):
+        _force_windows_process_arch(monkeypatch, None, build_platform=build_platform)
+        assert native.platform_tag() == expected, build_platform
 
 
 def test_load_finds_prebuilt_and_handshakes(monkeypatch):
@@ -314,6 +379,27 @@ def test_unknown_platform_reports_reason(monkeypatch):
     assert "no prebuilt native core" in (native.reason() or "")
 
 
+def test_windows_unsupported_arch_reason_names_the_interpreter(monkeypatch, tmp_path):
+    """A 32-bit x86 interpreter on ARM64 Windows must degrade with a CLEAR reason.
+
+    ``platform.machine()`` says ARM64 (the CPU), which is NOT why there is no
+    artifact — the interpreter is 32-bit. The reason has to name the
+    interpreter's own architecture, otherwise the bug report is unactionable.
+    """
+    native = _fresh_native()
+    import platform
+
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    _force_windows_process_arch(monkeypatch, "x86")
+    _point_extension_at(tmp_path)
+    assert native.platform_tag() is None
+    assert native.load() is False
+    reason = native.reason() or ""
+    assert "no prebuilt native core for Windows/ARM64" in reason
+    assert "interpreter architecture: unsupported" in reason
+
+
 def test_api_version_mismatch_is_reported_and_not_leaked(tmp_path):
     """A binary with a foreign API version must be refused — with a reason,
     and without leaving the rejected module behind in sys.modules."""
@@ -377,16 +463,18 @@ def test_free_threaded_detection_and_t_tags(monkeypatch):
 
     native = _fresh_native()
     cases = [
-        (("Linux", "x86_64"), "linux-x86_64t"),
-        (("Linux", "aarch64"), "linux-aarch64t"),
-        (("Windows", "AMD64"), "windows-x86_64t"),
-        (("Windows", "ARM64"), "windows-arm64t"),
-        (("Windows", "arm64"), "windows-arm64t"),
-        (("Darwin", "arm64"), "macos-universal2t"),
+        (("Linux", "x86_64", None), "linux-x86_64t"),
+        (("Linux", "aarch64", None), "linux-aarch64t"),
+        (("Windows", "AMD64", "AMD64"), "windows-x86_64t"),
+        (("Windows", "ARM64", "ARM64"), "windows-arm64t"),
+        # x64 interpreter under emulation on ARM64 hardware.
+        (("Windows", "ARM64", "AMD64"), "windows-x86_64t"),
+        (("Darwin", "arm64", None), "macos-universal2t"),
     ]
-    for (system, machine), expected in cases:
+    for (system, machine, process_arch), expected in cases:
         monkeypatch.setattr(platform, "system", lambda s=system: s)
         monkeypatch.setattr(platform, "machine", lambda m=machine: m)
+        _force_windows_process_arch(monkeypatch, process_arch)
         # Signal path 1: the Py_GIL_DISABLED build flag (abiflags empty —
         # Windows free-threaded builds have no sys.abiflags at all).
         _force_interpreter(monkeypatch, version=(3, 15, 0), free_threaded=True, abiflags="")
@@ -474,3 +562,173 @@ def test_diagnostics_reports_free_threaded(monkeypatch):
     diag = native.diagnostics()
     assert diag["freeThreaded"] is False
     assert diag["platformTag"] == "linux-x86_64"
+
+
+def _stage_fake_core(root, tag, *, api_version=6, marker="staged"):
+    """Write a loadable ``mm_core`` shim into ``root/native/native-bin/<tag>/``.
+
+    Windows' ``<tag>`` / ``<tag>t`` split rides on the DIRECTORY name only
+    (``mm_core.pyd`` is the one file name both flavours use — PEP 803 keeps the
+    plain suffix), so the shim's ``MARKER`` is how a test proves WHICH
+    directory the loader actually imported from. A ``.py`` module is used
+    because it imports on every host; the loader's contract (tag directory ->
+    ``sys.path`` -> import ``mm_core`` -> ``api_version`` handshake -> origin
+    guard) is identical for a ``.py`` shim and a real ``.pyd``.
+    """
+    bin_dir = root / "native" / "native-bin" / tag
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    shim = (
+        f"MARKER = {marker!r}\n"
+        "\n"
+        "def api_version():\n"
+        f"    return {api_version}\n"
+        "\n"
+        "def core_version():\n"
+        "    return '0.0.0+test'\n"
+    )
+    (bin_dir / "mm_core.py").write_text(shim, encoding="utf-8")
+    return bin_dir
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "process_arch", "version", "free_threaded", "tag"),
+    [
+        # Windows ARM64 with a NATIVE arm64 interpreter: the GIL build takes
+        # windows-arm64 ...
+        ("Windows", "ARM64", "ARM64", (3, 12, 7), False, "windows-arm64"),
+        ("Windows", "ARM64", "ARM64", (3, 14, 0), False, "windows-arm64"),
+        # ... and the free-threaded one windows-arm64t.
+        ("Windows", "ARM64", "ARM64", (3, 15, 0), True, "windows-arm64t"),
+        # x64 interpreter EMULATED on ARM64 Windows (the usual ComfyUI setup
+        # there): platform.machine() still says ARM64, but the process can only
+        # import the x64 artifact — it must take the x86_64 family. This is the
+        # regression the process-architecture detection exists for.
+        ("Windows", "ARM64", "AMD64", (3, 12, 7), False, "windows-x86_64"),
+        ("Windows", "ARM64", "AMD64", (3, 15, 0), True, "windows-x86_64t"),
+        # The x86_64 family answers to itself (regression).
+        ("Windows", "AMD64", "AMD64", (3, 12, 7), False, "windows-x86_64"),
+        ("Windows", "AMD64", "AMD64", (3, 15, 0), True, "windows-x86_64t"),
+    ],
+)
+def test_windows_flavour_picks_its_own_directory(
+    tmp_path, monkeypatch, system, machine, process_arch, version, free_threaded, tag
+):
+    """The ``<tag>`` / ``<tag>t`` split must be resolved by the DIRECTORY.
+
+    Both Windows flavours ship a file literally named ``mm_core.pyd``; only the
+    tag directory separates them, so a loader that picked the wrong one would
+    hand a free-threaded interpreter the plain abi3 binary (which CPython
+    refuses to load) — and vice versa. This pins the directory that ``load()``
+    imports from, per architecture AND per flavour.
+    """
+    import platform
+
+    native = _fresh_native()
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    _force_windows_process_arch(monkeypatch, process_arch)
+    _force_interpreter(monkeypatch, version=version, free_threaded=free_threaded)
+    assert native.platform_tag() == tag
+
+    # Stage BOTH halves of the family with distinct markers, so importing the
+    # wrong directory cannot pass by accident.
+    base = tag[:-1] if tag.endswith("t") else tag
+    _stage_fake_core(tmp_path, base, marker=f"{base}-shim")
+    _stage_fake_core(tmp_path, base + "t", marker=f"{base}t-shim")
+    _point_extension_at(tmp_path)
+
+    assert native.load() is True, native.reason()
+    core = native.core()
+    assert core is not None
+    assert f"{tag}-shim" == core.MARKER, core.MARKER
+    assert str(core.__file__).replace("\\", "/").endswith(f"native-bin/{tag}/mm_core.py")
+
+
+def test_free_threaded_below_floor_never_falls_back_to_the_gil_directory(tmp_path, monkeypatch):
+    """A free-threaded 3.13/3.14 must NOT silently load ``<tag>/mm_core.pyd``.
+
+    The GIL artifact cannot be imported by a free-threaded build, so serving it
+    would turn an actionable "no artifact for this interpreter" reason into an
+    import failure deep inside a task. ``load()`` must refuse with the floor
+    reason even though a perfectly loadable shim sits in the GIL directory.
+    """
+    import platform
+
+    native = _fresh_native()
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    _force_windows_process_arch(monkeypatch, "ARM64")
+    _force_interpreter(monkeypatch, version=(3, 14, 0), free_threaded=True)
+    assert native.platform_tag() is None
+    _stage_fake_core(tmp_path, "windows-arm64", marker="gil-shim")
+    _point_extension_at(tmp_path)
+
+    assert native.load() is False
+    assert native.available() is False and native.core() is None
+    assert "abi3t requires 3.15+" in (native.reason() or "")
+
+
+def _load_script_module(relative: str, name: str):
+    """Import a standalone script (no package) by path."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / relative)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_cross_check_platform_tag_agrees_with_the_loader(monkeypatch):
+    """``scripts/bench/front/cross_check.py`` duplicates the platform→tag map.
+
+    The duplicate is deliberate (the script must run without the ComfyUI stubs,
+    so it cannot import ``py.native``), but it DRIFTED once: ``windows-arm64``
+    was missing, so the Rust↔TypeScript tensor-tree cross-check reported "no
+    native binary" and skipped on the ARM64 cell instead of failing. Pin the two
+    maps to each other for every architecture the project ships — a new platform
+    added to the loader without the script (or vice versa) fails here.
+
+    The Windows rows carry the PROCESS-ARCHITECTURE signal as well: the loader
+    resolves the Windows tag from ``PROCESSOR_ARCHITECTURE`` /
+    ``sysconfig.get_platform()`` because ``platform.machine()`` reports the
+    CPU's native architecture there (see ``_force_windows_process_arch``).
+    Without it both sides would answer None on a non-Windows host and the
+    comparison would be vacuous exactly where the drift matters.
+    """
+    import platform
+
+    native = _fresh_native()
+    cross_check = _load_script_module("scripts/bench/front/cross_check.py", "mmneo_cross_check")
+    # (system, platform.machine(), PROCESSOR_ARCHITECTURE, sysconfig build platform)
+    cases = [
+        ("Linux", "x86_64", None, None),
+        ("Linux", "amd64", None, None),
+        ("Linux", "aarch64", None, None),
+        ("Linux", "arm64", None, None),
+        ("Windows", "AMD64", "AMD64", "win-amd64"),
+        ("Windows", "AMD64", "x86_64", "win-amd64"),
+        ("Windows", "ARM64", "ARM64", "win-arm64"),
+        ("Windows", "arm64", "AArch64", "win-arm64"),
+        ("Windows", "aarch64", "arm64", "win-arm64"),
+        # x64 interpreter EMULATED on ARM64 hardware: the CPU name says ARM64,
+        # the process (and the artifact it can import) is x86_64.
+        ("Windows", "ARM64", "AMD64", "win-amd64"),
+        ("Darwin", "x86_64", None, None),
+        ("Darwin", "arm64", None, None),
+        # unsupported: both must say None (a supported mapping on one side only
+        # is the drift this test exists for)
+        ("Windows", "ARMv7", "ARMv7", "win32"),
+        ("Windows", "x86", "x86", "win32"),
+        ("Linux", "riscv64", None, None),
+        ("Plan9", "mips", None, None),
+    ]
+    for system, machine, process_arch, build_platform in cases:
+        monkeypatch.setattr(platform, "system", lambda s=system: s)
+        monkeypatch.setattr(platform, "machine", lambda m=machine: m)
+        _force_windows_process_arch(monkeypatch, process_arch, build_platform=build_platform)
+        loader_tag = native._base_platform_tag()
+        assert cross_check._platform_tag() == loader_tag, (system, machine, process_arch)
+        # ... and the loader's flavour routing must start from that same base.
+        native.platform_tag()  # must not raise for any of these

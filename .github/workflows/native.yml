@@ -22,13 +22,20 @@
 #   abi3-import-windows-arm64
 #                  the windows-arm64 artifacts imported on a real ARM64
 #                  Windows runner: abi3 under CPython 3.12 AND 3.14, abi3t
-#                  under BOTH 3.15 builds — the arm64 load table's columns
+#                  under BOTH 3.15 builds — the arm64 load table's columns.
+#                  The interpreter's own architecture is ASSERTED first (an
+#                  x64 interpreter under emulation would otherwise turn the
+#                  point of this job into a no-op)
 #   size-budget    <= 5 MB per binary (per arch slice; the macOS universal2
 #                  fat binaries are detected by their FAT_MAGIC and get a
 #                  doubled 10 MB file budget), all 10 artifacts present (the
-#                  shape contract: 5 abi3 + 5 abi3t) and the 40 MB total
+#                  shape contract: 5 abi3 + 5 abi3t, resolved per <tag> to its
+#                  exact file name — a count alone cannot tell a missing
+#                  windows-arm64t from a stray eleventh file) and the 40 MB total
 #                  GUIDELINE (an overage warns in the job summary,
-#                  it does not block the run)
+#                  it does not block the run — the shipped set currently
+#                  measures ~41.7 MB, i.e. the guideline is exceeded and the
+#                  per-binary gate is what is enforced)
 #
 # Permanent quality gates:
 #   fuzz-smoke     ASan cargo-fuzz smoke (7 targets x 60 s, ASan)
@@ -444,6 +451,20 @@ jobs:
             fi
           done
 
+      # The container checks readelf does NOT make: e_machine per tag and "no
+      # versioned libpython DT_NEEDED" (the abi3 single-binary promise). macOS
+      # gets the equivalent universal2 slice check in its own job.
+      - name: Verify the four linux containers (e_machine + no libpython linkage)
+        run: |
+          set -euo pipefail
+          for tag in linux-x86_64 linux-aarch64 linux-x86_64t linux-aarch64t; do
+            case "$tag" in
+              *t) f="native/native-bin/$tag/mm_core.abi3t.so" ;;
+              *) f="native/native-bin/$tag/mm_core.abi3.so" ;;
+            esac
+            python scripts/verify_native_binary.py "$tag" "$f"
+          done
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py315t
         with:
@@ -465,7 +486,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-bin-linux
-          # Verification-only: on `main` the publish job commits these eight
+          # Verification-only: on `main` the publish job commits the ten
           # binaries into native/native-bin/, and the downstream jobs of THIS
           # run consume them within minutes. The 90-day default had accumulated
           # 396 live artifacts / 0.80 GiB (measured 2026-10-03, ~120 MiB/day).
@@ -541,8 +562,15 @@ jobs:
       - name: Build macos-universal2 (maturin = both archs + lipo)
         run: ./scripts/build-native.sh --target macos-universal2 --size-gate
 
-      - name: Verify universal2 fat binary
-        run: lipo -info native/native-bin/macos-universal2/mm_core.abi3.so
+      # `lipo -info` PRINTS the slices and exits 0 even for a THIN file, so it
+      # cannot be the gate for "universal2". The verifier asserts that both
+      # x86_64 and arm64 are really present (and parses FAT_MAGIC_64's 32-byte
+      # arch entries) — the check that catches a build that silently produced a
+      # single-architecture binary.
+      - name: Verify universal2 fat binary (both slices present)
+        run: |
+          lipo -info native/native-bin/macos-universal2/mm_core.abi3.so
+          python scripts/verify_native_binary.py macos-universal2 native/native-bin/macos-universal2/mm_core.abi3.so
 
       - name: Import smoke (CPython 3.12 arm64)
         run: |
@@ -560,8 +588,10 @@ jobs:
       - name: Build macos-universal2t (maturin, abi3t, both archs + lipo)
         run: ./scripts/build-native.sh --target macos-universal2t --size-gate
 
-      - name: Verify universal2t fat binary
-        run: lipo -info native/native-bin/macos-universal2t/mm_core.abi3t.so
+      - name: Verify universal2t fat binary (both slices present)
+        run: |
+          lipo -info native/native-bin/macos-universal2t/mm_core.abi3t.so
+          python scripts/verify_native_binary.py macos-universal2t native/native-bin/macos-universal2t/mm_core.abi3t.so
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py315t
@@ -750,7 +780,44 @@ jobs:
 
       - name: Import smoke (CPython 3.12, ARM64 host)
         run: |
-          python -c "import platform; print('host machine:', platform.machine())"
+          # The claim under test is about the INTERPRETER, not the silicon:
+          # `platform.machine()` reports the NATIVE CPU on Windows (CPython's
+          # platform._get_machine_win32 asks WMI), so an x64 interpreter under
+          # emulation reports ARM64 and would pass a machine-only check while
+          # being unable to load the .pyd at all. py/native.py routes the tag on
+          # the PROCESS architecture (`PROCESSOR_ARCHITECTURE`, falling back to
+          # `sysconfig.get_platform()`), so assert exactly those signals here —
+          # and keep the hardware check as a separate condition (a runner image
+          # that is no longer ARM64 hardware invalidates the cell for its own
+          # reason).
+          python - <<'PY'
+          import os
+          import platform
+          import sys
+          import sysconfig
+
+          process_arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().lower()
+          interpreter_platform = sysconfig.get_platform().lower()
+          machine = platform.machine().lower()
+          print(
+              f"process arch: {process_arch or '(unset)'}; "
+              f"interpreter platform: {interpreter_platform}; native machine: {machine}"
+          )
+          # Windows sets PROCESSOR_ARCHITECTURE per PROCESS, so on this host it
+          # must be ARM64; "" (stripped environment) is tolerated because
+          # sysconfig is then the deciding signal — the loader's own fallback
+          # order. The two signals disagreeing with each other would mean the
+          # environment was manipulated, and picking either one a guess.
+          if process_arch not in ("", "arm64", "aarch64"):
+              sys.exit(
+                  f"BUG: PROCESSOR_ARCHITECTURE says {process_arch!r}"
+                  " — an x64 CPython cannot load the ARM64 artifacts"
+              )
+          if interpreter_platform != "win-arm64":
+              sys.exit(f"BUG: expected an ARM64 (win-arm64) interpreter, got {interpreter_platform!r}")
+          if machine not in ("arm64", "aarch64"):
+              sys.exit(f"BUG: expected an ARM64 host, got {machine!r}")
+          PY
           PYTHONPATH=native/native-bin/windows-arm64 python -c "import mm_core; print('abi3 import OK (windows-arm64):', mm_core.api_version(), mm_core.core_version())"
 
       # abi3t (non-PGO). Host 3.15 final (GIL build — the abi3t flavour is
@@ -892,6 +959,48 @@ jobs:
           name: native-bin-windows-arm64
           path: native-bin
 
+      - name: Assert the interpreter is native ARM64 (never x64 emulation)
+        shell: bash
+        run: |
+          # The claim under test is about the INTERPRETER, not the silicon:
+          # `platform.machine()` reports the NATIVE CPU on Windows (CPython's
+          # platform._get_machine_win32 asks WMI), so an x64 interpreter under
+          # emulation reports ARM64 and would pass a machine-only check while
+          # being unable to load the .pyd at all. py/native.py routes the tag on
+          # the PROCESS architecture (`PROCESSOR_ARCHITECTURE`, falling back to
+          # `sysconfig.get_platform()`), so assert exactly those signals here —
+          # and keep the hardware check as a separate condition (a runner image
+          # that is no longer ARM64 hardware invalidates the cell for its own
+          # reason).
+          python - <<'PY'
+          import os
+          import platform
+          import sys
+          import sysconfig
+
+          process_arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().lower()
+          interpreter_platform = sysconfig.get_platform().lower()
+          machine = platform.machine().lower()
+          print(
+              f"process arch: {process_arch or '(unset)'}; "
+              f"interpreter platform: {interpreter_platform}; native machine: {machine}"
+          )
+          # Windows sets PROCESSOR_ARCHITECTURE per PROCESS, so on this host it
+          # must be ARM64; "" (stripped environment) is tolerated because
+          # sysconfig is then the deciding signal — the loader's own fallback
+          # order. The two signals disagreeing with each other would mean the
+          # environment was manipulated, and picking either one a guess.
+          if process_arch not in ("", "arm64", "aarch64"):
+              sys.exit(
+                  f"BUG: PROCESSOR_ARCHITECTURE says {process_arch!r}"
+                  " — an x64 CPython cannot load the ARM64 artifacts"
+              )
+          if interpreter_platform != "win-arm64":
+              sys.exit(f"BUG: expected an ARM64 (win-arm64) interpreter, got {interpreter_platform!r}")
+          if machine not in ("arm64", "aarch64"):
+              sys.exit(f"BUG: expected an ARM64 host, got {machine!r}")
+          PY
+
       - name: Import the stable-ABI artifact for this flavour
         run: |
           PYTHONPATH=native-bin/${{ matrix.tag }} python - <<'PY'
@@ -927,6 +1036,12 @@ jobs:
     # green. The measured total is recorded in the job summary on EVERY run
     # (the trend is tracked as a follow-up). The old 20 MB hard total is physically
     # unreachable with 8 binaries (the 4 abi3 ones alone measured 18.1 MB).
+    # CURRENT REALITY (measured, run 46445656066): the ten binaries total
+    # 43,761,800 B, i.e. the 40 MB guideline is exceeded by 1,818,760 B (~4 %).
+    # The ARM64 pair added 6,932,480 B. The guideline stays advisory and the
+    # per-binary 5 MB gate (all ten pass) remains the enforced limit; this note
+    # exists so the overage is never silently ignored (user decision
+    # 2026-10-03 keeps it non-blocking, docs state the measured value).
     runs-on: ubuntu-latest
     needs:
       [native-build-linux, native-build-macos, native-build-windows, native-build-windows-arm64]
@@ -954,7 +1069,23 @@ jobs:
             found=$((found + 1))
           done < <(find artifacts -type f \( -name '*.so' -o -name '*.pyd' \) | sort)
           echo "binaries: $found, total: $total bytes"
-          if [ "$found" -lt 10 ]; then echo "expected 10 platform binaries (5 abi3 + 5 abi3t), found $found"; exit 1; fi
+          if [ "$found" -ne 10 ]; then echo "expected exactly 10 platform binaries (5 abi3 + 5 abi3t), found $found"; exit 1; fi
+          # The count alone cannot prove the SHAPE: a missing windows-arm64t
+          # cancelled out by a stray file would still read 10. Resolve every
+          # tag to its exact file name (the extension is part of the contract:
+          # Windows keeps the plain .pyd in both flavours, POSIX carries the
+          # abi3 / abi3t suffix) — the `-path` match tolerates whatever prefix
+          # download-artifact's least-common-ancestor produced.
+          for tag in linux-x86_64 linux-aarch64 macos-universal2 windows-x86_64 windows-arm64 \
+                     linux-x86_64t linux-aarch64t macos-universal2t windows-x86_64t windows-arm64t; do
+            case "$tag" in
+              windows-*) name="mm_core.pyd" ;;
+              *t) name="mm_core.abi3t.so" ;;
+              *) name="mm_core.abi3.so" ;;
+            esac
+            hits=$(find artifacts -type f -path "*/$tag/$name" | wc -l | tr -d ' ')
+            if [ "$hits" -ne 1 ]; then echo "expected exactly one $tag/$name, found $hits"; exit 1; fi
+          done
           {
             echo "## native-bin size report"
             echo ""
@@ -974,9 +1105,9 @@ jobs:
     # corruption retreat, cleanup — runs against the real built artifact on
     # every OS (the prebuilt distribution: the native core is the single engine, so every cell
     # runs the same suite). Ubuntu is the extended cell: pip torch enables the
-    # reference-writer cross-check (dtype extension) and the official interoperability gate gate re-runs against
+    # reference-writer cross-check (dtype extension) and the official interoperability gate re-runs against
     # the UPSTREAM pip zipnn 0.5.4 (source-built on the runner) — the
-    # mechanical proof that Neo's files are official-compatible (official interoperability gate).
+    # mechanical proof that Neo's files are official-compatible.
     # The free-threaded ubuntu cell (3.15t against
     # the abi3t artifact): the FULL suite as the no-GIL soak, while the torch/
     # tsc/official interoperability gate legs stay in the GIL ubuntu cell (no cp315t wheels — the
@@ -999,6 +1130,7 @@ jobs:
             artifact: native-bin-windows-arm64
             tag: windows-arm64
             python-version: "3.12"
+            arch: arm64
           # The free-threaded soak on ARM64: the FULL suite under 3.15t
           # against the windows-arm64t abi3t artifact.
           - os: windows-11-vs2026-arm
@@ -1006,6 +1138,7 @@ jobs:
             tag: windows-arm64t
             python-version: "3.15"
             freethreaded: true
+            arch: arm64
           - os: macos-latest
             artifact: native-bin-macos
             tag: macos-universal2
@@ -1037,6 +1170,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           freethreaded: ${{ matrix.freethreaded || false }}
+          # Explicit only on the ARM64 cells (`arch: arm64`); empty elsewhere,
+          # where the action's own default (the runner's os.arch()) is what we
+          # want. Never force x64: macos-latest IS an arm64 host.
+          architecture: ${{ matrix.arch }}
 
       # uv adoption: uv replaces pip in the CI layer. The torch CPU wheel
       # (~200 MB) install below is where uv's resolve+install speedup and the
@@ -1099,16 +1236,69 @@ jobs:
           PYTHONPATH="native/native-bin/${{ matrix.tag }}" \
             python -c "import mm_core; print('integration import OK:', mm_core.api_version(), mm_core.core_version())"
 
+      # The ARM64 cells claim "the aarch64 artifacts run on a real ARM64
+      # interpreter" — assert that instead of assuming it. setup-python's
+      # unset `architecture` falls back to os.arch(), and an x64 fallback would
+      # be invisible to `platform.machine()` on Windows (CPython asks WMI,
+      # which reports the NATIVE processor): the full suite would then fail in
+      # a cascade of unrelated places with no hint of the real cause.
+      - name: Assert the ARM64 cells run on an ARM64 interpreter
+        if: startsWith(matrix.tag, 'windows-arm64')
+        shell: bash
+        run: |
+          # The claim under test is about the INTERPRETER, not the silicon:
+          # `platform.machine()` reports the NATIVE CPU on Windows (CPython's
+          # platform._get_machine_win32 asks WMI), so an x64 interpreter under
+          # emulation reports ARM64 and would pass a machine-only check while
+          # being unable to load the .pyd at all. py/native.py routes the tag on
+          # the PROCESS architecture (`PROCESSOR_ARCHITECTURE`, falling back to
+          # `sysconfig.get_platform()`), so assert exactly those signals here —
+          # and keep the hardware check as a separate condition (a runner image
+          # that is no longer ARM64 hardware invalidates the cell for its own
+          # reason).
+          python - <<'PY'
+          import os
+          import platform
+          import sys
+          import sysconfig
+
+          process_arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().lower()
+          interpreter_platform = sysconfig.get_platform().lower()
+          machine = platform.machine().lower()
+          print(
+              f"process arch: {process_arch or '(unset)'}; "
+              f"interpreter platform: {interpreter_platform}; native machine: {machine}"
+          )
+          # Windows sets PROCESSOR_ARCHITECTURE per PROCESS, so on this host it
+          # must be ARM64; "" (stripped environment) is tolerated because
+          # sysconfig is then the deciding signal — the loader's own fallback
+          # order. The two signals disagreeing with each other would mean the
+          # environment was manipulated, and picking either one a guess.
+          if process_arch not in ("", "arm64", "aarch64"):
+              sys.exit(
+                  f"BUG: PROCESSOR_ARCHITECTURE says {process_arch!r}"
+                  " — an x64 CPython cannot load the ARM64 artifacts"
+              )
+          if interpreter_platform != "win-arm64":
+              sys.exit(f"BUG: expected an ARM64 (win-arm64) interpreter, got {interpreter_platform!r}")
+          if machine not in ("arm64", "aarch64"):
+              sys.exit(f"BUG: expected an ARM64 host, got {machine!r}")
+          PY
+
       - name: Python test dependencies
         env:
           UV_MALWARE_CHECK: "1" # MAL-block expansion — rollback rule: see the native-build-linux toolchain step
         run: # markdownify + pillow are module-level imports of py/information.py, which
           # py/search.py (and therefore the aiohttp migration mock tests) pulls in.
-          # On the 3.15t cell, pillow DOES ship cp315t wheels while aiohttp and
-          # pyyaml do not (PyPI surveyed 2026-10-03) — they
-          # build from sdist on the runner (gcc); their C dependencies
-          # (multidict/yarl/propcache) have cp315t wheels, frozenlist/aiosignal
-          # ship pure-python fallbacks.
+          # On the ubuntu 3.15t cell, pillow DOES ship cp315t wheels while aiohttp
+          # and pyyaml did not when surveyed (PyPI, 2026-10-03) — they build from
+          # sdist on the runner (gcc); their C dependencies (multidict/yarl/
+          # propcache) have cp315t wheels, frozenlist/aiosignal ship pure-python
+          # fallbacks. The Windows ARM64 3.15t cell needs none of that reasoning:
+          # measured 2026-11-30 (run 46445656066) uv resolved 26 prebuilt wheels
+          # in 439 ms — aiohttp 3.14.5, multidict 7.2.1, propcache 0.5.4,
+          # yarl 1.25.1 — so nothing compiles there. Keep the list identical
+          # across cells anyway: the suite must see the same environment.
           uv pip install --system pytest pytest-asyncio aiohttp pyyaml requests pillow markdownify
 
       # Ubuntu-only extras: torch + safetensors drive the REFERENCE-WRITER
@@ -1154,10 +1344,10 @@ jobs:
             --models 1500 --keystrokes 40 --moe-layers 12 --moe-experts 8 \
             --json-out /tmp/front_render_crosscheck.json
 
-      # official interoperability gate: Neo(Rust) compress → official decompress, official
+      # Official interoperability gate: Neo(Rust) compress → official decompress, official
       # compress → Neo decompress, and per-tensor blob parity — against the
       # pip-installed UPSTREAM zipnn 0.5.4 (source build on the runner).
-      - name: official interoperability gate official-zipnn cross-validation (ubuntu GIL cell only)
+      - name: Official interoperability gate — cross-validation against pip zipnn (ubuntu GIL cell only)
         if: matrix.tag == 'linux-x86_64'
         env:
           UV_MALWARE_CHECK: "1" # MAL-block expansion — rollback rule: see the native-build-linux toolchain step

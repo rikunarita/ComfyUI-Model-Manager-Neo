@@ -1,7 +1,7 @@
 """the prebuilt distribution: the distribution invariants — single path, version sync,
 licence inheritance, no third_party residue.
 
-the prebuilt distribution completes the migration: the vendored C core (``third_party/``) and
+The prebuilt distribution completes the migration: the vendored C core (``third_party/``) and
 the ``MM_NATIVE`` switch are gone, the prebuilt ``mm_core`` under
 ``native/native-bin/`` is the single engine, and the release is PREPARED by
 synchronising the version across pyproject / package.json / web/version.yaml
@@ -30,6 +30,7 @@ import json
 import re
 import tomllib
 
+import pytest
 from harness import REPO_ROOT
 
 
@@ -134,6 +135,48 @@ def test_publish_job_is_main_only():
     assert "is missing or empty" in workflow
 
 
+def _job_block(workflow: str, name: str) -> str:
+    """The YAML text of one top-level job (``  <name>:`` up to the next job)."""
+    start = workflow.find(f"\n  {name}:")
+    assert start != -1, f"job {name} not found in native.yml"
+    body = workflow[start + 1 :]
+    lines = body.splitlines(keepends=True)
+    end = len(body)
+    offset = len(lines[0])
+    for line in lines[1:]:
+        if re.fullmatch(r"[ ]{2}[a-z][a-z0-9-]*:[ ]*\n?", line):
+            end = offset
+            break
+        offset += len(line)
+    return body[:end]
+
+
+def test_windows_arm64_jobs_assert_the_interpreter_platform():
+    """Every job that CLAIMS an ARM64 interpreter must assert it that way.
+
+    ``platform.machine()`` cannot do the job on Windows: CPython answers it from
+    WMI (``platform._get_machine_win32`` → ``Win32_Processor.Architecture``),
+    i.e. with the NATIVE processor, so an x64 interpreter under emulation
+    reports ``ARM64`` and passes — while being unable to load the
+    ``windows-arm64`` ``.pyd`` at all. ``sysconfig.get_platform()`` (the
+    interpreter's own build target, ``win-arm64``) is the signal that actually
+    decides importability, and it is what ``py/native.py`` routes on.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8")
+    # the three jobs that build/import/run the ARM64 artifacts on an ARM64 host
+    for job in ("native-build-windows-arm64", "abi3-import-windows-arm64", "integration"):
+        block = _job_block(workflow, job)
+        assert "windows-11-vs2026-arm" in block or job == "integration", job
+        assert "sysconfig.get_platform()" in block, f"{job} must assert the interpreter platform"
+        assert "win-arm64" in block, f"{job} must require the win-arm64 interpreter"
+        # the hardware check stays alongside it (a runner image change to x64
+        # hardware invalidates the cell for a different reason)
+        assert "platform.machine()" in block, f"{job} should report the native machine too"
+    # the linux-only jobs must NOT carry the ARM64 assertion (2a173c4 removed a
+    # misplaced one that turned all four abi3-import cells red)
+    assert "win-arm64" not in _job_block(workflow, "abi3-import")
+
+
 def test_no_legacy_engine_residue_in_compress():
     """py/compress.py is the single-path engine wrapper: none of the vendored
     install machinery (ensure_zipnn and friends) may come back — the route
@@ -157,3 +200,85 @@ def test_no_legacy_engine_residue_in_compress():
     # and the module never imports the vendored package
     text = (REPO_ROOT / "py" / "compress.py").read_text(encoding="utf-8")
     assert not re.search(r"^\s*(from|import)\s+zipnn\b", text, re.MULTILINE)
+
+
+def test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps():
+    """``.github/zizmor.yml``'s cache-poisoning ignores are keyed by LINE NUMBER,
+    so any edit to ``native.yml`` above them silently invalidates them.
+
+    That has now happened three times (a size-budget comment insert shifted them
+    by +2; the ARM64 job insert by ~+100; a ten-line deletion in the abi3-import
+    job by -10 and left FOUR high-severity findings un-suppressed). The config
+    calls this brittleness deliberate — "a suppressed finding RE-APPEARS and
+    forces re-review" — so the re-review needs a mechanical trigger: this test
+    compares the ignore list against the steps that actually produce the
+    findings. Re-point the numbers with
+    ``grep -n 'rust-cache@\\|setup-uv@' .github/workflows/native.yml`` and
+    re-verify with ``zizmor --offline .github`` at the CI pin (1.31.1).
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8").splitlines()
+    step_lines = [
+        number
+        for number, line in enumerate(workflow, start=1)
+        if "Swatinem/rust-cache@" in line or "astral-sh/setup-uv@" in line
+    ]
+    config = (REPO_ROOT / ".github" / "zizmor.yml").read_text(encoding="utf-8")
+    ignored = [int(m) for m in re.findall(r"^\s*-\s*native\.yml:(\d+)\b", config, re.MULTILINE)]
+    assert len(step_lines) == 13, f"the 13 cache steps moved or were added/removed: {step_lines}"
+    assert ignored == step_lines, (
+        "zizmor.yml's line-scoped cache-poisoning ignores are stale — "
+        f"config says {ignored}, native.yml has {step_lines}"
+    )
+
+
+def test_every_shipped_binary_name_is_gitignored():
+    """A local build must be un-committable for BOTH artifact families.
+
+    ``*.so`` covers Linux/macOS (``mm_core.abi3.so`` / ``.abi3t.so``); the
+    Windows artifacts are ``mm_core.pyd`` and are covered by the generic
+    byte-code pattern ``*.py[cod]`` (its character class matches ``.pyc``,
+    ``.pyo`` and ``.pyd``) rather than by a rule of their own — an easy thing
+    to "clean up" without noticing that it silently made the two Windows
+    release binaries committable from a dev worktree.
+    """
+    if not (REPO_ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
+    import subprocess
+
+    names = [
+        "native/native-bin/linux-x86_64/mm_core.abi3.so",
+        "native/native-bin/linux-aarch64t/mm_core.abi3t.so",
+        "native/native-bin/macos-universal2/mm_core.abi3.so",
+        "native/native-bin/macos-universal2t/mm_core.abi3t.so",
+        "native/native-bin/windows-x86_64/mm_core.pyd",
+        "native/native-bin/windows-arm64/mm_core.pyd",
+        "native/native-bin/windows-x86_64t/mm_core.pyd",
+        "native/native-bin/windows-arm64t/mm_core.pyd",
+    ]
+    ignored = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "check-ignore", "--stdin"],
+        # Byte input with explicit LF, on purpose. With ``text=True`` Python
+        # writes the paths with Windows CRLF line endings and git's
+        # check-ignore keeps the "\r" as part of the path — the names then
+        # match NO ignore rule, and the test fails on Windows only (measured:
+        # the Windows integration cells of native run 46977913418 reported
+        # every "\r"-suffixed path as not-ignored; only the LAST name, which
+        # ``"\n".join`` leaves unterminated, arrived clean and was covered).
+        # The trailing newline makes the last path a complete line as well.
+        input=("\n".join(names) + "\n").encode(),
+        capture_output=True,
+        timeout=60,
+    )
+    # An ALREADY-tracked path is not reported by check-ignore (tracked files
+    # override the ignore rules) — on a main checkout the ten artifacts are
+    # committed, so only the untracked ones can be judged. Compare against the
+    # union of "ignored" and "tracked", and require every name to be in it.
+    tracked = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "--", "native/native-bin"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.split()
+    covered = set(ignored.stdout.decode().split()) | set(tracked)
+    missing = [name for name in names if name not in covered]
+    assert not missing, f"these shipped binary names are neither ignored nor tracked: {missing}"

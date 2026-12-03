@@ -4,7 +4,8 @@ Every safetensors 0.8 dtype (all 22 spellings) compresses through the
 native pipeline: the five compatibility-band floats exactly like before
 (official-decodable blobs, no marker), everything else through the Neo
 extension band (codes 128-146, ``znn_neo_extended="1"`` marker, explicit
-rejection by official tools — pinned by ``scripts/l5`` section E).
+rejection by official tools — pinned by ``scripts/cross_validation/official_cross.py``
+section E).
 
 Gates covered here (dtype extension 完了条件 "all extension dtypes round-trip green"):
 
@@ -21,7 +22,7 @@ Gates covered here (dtype extension 完了条件 "all extension dtypes round-tri
 
 (the prebuilt distribution retired the legacy-path rejection test together with the vendored
 C core — the OFFICIAL zipnn's explicit refusal of extension-band files is
-pinned by the official interoperability gate CI cross-validation instead.)
+pinned by the official interoperability gate's cross-validation instead.)
 
 Skips cleanly when no native binary exists for this platform (the CI verify
 job); the native workflow's integration job runs it against the artifact.

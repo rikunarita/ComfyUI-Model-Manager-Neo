@@ -85,15 +85,18 @@ fn core_version_string() -> String {
 ///
 /// Built with the CPython Stable ABI (abi3-py312): this single binary serves
 /// CPython 3.12 and newer. The free-threaded flavour (`abi3t-py315`, PEP 803)
-/// is a separate artifact per platform tag. The safetensors pipeline exposed the ZipNN
-/// safetensors jobs, delta compression the delta compression + batch primitives; dtype extension
-/// extended the dtype coverage INSIDE the codec (no new functions —
-/// `api_version` stayed 3); the scan/index work (`api_version` 4) adds the scan / hygiene
-/// / safetensors-header / hash surface (`scan_models`, `scan_hygiene`,
-/// `safetensors_header`, `hash_file`, `hasher_new`/`update`/`finalize`) + the
-/// persistent front-matter index (the later phases of the refresh plan);
-/// `api_version` 5 adds the display tensor tree and the optional
-/// library watcher.
+/// is a separate artifact per platform tag.
+///
+/// The Python-facing surface grew with the features, one `api_version` step
+/// each: the safetensors pipeline added the ZipNN safetensors jobs
+/// (`api_version` 2), delta compression added the delta and batch primitives
+/// (3), dtype extension widened the dtype coverage INSIDE the codec without
+/// adding functions (still 3), the scan/index work added the scan / hygiene /
+/// safetensors-header / hash surface plus the persistent front-matter index
+/// (4), the display tensor tree and the optional library watcher followed (5),
+/// and the preview WebP codec — `webp_decode`/`webp_decode_animation`/
+/// `webp_encode`/`webp_encode_animation`, zenwebp-backed — is `api_version` 6.
+/// `py/native.py` pins the accepted range and CI asserts the two sides agree.
 #[pymodule]
 mod mm_core {
     use pyo3::prelude::*;

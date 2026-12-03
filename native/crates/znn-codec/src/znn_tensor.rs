@@ -887,7 +887,9 @@ mod tests {
             assert_eq!(back.shape, vec![nelem]);
             // a shape that does not end on a byte boundary is refused
             let bad_blob = tensor_header(&scheme, nbytes as u64, &[7]); // 7×4=28 bits
-            assert!(dtype == "F4" || true);
+            // NOTE: no separate "F4 only" shortcut here — every dtype in this
+            // loop is sub-byte (4 or 6 bits), so 7 elements never land on a
+            // byte boundary and the refusal below must hold for all three.
             if bits * 7 % 8 != 0 {
                 assert!(inspect_tensor(&bad_blob).is_err(), "{dtype} 7 elems");
             }

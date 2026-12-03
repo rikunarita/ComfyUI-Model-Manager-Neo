@@ -39,7 +39,7 @@ Neo クリーン正式実装（ゼロ統計自動選択 `select_truncation`・�
 空 raw チャンク + 復元 0 埋め・構造的に可逆）、sub-byte（F4/F6）の bits
 基準 shape 検証、帯別 byte5 厳格ゲート（互換帯ブロブは正準モードのみ）。
 公式 zipnn 0.5.4 は拡張帯ブロブを `ValueError: Unsupported Dtype N` で
-明示拒否（scripts/l5 セクション E が pip 実ビルド against で固定）。
+明示拒否（`scripts/cross_validation/official_cross.py` セクション E が pip 実ビルド against で固定）。
 **complex128/bcomplex32（code 129/131）は codec 級のみ** — safetensors 0.8
 表現が存在しないため、パイプラインの復元は明示エラーで拒否します。
 
@@ -159,6 +159,18 @@ native/
   `--no-default-features --features extension-module,ft`（zigbuild 経路）または
   `--no-default-features --features ft`（maturin 経路 — tool.maturin の features が
   `pyo3/extension-module` を常に付与するため）。
+- **ローダーのプラットフォーム判定**: `native-bin/<tag>` の選択は Linux/macOS が
+  OS + `platform.machine()`（Rosetta / マルチアーキでもプロセスを表す）、
+  **Windows だけはプロセスのアーキテクチャ**です。Windows の
+  `platform.machine()` は WMI（`Win32_Processor.Architecture`）経由で**物理 CPU** を
+  返す実装（CPython `platform._get_machine_win32` — "WOW64 processes mask the native
+  architecture"）なので、ARM64 機上の x64 CPython でも `ARM64` になります。その解釈系が
+  ロードできるのは x86_64 成果物（Windows の x64 エミュレーション）なので、
+  マシン文字列で選ぶと `windows-arm64` を取り違えて import が失敗します。
+  `py/native.py::_windows_process_arch()` が `PROCESSOR_ARCHITECTURE`（無ければ
+  `sysconfig.get_platform()`）で判定し、32bit / 未知アーキは成果物なしとして拒否します。
+  同じ判定は `scripts/bench/front/cross_check.py` が写像として持ち、
+  `tests/test_native_loader.py` が両者の一致を機械比較しています。
 - **`panic = "unwind"` 固定**（release profile）: パニックは PyO3 境界で捕捉され
   Python 例外になる。`abort` は ComfyUI プロセスを殺すため禁止。
 - **lint**: `clippy::pedantic = warn`（CI は `-D warnings` なので実質 deny）、
@@ -318,18 +330,18 @@ readelf・lipo 等の無い環境でも
 
 ### 検証状況（初回計測 完了、2026-09-23、native.yml @ 81854f5 全ジョブ緑）
 
-| ターゲット            | ビルド経路                                                                                        | 検証結果                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| linux-x86_64          | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル + CI 緑。import 疎通: CPython **3.10 / 3.11 / 3.13**（410,416 B）                           |
-| linux-aarch64         | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル（readelf で AArch64 + GLIBC≤2.28 確認）+ CI 緑（383,824 B）                                 |
-| windows-x86_64 (MSVC) | maturin（windows-latest）                                                                         | CI 緑。import 疎通: CPython 3.11（163,840 B、`mm_core.pyd`）                                         |
-| macos-universal2      | maturin universal2 = 両 arch + lipo                                                               | CI 緑。lipo: x86_64+arm64、import 疎通: CPython 3.11 arm64（666,032 B）                              |
-| linux-x86_64t         | cargo zigbuild `--no-default-features --features extension-module,ft`（非 PGO — abi3t v1 の決定） | CI 緑（import 疎通 = 3.15 final GIL + フリースレッドの両フレーバ）                                   |
-| linux-aarch64t        | 同上（クロス・非 PGO）                                                                            | CI 緑                                                                                                |
-| macos-universal2t     | maturin `--no-default-features --features ft` universal2（非 PGO）                                | CI 緑（lipo + 両フレーバ import 疎通）                                                               |
-| windows-x86_64t       | maturin `--no-default-features --features ft`（非 PGO）                                           | CI 緑（`mm_core.pyd` — PEP 803 も Windows の拡張子は変えない。GIL 版と `<tag>t` ディレクトリで分離） |
-| windows-arm64 (MSVC)  | maturin（windows-11-vs2026-arm）                                                                  | **CI 初回実走待ち**（PE machine = ARM64 をネイティブ検証する `verify_native_binary.py` 済み）        |
-| windows-arm64t        | maturin `--no-default-features --features ft`（非 PGO・ARM64 ホスト）                             | **CI 初回実走待ち**（GIL + フリースレッド両 flavour の import スモークを同一 job に同梱）            |
+| ターゲット            | ビルド経路                                                                                        | 検証結果                                                                                                                            |
+| --------------------- | ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| linux-x86_64          | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル + CI 緑。import 疎通: CPython **3.10 / 3.11 / 3.13**（410,416 B）                                                          |
+| linux-aarch64         | cargo zigbuild（glibc 2.28 下限）                                                                 | ローカル（readelf で AArch64 + GLIBC≤2.28 確認）+ CI 緑（383,824 B）                                                                |
+| windows-x86_64 (MSVC) | maturin（windows-latest）                                                                         | CI 緑。import 疎通: CPython 3.11（163,840 B、`mm_core.pyd`）                                                                        |
+| macos-universal2      | maturin universal2 = 両 arch + lipo                                                               | CI 緑。lipo: x86_64+arm64、import 疎通: CPython 3.11 arm64（666,032 B）                                                             |
+| linux-x86_64t         | cargo zigbuild `--no-default-features --features extension-module,ft`（非 PGO — abi3t v1 の決定） | CI 緑（import 疎通 = 3.15 final GIL + フリースレッドの両フレーバ）                                                                  |
+| linux-aarch64t        | 同上（クロス・非 PGO）                                                                            | CI 緑                                                                                                                               |
+| macos-universal2t     | maturin `--no-default-features --features ft` universal2（非 PGO）                                | CI 緑（lipo + 両フレーバ import 疎通）                                                                                              |
+| windows-x86_64t       | maturin `--no-default-features --features ft`（非 PGO）                                           | CI 緑（`mm_core.pyd` — PEP 803 も Windows の拡張子は変えない。GIL 版と `<tag>t` ディレクトリで分離）                                |
+| windows-arm64 (MSVC)  | maturin（`windows-11-vs2026-arm`・非 PGO）                                                        | CI 緑（run `46445656066`）。PE machine `0xaa64` 検証 + import 疎通 3.12/3.14 + abi3-import 2 セル + integration 1 セル。3,467,776 B |
+| windows-arm64t        | maturin `--no-default-features --features ft`（非 PGO・ARM64 ホスト）                             | CI 緑（run `46445656066`）。PE machine 検証 + GIL/フリースレッド両 flavour の import スモーク + abi3-import 2 セル。3,464,704 B     |
 
 **2026-10-03 以降の検証マトリクス**: floor 3.12 化により
 abi3 の CI 検証解釈系は **3.12 / 3.14**（上表 GIL 行の 3.10 / 3.11 / 3.13 は旧 floor
@@ -382,7 +394,7 @@ cargo-zigbuild 0.23.4 で確認）。macOS 成果物は macOS 上でビルドし
 2026-09-24）の逐条移植で、出力バイトは移行期の ゴールデン差分が C プリビルド
 .so と**バイト単位で一致**することを実証済みです（9,880/9,880 — 証跡は
 `scripts/bench/results/golden_diff.json` にコミット。プリビルト配布 以降の公式互換の
-機械証明は official interoperability gate クロス検証〔native.yml integration・pip zipnn 0.5.4〕が担います）。
+機械証明は公式相互運用ゲートのクロス検証〔native.yml integration・pip zipnn 0.5.4〕が担います）。
 **unsafe はフォーマット中核（znn-codec 範囲）でゼロ**。safetensors パイプライン の追加は
 `safetensors_io::StContainer::open` の **read-only mmap 1 箇所のみ**
 （memmap2 の安全境界。SAFETY コメント付きでレビュー済み — 選定された
@@ -394,8 +406,8 @@ cargo-zigbuild 0.23.4 で確認）。macOS 成果物は macOS 上でビルドし
 
 移行期（znn-codec–7）は C プリビルド .so（`third_party/zipnn-core-bin/`）を
 ゴールデン生成器に、Rust 出力と**バイト単位**で照合する golden differential 差分ゲート
-（`scripts/l2/golden_diff.py`・フル 10,500 ケース）を CI（native-diff ジョブ +
-fuzz-long の l2-full コンパニオン）で常設していました。プリビルト配布 の
+（`scripts/l2/golden_diff.py`・フル 10,500 ケース）を CI（旧 native-diff ジョブ +
+fuzz-long のフルケース・コンパニオン）で常設していました。プリビルト配布 の
 `third_party/` 撤去とともに**退役**済みです:
 
 - 証跡 JSON は `scripts/bench/results/golden_diff.json` / `golden_speed.json` に
@@ -403,7 +415,7 @@ fuzz-long の l2-full コンパニオン）で常設していました。プリ�
   9,880/9,880・付録 C クラス 495/495 安全処理）。スクリプト本体
   （`golden_diff.py`）と駆動用の `znn-cli batch` は git 履歴から復元できます
   （`znn-cli` クレート自体も計画完了後の整理でワークスペースから削除済み）。
-- 退役後の公式 ZipNN 互換の機械証明は **official interoperability gate クロス検証**（native.yml
+- 退役後の公式 ZipNN 互換の機械証明は**公式相互運用ゲートのクロス検証**（native.yml
   integration・ubuntu セル）: pip の**公式 zipnn 0.5.4** をランナーで
   ソースビルドし、「Neo(Rust) 圧縮 → 公式解凍」「公式圧縮 → Neo 解凍」+
   テンソルブロブ parity を毎 push で実行します（`scripts/cross_validation/official_cross.py`）。
