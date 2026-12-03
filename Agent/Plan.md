@@ -600,7 +600,19 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       は 2 タグディレクトリを保持。LCA で素の `.pyd` になる経路は無い）
 - [x] `size-budget` が 10 artifact contract で green（run `46478278751`:
       10 本 / 43,762,408 B。形状は `<tag>` → 期待ファイル名の完全一致へ強化。
-      40 MB 目安は advisory 超過のまま）
+      40 MB 目安は advisory 超過のまま。**追記 2026-12-03（第 10 精査）**:
+      40 MB 目安ブランチ自体が無テストで、`::warning::` を `exit 1` にしても
+      全緑だった（§1.1 のユーザ決定を破る退行が素通り）。44 MiB の合成ツリーで
+      exit 0 + warning + job summary まで固定 — MEMO §32.2）
+- [x] CI 構造契約の機械固定（**2026-12-03（第 10 精査）追加** —
+      `tests/test_native_workflow_contract.py` 17 テスト: 10 タグ集合の 8 か所一致・
+      検証器呼び出しの tag↔path 一致と全被覆・ARM64 セルの
+      `architecture: arm64` / `arch: arm64`・upload 10 本ちょうど・下流 3 ジョブの
+      `needs`・両 import 行列の (version, freethreaded, tag)・integration の
+      tag↔artifact↔os 対応・**ubuntu GIL 専用 3 レッグ（公式 zipnn 相互運用 /
+      torch / Rust↔TS）の `if:` が実在する GIL セルに束縛されていること**。
+      行数を変えない編集は zizmor の行番号テストも鳴らず素通りしていた
+      （変異 16 件が生存）— MEMO §32.1）
 - [x] integration matrix が Windows ARM64 で green（同 run: `windows-arm64` GIL と
       `windows-arm64t` 3.15t の 2 セル success。2026-12-02 に `arch: arm64` の明示と
       解釈系アーキテクチャの断言を追加。**追記 2026-12-02（第 4 精査）**: 同日の
@@ -612,7 +624,13 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       充足しうる fail-open を修正し、当該 step を pytest 化した — MEMO §31.1。
       なお §29.6 の実走で `f4998cf` の integration 6 セル全緑は確認済み）
 - [x] `publish-native-bin` staging target が 10 本に同期（staging 表・`git add -f`
-      検証リストが 10 本。2026-12-02 に台本自体を pytest で実行するテストを追加）
+      検証リストが 10 本。2026-12-02 に台本自体を pytest で実行するテストを追加。
+      **追記 2026-12-03（第 10 精査）**: その「10 本検証」テストはパス文字列が
+      native.yml のどこかにあるかを見るだけで常に真だった。当該ステップの
+      `for f in` リスト自体を集合 + 件数で比較し、台本を実行する 3 テスト
+      〔正常 / 欠落 / 0 バイト〕を追加。さらに content 分類フォールバックの
+      ELF e_machine 写像が未検証だった（入れ替えても全緑）ため、各 tag に
+      落ちたバイトで写像を固定 — MEMO §32.3）
 - [x] README / USAGE ×4 / native docs が同期（2026-12-02 に「Windows は解釈系の
       アーキテクチャで選ぶ」を 4 言語 README / USAGE と native 2 文書へ追記）
 - [ ] merge 後、main publish で `native-bin` が更新された — **ユーザ作業で完了済み**

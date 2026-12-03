@@ -143,9 +143,14 @@ jobs:
         run: ruff format --check py __init__.py tests scripts conftest.py
 
       # Regression suite: the model-detail route executorization contract and the py/native.py
-      # loader (platform tags, handshake, diagnostics). On dev/PR checkouts no
-      # mm_core binary is committed, so the native-path tests skip here; on
-      # main (where publish-native-bin commits the artifacts) and in the native
-      # workflow's integration job they run against the real binary on every OS.
+      # loader (platform tags, handshake, diagnostics), plus the distribution
+      # gates (verifier, build script, size budget, publish staging, workflow
+      # contract). dev and main BOTH carry committed native-bin artifacts
+      # (`git ls-files native/native-bin` — 8 on dev, all 10 on main after
+      # publish-native-bin), so the artifact-backed tests run here too; only
+      # the cells whose artifact this branch does not carry skip (on dev: the
+      # windows-arm64 / windows-arm64t pair). The native workflow's
+      # integration job runs the same suite against the freshly built binary
+      # on every OS.
       - name: Python tests (pytest)
         run: python -m pytest tests -q

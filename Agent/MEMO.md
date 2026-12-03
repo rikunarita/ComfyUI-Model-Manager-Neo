@@ -876,8 +876,10 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
   machine `0xaa64` と flavour フォワーダを実測確認 — §24）。
   PGO 適用済み = linux-x86_64 と Windows x86_64 の GIL 成果物（ARM64 は非 PGO）。
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
-  pytest 491 passed + 5 skipped（native 成果物あり・2026-12-03 実測 — §31）・
-  成果物なしでは 355 passed + 141 skipped（成果物依存テストが設計どおり skip）。
+  pytest **514 passed + 5 skipped**（native 成果物あり・2026-12-03 実測 —
+  §32 で +23）・成果物なしでは **368 passed + 151 skipped**（成果物依存
+  テストが設計どおり skip。`uv sync --frozen` 相当 = torch /
+  huggingface_hub / numpy / safetensors ありの実測値）。
 - **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
   双方向クロス検証）が恒久の互換性ゲート**。
 - **ツールチェーン**: CI は Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
@@ -3088,3 +3090,172 @@ trigger も不変。dev push で ci.yml / native.yml / security.yml が自動起
   CI の `abi3-import-windows-arm64` を代替根拠とする）。
 - **dev の自動削除対策**（§30.8）は引き続きユーザ専任の設定領域。今回も
   push 前に `git fetch` で dev の存在を確認した（§1.2 の冒頭規程）。
+
+## 32. セッション 2026-12-03（第 10）— §30 / §31 との統合と、native.yml の CI 契約・advisory ブランチ・content 分類の機械固定
+
+> §30（`54b5915`）と §31（`4921758`）の**両方と同じ dev tip `f4998cf` を独立に
+> 精査した並行セッション**の統合記録。§23 / §26 / §27 / §28 / §31.0 の前例どおり、
+> push 時に remote dev へ着地していた両セッションの実装を**全面的に採用**し、
+> 自側の重複は破棄して、ユニーク差分だけを積み直した。
+> 手法は「変異テストを先に網羅実行して捕捉力を測る」（§1.2 の規程）。
+
+### 32.0 統合の内容（自コミット破棄の根拠）
+
+本セッションは 2 度 push を拒否され、そのたびに remote dev の先行コミットを
+確認して付け替えた:
+
+| 自側の差分                                           | 処理     | 採用した先行実装と根拠                                                                                                                                                                             |
+| ---------------------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build-native.sh` の値なしフラグの `$# -ge 2` ガード | **破棄** | §30.4（`4517104`）が同一ガード・同一理由で実装済み                                                                                                                                                 |
+| dangling フラグの回帰テスト                          | **破棄** | §30 の同名テストが同一                                                                                                                                                                             |
+| 自前の wheel glob 挙動テスト（4 セル）               | **破棄** | §30.3 の `tests/test_build_native_recipe.py` が**上位互換**（10 ターゲット全レシピ・argv・triple の glibc 床・ft 排他・出力名・size 予算、偽 maturin が**より新しい mtime のデコイ wheel**を置く） |
+| 自前の合成 ELF + `TestElfAbi3Contract`（11 セル）    | **破棄** | §30.2 の `_elf64_dynamic` + `TestElfAbi3Promises` が**上位互換**（DT_NULL 終端・`vn_next` チェーン・libpython の前置一致・aarch64t）                                                               |
+| 「big-endian thin Mach-O は見送り」等の判断          | 踏襲     | §31.5 が独立に再検証して同じ結論                                                                                                                                                                   |
+
+`git reset --hard origin/dev` のたびに **main→dev の逆流が無いことを機械確認**
+（`git merge-base --is-ancestor origin/main HEAD` = false。§30.8 の dev 再作成
+にも追従）。自側のユニーク差分（下記）はそのまま再適用した。
+
+**採用版 `4921758` に対する変異実測（pristine worktree）= 59 変異中
+43 CAUGHT / 16 SURVIVED**。生存 16 件はすべて **native.yml の CI 契約**と
+**size-budget / publish の台本**に集中していた（§30 の対象は 4 スクリプト、
+§31 の対象はステージング鮮度・flavour 断言・`--glibc-floor` の usage 経路で、
+いずれもワークフローの**構造契約**は対象外）。以下が本セッションの差分。
+
+### 32.1 差分 1: native.yml の Phase 7 構造契約が無ピン（新設 `tests/test_native_workflow_contract.py`、17 テスト）
+
+**行数を変えない編集は zizmor の行番号テストも鳴らない**ため、CI 側の契約
+退行が完全に素通りする（すべて pristine worktree で生存を実測）:
+
+| 変異（行数不変）                                                | 意味                                                                                                                                                 |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `architecture: arm64` → `x64`（build / abi3-import の ARM64）   | x64 解釈系で「ARM64 実機」を名乗るセルになる                                                                                                         |
+| integration の `arch: arm64` → `x64`                            | 同上（フル pytest が無関係な失敗の連鎖になり真因が読めない）                                                                                         |
+| `windows-arm64t` 検証ステップを GIL 成果物へ向け直す            | **abi3t 成果物が一度も検証されない**（§22 の「空振り」族）                                                                                           |
+| 検証タグの typo（`windows-arm64t` → `windows-arm64`）           | 同上                                                                                                                                                 |
+| upload の `windows-arm64t` パスを GIL の重複に                  | 成果物 1 本が run から消える                                                                                                                         |
+| `size-budget` の `needs` から ARM64 ビルドを削除                | 成果物未到着でサイズゲートが走る（競合）                                                                                                             |
+| **linux `abi3-import` の 3.15 セルの tag を `linux-x86_64` に** | abi3t は 3.15 GIL でも読めるので import は成功し、**load table の abi3t 列が実証されない**（§31.2 の flavour 断言は解釈系を見るだけで tag を見ない） |
+| integration の ARM64 セルの `artifact` を x64 上げ物に          | tag と_artifact_の対応が崩れる                                                                                                                       |
+| **公式 zipnn 相互運用ゲートの `if:` を存在しない tag に**       | **恒久の互換性ゲート（§1.2）が一度も走らないまま job は緑**                                                                                          |
+| torch クロスチェック / Rust↔TS wire クロスチェックの `if:` 同上 | 同型の silent disable                                                                                                                                |
+
+追加したテスト:
+
+1. **10 タグ集合の 8 か所機械一致**（§26.4 の手動確認を恒久化）—
+   ローダーの実 `_base_platform_tag()` × flavour / `build-native.sh` の
+   case 表 / 検証器の `_FORMAT_BY_BASE_TAG` / publish staging の `targets`
+   dict（**AST リテラル読取り・exec しない**）/ size-budget の形状ループと
+   ファイル名 map / integration staging の `need=` map / Phase 7 テスト
+   5 モジュールの自テーブル（§30 の recipe 表を含む。行キーと tag 列の一致も）。
+   shell の `case` は腕を解析して Python 側で先頭一致解決（`fnmatch`）。
+2. **検証器呼び出しの tag↔path 一致** + **10 タグ全被覆** + 二重検証の検出
+   （linux のループはヘッダの tag 列と `case` map から展開）。
+3. **ARM64 セルの解釈系ピン**（ARM64 2 ジョブの全 setup-python、integration の
+   ARM64 2 セル。**他セルは arch を持たない** = macos-latest は arm64 ホスト）。
+4. **upload パス = 10 本ちょうど**（重複・余剰を検出）。
+5. **下流 3 ジョブの `needs` = 4 ビルドジョブ**、abi3-import 2 系の `needs`。
+6. **両 import 行列の (version, freethreaded, tag) 三つ組**を完全固定
+   （3.12/3.14 × abi3、3.15 GIL/FT × abi3t）。
+7. **integration 各セルの tag ↔ artifact ↔ os ↔ freethreaded の対応**。
+8. **ubuntu GIL 専用 3 レッグの `if:` が「実在する GIL セル」に束縛されていること**
+   （条件の文字列と、その tag が行列に存在することの両方を検査。
+   レッグのリネーム・削除も検出）。
+9. native.yml 中の全 `native/native-bin/<tag>/<file>` リテラルが出荷形状に適合。
+
+### 32.2 差分 2: `size-budget` の 40 MB 目安ブランチが丸ごと無テスト
+
+`::warning::` を `exit 1` に置き換えても全緑（実測）。§1.1 のユーザ決定
+（**1 本 5 MiB がハード、合計 40 MB は advisory で run をブロックしない**）を
+破る退行が素通りする状態。`test_the_total_guideline_is_advisory_not_a_gate`
+を追加: 8×4 MiB + FAT 2×6 MiB = 44 MiB（per-binary は全て緑）で
+**exit 0 + `::warning::` + job summary の `**OVER GUIDELINE** (> 40 MB by 10%)`**
+と総バイト数まで固定。§31.4 が直した `_run` の起動形（`bash --noprofile
+--norc -e`）をそのまま使う。
+
+### 32.3 差分 3: `publish-native-bin` の検証リスト tests が空 + content 分類が未検証
+
+- 旧 `test_the_step_still_verifies_all_ten_paths_after_staging` は
+  `native/native-bin/<tag>/<name>` が **native.yml のどこかに存在するか**を
+  見るだけで、ビルドジョブの upload / 検証ステップが全 10 本を言及しているため
+  **常に真**。当該ステップのリストから 1 本を他タグの重複に置き換えても緑
+  （実測）。→ ステップを YAML で名前抽出し `for f in …` の**リスト自体**を
+  集合 + 件数で比較。さらに**台本を実行**する 3 テスト（正常 10 本 = exit 0 /
+  1 本欠落 / 1 本 0 バイト = `test -s` が発火）を追加。
+- **content 分類のフォールバック自体が未検証**: 既存の LCA テストは素の
+  `.pyd` で先に落ちるため、ELF `e_machine` 写像
+  `{0x3E: linux-x86_64, 0xB7: linux-aarch64}` を**入れ替えても全緑**（実測）。
+  → POSIX 6 本を tag ディレクトリ無し・Windows 4 本を tag 付きで置いた
+  「フォールバックが到達可能かつ完全」な配置で全 10 本をステージさせ、
+  **各 tag に落ちたバイト**で写像を固定。未知 e_machine（RISC-V 0xF3）が
+  推測されず fail-closed になることも追加。
+
+### 32.4 小さな表記修正（実測で誤りと確認できたもののみ）
+
+- `tests/test_distribution.py::test_publish_job_is_main_only` のコメント
+  「all four platforms」→ 5 プラットフォーム × 2 flavour = 10 本
+  （Phase 7 の 8→10 移行の取りこぼし、§27.5 と同種）。
+- `ci.yml` の pytest ステップのコメント「On dev/PR checkouts no mm_core
+  binary is committed, so the native-path tests skip here」は**事実誤り**。
+  `git ls-files native/native-bin` の実測で dev は 8 本を追跡しており、
+  ci.yml（ubuntu）でも artifact 依存テストは走る。実態（dev 8 本 / main 10 本、
+  未追跡の ARM64 2 本のセルだけ skip）へ修正。**コメントのみ・挙動不変**。
+
+### 32.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **`native.yml` は本セッションでは 1 行も変更していない**（§31 が編集した
+  ため zizmor 行番号は §31 側で再ポイント済み。本セッションの追加は無修正で緑）。
+- **`check_macho` の big-endian thin Mach-O**: 64bit big-endian Mach-O は現行
+  出荷対象に存在せず、thin は universal2 のスライス検査で落ちる。実害ゼロ・
+  判定方向を変えるリスクがあるため見送り（§31.5 と同一結論）。
+- **`wheel="$(ls -t … | head -1)"` の glob 不一致**: ls 自身のエラーが glob 名を
+  含むため §27.4 の「無言死」とは異なり診断可能。`|| true` は空文字列で後段を
+  壊す方向なので触らない（§30.5 / §31.5 と同一結論）。
+- **`native-bin/README.md` の debug ビルド手順と実 artifact テストの衝突**:
+  手順どおり debug `.so` をコピーすると glibc 2.34+ / 76 MB のため実 artifact
+  2 テストが落ちる（実測）。CI では worktree = コミット内容（integration は
+  新ビルド成果物）なので判定は正しい。テストを `git show HEAD:` 読取りに変えると
+  integration セルで**新成果物を検証しなくなる**（ゲート弱化）ため変更しない。
+- **`py/native.py` / `cross_check.py`**: §30.1 / §31 が変異で捕捉済み。本セッション
+  でも 5 変異（sysconfig 優先化 / machine 回帰 / FT floor の `>` 化 / ARM64EC 受理 /
+  x86 受理）を再実行し全 CAUGHT。**新たなバグなし**。
+
+### 32.6 ゲート実測（統合後・すべて緑）
+
+- `pytest tests -q` = **514 passed / 5 skipped**（成果物あり。採用版
+  `4921758` の 491/5 に本セッションの 23 テストを加えた数）。
+  skip = dev 追跡成果物が `scan_diagnostics` 以前 1 / 未公開の Windows
+  ARM64 成果物 4。
+- **成果物なしモード**（§1.2 の両モード規程）= **368 passed / 151 skipped**。
+- 単独実行（収集順依存の検出）: Phase 7 の 8 テストファイルすべて単独で緑。
+- `ruff check` / `ruff format --check`（**CI ピン 0.17.5**）/ `mypy`（16 ファイル
+  0 件）/ `pnpm typecheck` / `pnpm lint` / `pnpm exec prettier --check .`（全ツリー）。
+- `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets
+--all-features -- -D warnings` / `cargo test --workspace --exclude mm-core`
+  （206 + 4 passed、rustc **1.100.1** = CI 同一）。
+- `zizmor --offline .github`（**CI ピン 1.31.1**）= No findings
+  (15 ignored, 49 suppressed)。`actionlint 1.7.7` = 既知の
+  `windows-11-vs2026-arm` runner-label FP 5 件のみ。
+- **変異テスト 59 件すべて CAUGHT**（採用版では 43/59、生存 16 件は
+  §32.1–§32.3 の領域）。
+
+### 32.7 GitHub Actions のセッティング
+
+**追加の設定は不要**（§25.6 / §26.6 / §27.7 / §30.7 / §31.7 と同一結論）。
+本セッションの変更はテスト + コメントのみで、ジョブ構成・トリガーは不変。
+新設テストは `ci.yml`（ubuntu）と `native.yml` の integration 6 セル /
+native-build-linux の pytest ステップで自動実行される。`pyyaml` は両
+ワークフローの pytest セルに明示 install 済み（§26.3）なので依存は増えない。
+実走結果の確認は §1.1 の規程どおり**次ターンのユーザ指示時**。
+
+### 32.8 残件
+
+- dev の CI 実走確認（§30 / §31 のコミット + 本セッション分・ユーザ指示待ち）。
+  本節の確認対象 = 新設 `tests/test_native_workflow_contract.py` が
+  ubuntu / Windows ×3 / macOS の全セルで緑になること（YAML 解析のみ・
+  OS 依存なし）と、`test_publish_staging.py` の bash 実行 3 件が macOS セルでも
+  走ること（`test -s` / `for f in` は POSIX・BSD 依存なし）。
+- fresh clone での ARM64 import は引き続き実機が無いため未検証（§24.5 と
+  同一条件 — CI の `abi3-import-windows-arm64` を代替根拠とする）。
+- **dev の自動削除対策**（§30.8 / §30.9）は本セッションでも未実施
+  （リポジトリ設定 = ユーザ専任領域）。

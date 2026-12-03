@@ -129,8 +129,9 @@ def test_publish_job_is_main_only():
     assert "publish-native-bin:" in workflow
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in workflow
     # the binaries it ships are content-classified (the download-artifact
-    # layout is not guaranteed to carry the <tag> segment) and all four
-    # platforms are verified present before the commit
+    # layout is not guaranteed to carry the <tag> segment) and all five
+    # platforms x two flavours (ten binaries) are verified present before the
+    # commit
     assert "cannot classify artifact" in workflow
     assert "is missing or empty" in workflow
 
