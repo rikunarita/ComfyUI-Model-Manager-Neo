@@ -200,3 +200,10 @@ def test_the_expected_file_name_is_part_of_the_contract(tmp_path, tag, wrong_nam
     code, output, _bin_root = _run(tmp_path, tag, {f"{tag}/{wrong_name}": b"X"})
     assert code != 0
     assert f"staging failed: {tag}/{EXPECTED_NAME[tag]} missing" in output
+
+
+def test_an_empty_artifact_does_not_satisfy_the_integration_stage(tmp_path):
+    path = "windows-arm64t/mm_core.pyd"
+    code, output, _ = _run(tmp_path, "windows-arm64t", {path: b""}, committed={path: b"COMMITTED"})
+    assert code == 1, output
+    assert f"staging failed: {path} missing or empty" in output

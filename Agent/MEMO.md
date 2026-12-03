@@ -3334,3 +3334,42 @@ run `47012874892` のジョブ `143939822718`（3.15t）・`143939822791`（3.12
 **追加の設定は不要**（ジョブ構成・トリガー不変）。本セッションの修正は `dev` へ push 済み。
 CI 実走結果（特に `windows-11-vs2026-arm` integration 2 セルの復緑）の確認は §1.1 の規程どおり
 **次ターンのユーザ指示時**に実施する。
+
+## 34. 配布経路の再精査 — 成果物の鮮度、コンテナ検証、公開ゲート
+
+起点は `dev` の `f65b9f4`。`README.md`、`Agent/` の 4 文書と関連する配布文書を読み、
+Phase 7 の現行範囲（Windows ARM64 配布と共通のビルド・検証・公開経路）を照合した。
+既存の Windows ローダーのプロセス arch 判定、ABI の下限、出荷本数、最適化の採否は変更しない。
+`demo-assets/`、生成済みバンドル、出荷済みバイナリにも変更なし。
+
+- **今回の wheel だけを使う**: 共有 `target/wheels/` から mtime で探す旧実装は、
+  maturin が成功しても別アーキテクチャの wheel しか出さなかった場合に、前回の一致 wheel を
+  成果物へコピーして exit 0 になった（ARM64 の abi3/abi3t と macOS で実台本を実行して再現）。
+  ビルド専用の一時ディレクトリ内で ABI とアーキテクチャが一致する wheel を 1 本だけ要求し、
+  0 件・複数件は失敗にした。macOS の `--size-gate` は両スライスの抽出を必須化。
+  従来の `|| continue` は `lipo -thin` 失敗を握り潰し、個別サイズが不明なまま通していた。
+  9 MiB の fat ファイルで片側だけ 6 MiB になる場合も、x86_64 / arm64 の両方向でテストする。
+- **PE と fat Mach-O の判定を実体に結び付ける**: `main` の実 Windows ARM64 2 本は、
+  PE シグネチャと machine だけ残して切り詰めても旧検証器では合格した。
+  無関係な `python312.dll` 文字列を末尾に置くだけで、逆に不合格にもなった。
+  PE32+ の通常・遅延インポートテーブルに基づいて ABI ごとの正しいフォワーダを必須にし、
+  他の Python DLL を拒否する。macOS の実成果物 2 本もスライスを切り詰めると旧検証器で合格した。
+  fat32/fat64 のスライス範囲、非重複、実ヘッダの CPU 型を検査する。
+  根拠は [Microsoft の PE 形式](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) と
+  [Apple の fat header 定義](https://github.com/apple/darwin-xnu/blob/main/EXTERNAL_HEADERS/mach-o/fat.h)。
+- **公開は成果物検証の後**: 旧 `publish-native-bin` の `needs` は 4 ビルドのみで、
+  `size-budget`、`integration`、両 ABI import 行列は公開と並行に実行され、失敗しても公開を止めなかった。
+  全てを `needs` に加え、`main` push 限定のままにした。サイズ検査と統合ステージングでは
+  0 バイトも拒否し、40 MiB 合計目安は従来どおり警告のみとする。
+  サイズテストのツール検出は実行と同じ Bash 内で行い、Windows でも台本を LF で書く。
+
+旧版で回帰を再現し、修正後は Linux x86_64 の再ビルド（glibc 最大 2.28）と、
+公開済み ARM64 2 本を含む 10 本のコンテナ検証が通った。Linux のローカル pytest は
+ホスト用再ビルド使用時 **545 passed**、ホスト用成果物なしで **404 passed / 141 skipped**。
+公式 zipnn 0.5.4 との参照相互運用、Rust の check・fmt・clippy・215 テスト、
+Ruff・mypy・Prettier・TypeScript・ESLint・Stylelint・dependency-cruiser・フロントの wire 照合、
+ShellCheck（warning 以上）・actionlint・zizmor も確認した。
+
+GitHub Actions は既存ワークフローの依存関係を修正した。新規トリガーやリポジトリ設定は不要。
+本修正の Actions 実走結果と Windows/macOS の実機実行はこの時点で未確認。
+Actions の結果照会はユーザーの依頼後に行う。

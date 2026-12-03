@@ -495,6 +495,8 @@ Windows ARM64 バイナリを先に測り、仮に total が 40 MB を超える�
 ##### publish-native-bin
 
 - `needs` に ARM64 build job を追加
+- 配布はビルド成功だけでは開始せず、同じ run の `size-budget` / `integration` /
+  両 ABI import 行列の成功を待つ。メインブランチ限定の条件は維持する。
 - staging target table を 10 本へ拡張
 - `windows-arm64` / `windows-arm64t` は directory tag により分類
 - bare `.pyd` の fallback 拒否は維持

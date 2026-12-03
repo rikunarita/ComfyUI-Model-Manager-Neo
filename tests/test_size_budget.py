@@ -87,19 +87,20 @@ def runner() -> tuple[str, str] | None:
     bash = _bash_executable()
     if bash is None:
         return None
-    # The script is GNU-flavoured: probe stat/od on a scratch file rather than
-    # keying on sys.platform (GitHub's Windows runners carry Git's GNU
-    # coreutils on PATH, BSD macOS does not — and a missing binary must SKIP,
-    # not error). Python's own tempfile keeps the probe tool-free.
+    # Probe the tools through the SAME Bash that runs the step. Git for
+    # Windows can make GNU stat/od available inside Bash even when Python's
+    # Windows PATH cannot resolve either command directly.
     with tempfile.TemporaryDirectory() as tmp:
-        probe = Path(tmp) / "probe.bin"
-        probe.write_bytes(b"x")
-        for argv in (["stat", "-c", "%s", str(probe)], ["od", "-An", "-tx1", "-N4", str(probe)]):
-            try:
-                if subprocess.run(argv, capture_output=True, timeout=30).returncode != 0:
-                    return None
-            except OSError:
-                return None
+        scratch = Path(tmp)
+        (scratch / "probe.bin").write_bytes(b"x")
+        proc = subprocess.run(
+            [bash, "--noprofile", "--norc", "-e", "-c", "stat -c %s probe.bin; od -An -tx1 -N4 probe.bin"],
+            cwd=tmp,
+            capture_output=True,
+            timeout=30,
+        )
+    if proc.returncode != 0:
+        return None
     return bash, _step_script()
 
 
@@ -151,7 +152,7 @@ def _run(tmp_path: Path, runner_, layout: dict[str, bytes], *, sizes: dict[str, 
             prefix = data[: min(len(data), size)]
             target.write_bytes(prefix + b"\x00" * (size - len(prefix)))
     script_path = tmp_path / "size_budget.sh"
-    script_path.write_text(script, encoding="utf-8")
+    script_path.write_text(script, encoding="utf-8", newline="\n")
     summary = tmp_path / "summary.md"
     # GitHub runs a `run: |` step with NO `shell:` key under `bash -e {0}`
     # (workflow-syntax reference: the explicit `shell: bash` form is the one
@@ -311,3 +312,13 @@ def test_the_total_guideline_is_advisory_not_a_gate(tmp_path, runner):
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
     assert "**OVER GUIDELINE** (> 40 MB by 10%)" in summary
     assert "total: **46137344 bytes**" in summary
+
+
+def test_an_empty_artifact_does_not_count_as_a_binary(tmp_path, runner):
+    if runner is None:
+        pytest.skip("bash with GNU stat/od is required for the size-budget script")
+    layout = _layout()
+    layout["windows-arm64t/mm_core.pyd"] = b""
+    code, output = _run(tmp_path, runner, layout)
+    assert code == 1, output
+    assert "EMPTY ARTIFACT: artifacts/windows-arm64t/mm_core.pyd" in output

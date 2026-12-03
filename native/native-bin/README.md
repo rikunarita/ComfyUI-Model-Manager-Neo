@@ -76,8 +76,9 @@ native-bin/
 `native.yml` の `publish-native-bin` ジョブが **main への push 時のみ**、
 4 ビルドジョブ（linux = zigbuild glibc 2.28 床 / macOS = maturin universal2 +
 lipo / windows = MSVC x86_64 / windows-arm64 = MSVC ARM64（windows-11-vs2026-arm）。
-各ジョブが GIL/フリースレッド両 flavour を生成）の成果物 10 本をこの
-ディレクトリへステージし、差分があるときだけコミット＆プッシュします
+各ジョブが GIL/フリースレッド両 flavour を生成）の成果物 10 本を、
+同じ run の `size-budget`、`integration`、両 ABI import 行列が成功した後に
+このディレクトリへステージし、差分があるときだけコミット＆プッシュします
 （GITHUB_TOKEN・contents: write。トークン由来のコミットは Actions を
 再トリガーしないためループしません）。ステージングは
 **ディレクトリタグ優先**（upload は `<tag>/` 構造を保持）、content 分類

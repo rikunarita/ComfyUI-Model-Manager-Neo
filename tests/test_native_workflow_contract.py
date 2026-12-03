@@ -392,10 +392,23 @@ def test_the_build_jobs_upload_every_artifact_exactly_once():
     assert sorted(uploaded) == sorted(expected), (uploaded, expected)
 
 
-@pytest.mark.parametrize("job", ["size-budget", "integration", "publish-native-bin"])
+@pytest.mark.parametrize("job", ["size-budget", "integration"])
 def test_the_downstream_jobs_wait_for_all_four_builds(job):
     needs = _workflow()["jobs"][job]["needs"]
     assert set(needs) == set(BUILD_JOBS), (job, needs)
+
+
+def test_the_publisher_waits_for_the_artifact_gates_on_main_pushes_only():
+    """The write job must not outrun (or bypass a failure in) verification."""
+    publisher = _workflow()["jobs"]["publish-native-bin"]
+    assert publisher["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    assert set(publisher["needs"]) == {
+        *BUILD_JOBS,
+        "size-budget",
+        "integration",
+        "abi3-import",
+        "abi3-import-windows-arm64",
+    }
 
 
 @pytest.mark.parametrize(

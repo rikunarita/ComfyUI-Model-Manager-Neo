@@ -1082,6 +1082,7 @@ jobs:
           found=0
           while IFS= read -r f; do
             size=$(stat -c %s "$f")
+            if [ "$size" -eq 0 ]; then echo "EMPTY ARTIFACT: $f"; exit 1; fi
             budget=5242880
             magic=$(od -An -tx1 -N4 "$f" | tr -d ' ')
             case "$magic" in
@@ -1254,7 +1255,7 @@ jobs:
             fi
           done
           rm -rf _staging
-          [ -f "${{ matrix.tag }}/$need" ] || { echo "staging failed: ${{ matrix.tag }}/$need missing"; exit 1; }
+          [ -s "${{ matrix.tag }}/$need" ] || { echo "staging failed: ${{ matrix.tag }}/$need missing or empty"; exit 1; }
           ls -l "${{ matrix.tag }}"
 
       # Loud guard: an integration cell must NEVER run without a loadable
@@ -1703,8 +1704,17 @@ jobs:
     # token-created commits, so this cannot loop.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Do not write to main until the same run's artifact checks have passed.
+    # The build jobs alone cannot prove the downloaded set or its integration.
     needs:
-      [native-build-linux, native-build-macos, native-build-windows, native-build-windows-arm64]
+      - native-build-linux
+      - native-build-macos
+      - native-build-windows
+      - native-build-windows-arm64
+      - size-budget
+      - integration
+      - abi3-import
+      - abi3-import-windows-arm64
     permissions:
       contents: write
     timeout-minutes: 30
