@@ -2702,3 +2702,223 @@ run。§27.8 の「確認対象」はすべて達成済み:
 - native-test ×4 の維持緑（§22 の clippy 件は §22 修正 1 で解消済み）。
 
 残る未検証は §27.8 の fresh clone（ARM64 Windows 実機）のみ。
+
+## 30. セッション 2026-12-03 — Phase 7 精査（第 8）: 検証器の ELF 二規則とビルド台本レシピの「変異生存」21 件を一掃
+
+> §22〜§29 と同じ dev（clone 時 tip = `f4998cf`）の追精査。手法は同じ
+> 「一次証跡 → 原因 → 最小差分」だが、今回は**変異テストを先に網羅実行**して
+> 「テストが実際に何を捕捉しているか」を機械的に洗い出した（§1.2 の
+> 「テストは mutation testing で捕捉力まで証明する」規程の再適用）。
+> 結果、Phase 7 の配布ゲートに**生存変異 21 件**（＝ルールが空振り）が見つかり、
+> 19 件を捕捉可能化、2 件は等価変異と判定した。実装側の修正は 1 件（CLI usage 経路）。
+> 対象範囲は §22〜§29 と同一 = `Agent/Plan.md` 作業 1（Windows ARM64 配布）と
+> その検証・テスト・CI 面。
+
+### 30.1 起点: 変異テストの網羅実行
+
+`scripts/verify_native_binary.py` / `scripts/build-native.sh` / `py/native.py` /
+`scripts/bench/front/cross_check.py` の Phase 7 関連行に 40 余りの変異を 1 件ずつ
+適用しては pytest を走らせ、復元した。**§22〜§29 が修正した箇所はすべて CAUGHT**
+（closed tag 表・PE machine 表・flavour 依存フォワーダ・case-insensitive スキャン・
+3 形式のトランケーションガード・ELF セーフティネットの幅・ローダーの
+プロセス arch 判定・origin guard・handshake 失敗モジュールの退避・floor 定数・
+cross_check の写像一致 — 14 件）。生存したのは次の 2 領域だった。
+
+| 領域                                                         | 生存変異                                                                                                                                                                                                                                                                                               |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `verify_native_binary.py` の ELF 二規則                      | libpython 禁止の無効化 / glibc 床比較の無効化 / `GLIBC_` フィルタの拡張 / `DT_NEEDED` 収集の無効化 / `SHT_GNU_VERNEED` 分岐の無効化 / CLI の `--glibc-floor` 値の握り潰し = **6 件**                                                                                                                   |
+| `build-native.sh` のレシピ（引数検証と host ガードの**後**） | `wheel_arch` arm64→amd64 / GIL・ft・macOS の wheel glob 緩和 / `GLIBC_FLOOR` 2.28→2.34 / triple から床を落とす / linux・windows の ft 排他フラグ削除 / linux・macOS の ft 出力名 / linux・windows の ft タグディレクトリ / Windows 出力名 `.pyd`→`.abi3.pyd` / 5 MiB 予算 / macOS fat 倍額 = **11 件** |
+
+### 30.2 本命 1: 検証器の ELF 二規則（libpython 禁止・glibc 床）が完全に空振りだった
+
+`native.yml` の「Verify the four linux containers」ステップは §23.4 が
+**`readelf -V` が表示だけで何も断言しない**ことを理由に追加したもので、
+「versioned libpython を DT_NEEDED に持たない（abi3 の約束）」と
+「最大参照 GLIBC ≤ 2.28」を断言する唯一の場所である。ところが:
+
+- 合成的 ELF フィクスチャ `_minimal_elf64()` は**セクションテーブルを持たない**
+  （`e_shoff = e_shnum = 0`）ため、`.dynamic` / `.gnu.version_r` の走査が
+  **一度も走らない**。テストが到達するのは `e_machine` だけだった。
+- 実成果物 4 本は**正常**なので、positive テストは「規則が動く」ことと
+  「規則が削除されている」ことを区別できない。
+- 結果、上記 6 変異（規則の削除を含む）がすべて緑のまま生存した。
+  テストモジュールの docstring は「the libpython ban, the glibc floor」を
+  カバレッジとして挙げていたが、実体は伴っていなかった。
+
+**修正（テストのみ）**: `tests/test_verify_native_binary.py` に
+`_elf64_dynamic()` ビルダー（`.dynstr` / `.dynamic` / `.gnu.version_r` を
+`sh_link` で結んだ合成 ELF64。`Elf64_Verneed` 16 B / `Elf64_Vernaux` 16 B の
+`vn_next` / `vna_next` チェーンを実装）と `TestElfAbi3Promises` 10 テスト +
+CLI 3 テストを追加:
+
+- libpython 禁止は**前置詞規則**であること（`libpython3.12.so.1.0` /
+  `libpython3.15t.so.1.0` / 版なし `libpython3.so` の 3 形すべて不合格）,
+- `DT_NULL` 以降のエントリは依存ではないこと（ELF gABI）,
+- 床ちょうどは合格 / 超過は不合格 / **床はパラメータ**（同じバイトが 2.34 で合格）,
+- 版順序が**数値**であること（`GLIBC_2.9` と `GLIBC_2.34` の最大は 2.34。
+  辞書順なら 2.9 を拾って合格してしまう）,
+- `GCC_*` / `GLIBCXX_*` は glibc 床を縛らないこと（数値上は 2.28 を超える）,
+- **`vn_next` チェーンを最後まで辿る**こと（2 番目の Verneed にある 2.34 を検出）,
+- aarch64 / abi3t タグでも同じ二規則が効くこと,
+- CLI 経由（CI が実行する形）で `--glibc-floor` が**判定を変える**ことと
+  libpython 参照が exit 1 になること。
+
+**変異検証**: 生存 6 件 → **全 6 件 CAUGHT**。追加で
+`DT_NULL` break 削除 / `vn_next` 常時 break / `vna_next` 常時 break /
+`_glibc_key` の辞書順化 / libpython 禁止の版付き限定化の 5 変異も**全 CAUGHT**。
+
+### 30.3 本命 2: `build-native.sh` の「レシピ」が無テストだった
+
+`tests/test_build_native_script.py` は引数ゲート・host ガード・dispatcher の
+`case` 行を固定しているが、**dispatcher が実際に何をするか**は未検証だった。
+とくに危険なのは Windows で、GIL と abi3t が同名 `mm_core.pyd` を共有するため
+**ディレクトリ名だけが両者を分ける**（§23.2 が publish 台本を pytest 化した理由
+そのもの）。`tag="windows-${arch}t"` を `windows-${arch}` に変えても、
+`mm_core.pyd` を `mm_core.abi3.pyd`（Windows の `EXTENSION_SUFFIXES` に無い名前）に
+変えても、ft ビルドから `--no-default-features` を落としても、すべて緑だった。
+
+**修正（テストのみ）**: `tests/test_build_native_recipe.py`（新規 19 テスト）。
+**使い捨てのレポジトリ複製**（`tmp_path/repo/scripts/build-native.sh` +
+`native/`）に対して偽ツールチェインで台本を実行する。台本は全パスを自身の
+位置から導出するため、**コミット済み `native-bin/` には一切書き込まない**。
+
+- 偽 `cargo` は argv を記録し `target/<triple>/release/libmm_core.so` を生成
+  → linux 4 ターゲットで **triple の glibc 床**・`-p mm-core`・
+  ft の排他 feature セット（`--no-default-features --features extension-module,ft`）
+  ・出力ディレクトリとファイル名・`--pgo` の RUSTFLAGS 伝播を固定。
+- 偽 `maturin` は**本物の wheel 配置**（`mm_core/__init__.py` +
+  `mm_core/mm_core.<suffix>`）で wheel を生成し、さらに**囮 wheel**
+  （別 flavour・別アーキテクチャ）を**より新しい mtime** で置く。
+  よって glob の緩和やアーキテクチャ取り違えは `ls -t | head -1` が囮を
+  選ぶことで検出される（展開されたバイトの先頭に出自が入っている）。
+- 偽 `lipo`（`-info` / `-thin`）と偽 `rustup` も用意。後者は CI ランナーの
+  本物の rustup が**ネットワークアクセスを始めない**ために必須。
+- `uname` は §27 と同じ **`$BASH_ENV` シェル関数**（Git Bash の git-wrapper が
+  PATH 先頭に本物を追加するため、PATH 偽装では Windows で必ず負ける）。
+- 5 MiB 予算（ちょうど / +1 B / `--size-gate` 無し）と macOS の
+  **fat 倍額 10 MB + per-slice 5 MB**（6 MiB fat は合格・12 MiB fat は
+  x86_64 スライスで不合格）も実挙動で固定。
+
+**一次証跡（推測禁止の遵守）**: 偽 maturin の wheel 名・配置は実測に基づく。
+CI ピン **maturin 1.15.0** を本ワークスペースで実行し、
+`mm_core-0.4.0-cp312-abi3-manylinux_2_34_x86_64.whl` が
+`mm_core/__init__.py` + `mm_core/mm_core.abi3.so` を含むことを確認
+（＝ `extract_from_wheel` の `"/" in n` フィルタは**正しい**。バグではない）。
+abi3t の圧縮 ABI タグ `abi3.abi3t` は maturin `src/target/wheel_tag.rs` と
+Plan §3.7 が記録した ARM64 実 wheel 名 `mm_core-0.4.0-cp315-abi3.abi3t-win_arm64.whl`
+の両方が根拠。macOS の platform tag は版番号部を台本の glob が `*` で
+吸収するため、`_universal2` サフィックス形状のみを契約として扱った。
+
+**変異検証**: 生存 11 件 → **9 件 CAUGHT**、残り 2 件は**等価変異**
+（ft glob の `abi3t` トークンを外す変異。abi3 wheel はフロア `cp312` で
+タグ付けされ `cp315-abi3` は生成されないため、`cp315*` と `cp315*abi3t*` は
+同じ 1 本を選ぶ）。§30.1 の表の残り 4 件（`wheel_arch`・`GLIBC_FLOOR`・
+linux ft 排他・linux ft 出力名）も**全 CAUGHT**。
+
+### 30.4 実装修正: 値取りフラグの取り忘れが usage エラーではなく unbound variable で死ぬ
+
+`scripts/build-native.sh --target`（値なし）は `TARGET="$2"` が `set -u` に
+触れて **`line 87: $2: unbound variable` / exit 1** で死んでいた（実測）。
+`--pgo` も同じ。他の不正起動はすべて exit 2 + 読めるメッセージなので、
+§25.3 が `verify_native_binary.py` の `--glibc-floor` で直したのと**同一の
+usage-error-vs-crash 不整合**である。
+
+- 修正: 両フラグに `[[ $# -ge 2 ]] || { echo "missing value for …" >&2; exit 2; }`
+  を追加（2 行ずつ）。正常系の parsing は無変更。
+- 回帰テスト `test_a_dangling_value_taking_flag_is_a_usage_error`（2 パラメータ）。
+  変異（ガード削除）で**各 1 件 FAILED** を確認。
+
+### 30.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **fat Mach-O のスライス実体範囲**: `check_macho` は arch テーブルの範囲までを
+  検査し、各スライスの `offset + size` が EOF 内かは見ない。よって
+  「テーブルは無傷だが実体が途中切れ」の universal2 は合格する。ただし
+  (a) 検証器は 3 形式すべてで**ヘッダレベル検査**という設計（ELF もセクション
+  実体の範囲は検査しない）、(b) 既存の合成フィクスチャは**ヘッダのみ**で
+  `test_valid_containers_are_unaffected_by_the_guards` がその契約を明示的に
+  固定している、(c) 実害経路は macOS ビルドジョブの直後（同一ジョブ内の
+  成果物）で truncation は起きにくい。**設計変更**にあたるため今回は見送り、
+  既存契約を維持した（§25.5 と同じ判断の枠組み）。
+- **`native.yml` の「Verify the glibc floor」ステップ**:
+  `max=$(readelf -V … | grep -oE … | sort | tail -1)` は grep 不一致（GLIBC 参照
+  ゼロ）で pipefail により代入が失敗し、`${max:-none}` の診断に到達しない。
+  ただし出荷構成は zigbuild glibc なので**常に GLIBC 参照を持つ**＝到達不能。
+  修正すると native.yml の行が動き、zizmor の行スコープ ignore 13 件の
+  再ポイントと機械比較テストの更新という連鎖を誘発する（§25.5 と同じ权衡）。
+  実害ゼロのため見送り。
+- **`integration` の「Stage the artifact under its platform tag」**:
+  台本単体の pytest は無いが、直後に `[ -f "<tag>/<need>" ]` の自己検査と
+  「Import smoke」ステップが続き、誤ステージは**そのジョブで即赤**になる
+  （size-budget のような fail-open 方向ではない）。§26.3 が size-budget を
+  pytest 化した根拠（唯一のハードゲートが無テスト）には該当しない。
+- **`py/native.py` の Windows 判定**: §23 の実装を一次資料で再確認した。
+  Linaro の Windows On Arm 文書（Identify CPU architecture）は
+  「x64 バイナリでは常に `AMD64`、arm64 バイナリでは常に `ARM64`」と明記し、
+  `PROCESSOR_ARCHITEW6432` は 32bit プロセスにのみ存在する。
+  よって `PROCESSOR_ARCHITECTURE` 第一・`sysconfig.get_platform()` 第二・
+  x86/ARM64EC は fail-closed という現行実装は正しく、**新たなバグなし**。
+- **10 タグ集合の 7 か所一致**（§26.4 の再実行）: loader / build-native.sh の
+  case 表 / 検証器の closed 表 / native.yml の publish staging・size-budget・
+  verify-all-ten / `test_publish_staging.py`・`test_size_budget.py`・
+  `test_verify_native_binary.py` の表 — **すべて完全一致**（機械比較）。
+- **`SECURITY.md`**: Scope 節はプラットフォーム非依存の記述で、Windows ARM64 を
+  列挙していない（Plan §3.5 の「必要なら」に該当しない）＝変更不要。
+
+### 30.6 ゲート実測（本セッション、すべて緑）
+
+- `pytest tests -q` = **454 passed / 5 skipped**（開始時 419/5。+35 =
+  検証器 14 + レシピ 19 + CLI 2）。skip は torch 有無と未公開 ARM64 成果物 4 本。
+- **成果物なしモード**（§1.2 の両モード規程 = `mm_core.abi3.so` を退避）でも
+  **316 passed / 141 skipped** で全緑。
+- `ruff check` / `ruff format --check`（**CI ピン 0.17.5**）・`mypy`（16 ファイル 0 件）
+- `pnpm format:check`（prettier 3.10.1 + tailwind plugin の完全依存ツリー）= 緑
+- `bash -n scripts/build-native.sh`
+- `cargo fmt --all -- --check` / `cargo clippy --workspace --all-targets
+--all-features -- -D warnings` / `cargo test --workspace --exclude mm-core`
+  （**rustc 1.100.1 = CI と同一**）= すべて緑
+- `actionlint 1.7.7` = 既知の `windows-11-vs2026-arm` ラベル FP のみ
+- `zizmor --offline .github`（**CI ピン 1.31.1**）= No findings（15 ignored /
+  48 suppressed）。**native.yml は 1 行も変更していない**ため行スコープ
+  ignore は無修正（§22 の機械比較テストが守る）。
+
+### 30.7 GitHub Actions のセッティング
+
+**追加の設定は不要**（§25.6 / §26.6 / §27.7 / §29.3 と同一結論）。本セッションの
+追加は pytest のみで、新規依存・コンパイラ・ネットワークを一切要求しない。
+`ci.yml` の verify（ubuntu・成果物なし）と `native.yml` の integration 6 セル /
+native-build-linux のローダーテストが既存トリガー（push: [main, dev]）で
+自動的に実行する。偽ツールは `#!/bin/sh` + 当インタプリタ exec なので
+Linux / macOS（bash 3.2）/ Windows（Git Bash）のいずれでも動く形にしてある。
+
+### 30.8 dev ブランチの再作成（作業中の外部変化）
+
+精査作業中にリモートが変わった: ユーザが **PR #141（dev→main）をマージ**し、
+GitHub 本体の `delete_branch_on_merge` 設定が **head ブランチ `dev` を自動削除**
+した（`git ls-remote --heads` で main のみを確認）。`branch-cleanup.yml` は
+`main|dev` をスキップリストで保護しているが、GitHub 本体の自動削除には
+その保護が及ばない — 今後も dev→main マージのたびに同じことが起きる。
+
+対処（§1.2 の「main→dev の逆方向マージは絶対に禁止」を厳守）:
+
+- main 側の新規コミットは `58634b7`（MEMO §29.6 の docs のみ）+ マージコミット
+  `145fdc8`。**`58634b7` はマージ時の dev tip そのもの**なので、main を
+  マージし直す必要はない。
+- 本セッションのコミットを `git rebase --onto 58634b7 f4998cf dev` で
+  **旧 dev の続き**として積み直した（main の publish bot 成果物は dev に
+  一切入っていない。`f6b026c` が dev の祖先でないことを機械確認済み）。
+- その状態で dev を push し、ブランチを再作成した。
+
+### 30.9 残件
+
+- **§29.6 により `f4998cf` の CI 3 workflow 全緑は確認済み**（native は
+  §22 以降初めて全ジョブ緑）。したがって残る実走確認は**本セッションの
+  3 コミット分**のみ（ユーザ指示時 = §1.1 の規程）。確認対象 = 新テスト 35 件が
+  ubuntu / Windows ×3 / macOS の全セルで緑になること（とくに偽ツール
+  チェインの Windows / macOS 挙動）。
+- fresh clone での ARM64 import は引き続き実機が無いため未検証（§24.5 と同一
+  条件 — CI の `abi3-import-windows-arm64` を代替根拠とする）。
+- native.yml 冒頭コメントの "gates the ARM64 host triple" 文言（§25.5）は
+  次回ワークフロー編集時に併せて精密化する（今回は native.yml 無変更）。
+- **dev の自動削除対策**（§30.8）は今回未実施。リポジトリ設定
+  `delete_branch_on_merge` を OFF にするか、マージ後に dev を再作成する運用を
+  ユーザと合意する必要がある（設定変更はユーザ専任の領域）。

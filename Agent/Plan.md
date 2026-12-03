@@ -574,14 +574,24 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       出荷済み実 artifact の検証。macOS / linux の CI 接続も 2026-12-02 に追加。
       2026-12-02（第 4 精査）でトランケーション/破損コンテナの JSON レポート契約
       （3 形式のヘッダ長ガード・範囲ガード・ウォークのセーフティネット）と
-      PE インポート名スキャンの case-insensitive 化を追加 — MEMO §25）
+      PE インポート名スキャンの case-insensitive 化を追加 — MEMO §25。
+      **追記 2026-12-03（第 8 精査）**: ELF 側の二規則（libpython 禁止・glibc 床）は
+      合成フィクスチャがセクションテーブルを持たず**一度も走っていなかった**ため、
+      `.dynamic` / `.gnu.version_r` を持つ合成 ELF と陰性テスト 13 件を追加し、
+      変異 11 件すべての捕捉を実証 — MEMO §30.2）
 - [x] loader routing tests が green（`tests/test_native_loader.py` — Windows の
       判定は 2026-12-02 に**プロセスのアーキテクチャ**基準へ修正。エミュレーション
       行列・sysconfig フォールバック・32bit/ARM64EC の fail-closed・MARKER による
       import 元の固定まで含む）
 - [x] `scripts/build-native.sh` が ARM64 を受理し、x86_64/macOS/Linux を壊さない
       （`tests/test_build_native_script.py` — target 表 10 本・ホストガードの
-      挙動検査・errexit 罠の回帰テスト）
+      挙動検査・errexit 罠の回帰テスト。**追記 2026-12-03（第 8 精査）**:
+      dispatcher の**後**のレシピ（cargo/maturin argv・glibc 床・ft 排他
+      feature・wheel 選択・`<tag>/<file name>`・サイズ予算）が無テストだったため
+      `tests/test_build_native_recipe.py` を新設し、使い捨てレポジトリ複製 +
+      偽ツールチェインで実挙動を固定〔囮 wheel で glob の取り違えも検出〕。
+      値取りフラグの取り忘れが usage エラーにならず unbound variable で死ぬ
+      不整合も修正 — MEMO §30.3 / §30.4）
 - [x] `native-build-windows-arm64` または matrix job が PR run で green（run
       `46445656066` / `46456119829` / `46478278751` で継続 green）
 - [x] artifact upload が `<tag>/mm_core.pyd` を保持（`native-bin-windows-arm64`

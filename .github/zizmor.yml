@@ -105,7 +105,7 @@ rules:
     # Line numbers refreshed again 2026-12-02 (third pass, parallel strict
     # review): the two Windows ARM64 architecture assertions and integration's
     # ARM64 cell assertion were rebuilt as explicit platform checks (see
-    # MEMORY §23), which moved the steps after abi3-import-windows-arm64 down.
+    # MEMO §23), which moved the steps after abi3-import-windows-arm64 down.
     # Every ignore below was re-derived from the file — the numbers are the
     # ones the mechanical pin (tests/test_distribution.py::
     # test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps) computes —
