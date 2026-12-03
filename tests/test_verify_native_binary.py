@@ -1059,3 +1059,70 @@ def _minimal_elf64(e_machine: int) -> bytes:
     struct.pack_into("<H", ehdr, 0x3A, 64)  # e_shentsize
     struct.pack_into("<H", ehdr, 0x3C, 0)  # e_shnum
     return bytes(ehdr)
+
+
+class TestFatSliceRangeGuards:
+    """The fat-table range guards' two unpinned sub-conditions.
+
+    ``offset < table_end or size < _MACHO64_HEADER_SIZE or offset + size >
+    len(data)`` — the third arm (declared range past EOF) is exercised by
+    ``test_intact_fat_table_without_the_whole_slice_fails``; the first two
+    were mutation-survivors, and both are load-bearing:
+
+    * dropping the 32-byte minimum lets a 4-byte "slice" at EOF pass the
+      range check and then raise ``struct.error`` from the 8-byte slice-header
+      read — a bare traceback instead of the JSON report (the contract the
+      2026-12-02 truncation work exists for);
+    * dropping the table-end floor lets a "slice" alias the fat table itself
+      (a self-referential archive can then carry forged slice headers).
+    """
+
+    @staticmethod
+    def _raw_fat(entries: list[tuple[int, int, int]], *, wide: bool) -> bytes:
+        """A fat header with ARBITRARY (offset, size) per entry — no real slices."""
+        out = bytearray(struct.pack(">II", 0xCAFEBABF if wide else 0xCAFEBABE, len(entries)))
+        for cputype, offset, size in entries:
+            if wide:
+                out += struct.pack(">iiQQII", cputype, 0, offset, size, 2, 0)
+            else:
+                out += struct.pack(">iiIII", cputype, 0, offset, size, 2)
+        return bytes(out)
+
+    @pytest.mark.parametrize("wide", [False, True], ids=["FAT_MAGIC", "FAT_MAGIC_64"])
+    def test_a_slice_smaller_than_a_macho64_header_reports(self, wide):
+        # One entry whose declared range is IN-bounds (file padded to 32 B)
+        # but too small to carry the 64-bit Mach-O header the slice check
+        # reads. Without the size guard the header read crosses EOF.
+        data = self._raw_fat([(CPU_X86_64, 28, 4)], wide=wide)
+        data = data.ljust(32, b"\x00")
+        ok, report = _verify.check_macho(data, "macos-universal2")
+        assert ok is False
+        assert "out of range" in report["error"], report
+
+    @pytest.mark.parametrize("wide", [False, True], ids=["FAT_MAGIC", "FAT_MAGIC_64"])
+    def test_a_slice_overlapping_the_fat_table_reports(self, wide):
+        # offset 8 points INTO the fat header/arch table itself.
+        stride = 32 if wide else 20
+        table_end = 8 + stride
+        data = self._raw_fat([(CPU_X86_64, 8, 64)], wide=wide).ljust(table_end + 64, b"\x00")
+        ok, report = _verify.check_macho(data, "macos-universal2")
+        assert ok is False
+        assert "out of range" in report["error"], report
+
+
+class TestDelayImportDescriptorAttributes:
+    def test_an_offset_based_delay_descriptor_is_refused(self):
+        """Slot-13 descriptors must be RVA-based (``dlattrRva`` == 1).
+
+        A legacy offset-based delay descriptor would have its name field
+        misread as an RVA; the guard turns that into a JSON failure. The
+        attribute word sits at the descriptor's start: raw section 0x200 +
+        the slot-13 relative offset 0x100 of the ``_pe`` builder = 0x300.
+        Mutation-measured: deleting the guard survived the suite (the fixture
+        family only carried well-formed attr=1 descriptors).
+        """
+        data = bytearray(_pe(ARM64, [b"python3t.dll"], delay_dlls=(b"kernel32.dll",)))
+        struct.pack_into("<I", data, 0x300, 0)  # dlattrRva -> offset-based
+        ok, report = _verify.check_pe(bytes(data), "windows-arm64t")
+        assert ok is False
+        assert "RVA-based" in report["error"], report

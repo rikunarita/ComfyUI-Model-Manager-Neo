@@ -149,6 +149,11 @@ def emit(plat, flav, version="0.4.0"):
         archive.writestr("mm_core/__init__.py", "")
         archive.writestr(f"mm_core/mm_core{ext}", payload)
         archive.writestr("mm_core-0.4.0.dist-info/METADATA", "Name: mm-core\\n")
+        if os.environ.get("MM_FAKE_DUPLICATE_EXT") == "1":
+            # A SECOND member with the artifact suffix: extract_from_wheel's
+            # "exactly one" member guard must refuse the ambiguity instead of
+            # shipping whichever member the zip order lists first.
+            archive.writestr(f"mm_core/duplicate{ext}", b"duplicate-member")
 
 scenario = os.environ.get("MM_FAKE_WHEEL_SCENARIO", "normal")
 emit(platform, flavour)
@@ -491,3 +496,37 @@ def test_two_matching_wheels_are_an_error_not_a_timestamp_tiebreaker(tmp_path):
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert "from this build, found 2" in proc.stderr
     assert not (bin_root / "windows-arm64t" / "mm_core.pyd").exists()
+
+
+# ---------------------------------------------------------------------------
+# The wheel-MEMBER uniqueness guard (extract_from_wheel's `len(names) != 1`)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("target", "host", "wheel_platform"),
+    [
+        ("windows-x86_64", "x86_64-windows", "win_amd64"),
+        ("macos-universal2", "darwin", "macosx_11_0_universal2"),
+    ],
+)
+def test_a_wheel_with_two_matching_members_is_refused(tmp_path, target, host, wheel_platform):
+    """``extract_from_wheel`` requires EXACTLY ONE member with the artifact suffix.
+
+    ``build_and_extract_wheel``'s "exactly one WHEEL" rule (pinned above) does
+    not cover the member level: a wheel whose archive carries a SECOND
+    ``.pyd`` / ``.abi3.so`` (a future maturin layout change, a repacked or
+    corrupted archive) must fail the build loudly — not silently ship
+    ``names[0]`` in zip order. Mutation-measured: relaxing ``!= 1`` to ``< 1``
+    survived the whole suite (the first member is usually the right one, so
+    every positive test still passed).
+    """
+    proc, _, bin_root = _build(
+        tmp_path,
+        target,
+        host=host,
+        wheel_platform=wheel_platform,
+        extra_env={"MM_FAKE_DUPLICATE_EXT": "1"},
+    )
+    assert proc.returncode != 0, (proc.stdout, proc.stderr)
+    assert "expected exactly one" in proc.stdout + proc.stderr
+    # nothing was staged: the artifact must not exist after the refusal
+    assert not any(p.is_file() for p in bin_root.rglob("*")), sorted(p.as_posix() for p in bin_root.rglob("*"))

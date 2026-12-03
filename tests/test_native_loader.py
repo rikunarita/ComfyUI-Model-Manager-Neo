@@ -205,6 +205,11 @@ def test_platform_tag_mapping(monkeypatch):
         (("Windows", "ARM64", "AARCH64"), "windows-arm64"),
         (("Windows", "ARM64", "x86_64"), "windows-x86_64"),
         (("Windows", "ARM64", "Amd64"), "windows-x86_64"),
+        # EM64T is Intel's historical spelling of the x64 ISA and one of the
+        # values the loader accepts for the x86_64 PROCESS — pinned so the
+        # alias cannot be "cleaned up" into a fail-closed rejection unnoticed.
+        (("Windows", "AMD64", "EM64T"), "windows-x86_64"),
+        (("Windows", "AMD64", "em64t"), "windows-x86_64"),
         # The environment value is stripped before it is compared: a padded
         # PROCESSOR_ARCHITECTURE (a shell that exported it with surrounding
         # whitespace) must still route, not fall through to "unsupported".
@@ -298,6 +303,12 @@ def test_load_finds_prebuilt_and_handshakes(monkeypatch):
     if not binary.exists():
         pytest.skip(f"prebuilt {family} not present for {tag} (build it: scripts/build-native.sh --target {tag})")
     assert native.load() is True
+    # The tag directory is APPENDED, not prepended — the loader's documented
+    # precedence decision (the bundled core must not shadow earlier sys.path
+    # entries; a foreign earlier `mm_core` is rejected by the origin guard
+    # instead of being overridden). Pinned because `insert(0, ...)` would
+    # pass every other assertion in this test while reversing the contract.
+    assert sys.path[-1].replace("\\", "/").endswith(f"native/native-bin/{tag}"), sys.path[-1]
     assert native.available() is True
     assert native.reason() is None
     core = native.core()
@@ -470,6 +481,109 @@ def test_foreign_sys_modules_mm_core_is_rejected(tmp_path):
     assert "does not originate" in (native.reason() or "")
     # The foreign module is not ours to evict — it must stay untouched.
     assert sys.modules.get("mm_core") is foreign
+
+
+def test_an_origin_rejected_import_does_not_linger_in_sys_modules(tmp_path, monkeypatch):
+    """A module ``load()`` ITSELF imported and then origin-rejected must be evicted.
+
+    The handshake failure below has carried this invariant from the start ("a
+    rejected module must not linger in sys.modules"); the origin guard only
+    honoured it for the PRE-EXISTING foreign module (which belongs to whoever
+    imported it — the test above pins that it stays). But ``bin_dir`` is
+    APPENDED, so a foreign ``mm_core`` EARLIER on sys.path wins the import
+    that ``load()`` itself performs: that module was imported by US and
+    rejected — leaving it behind lets any later plain ``import mm_core`` in
+    the process silently pick the rejected module back up.
+    """
+    native = _fresh_native()
+    tag = native.platform_tag()
+    if tag is None:
+        pytest.skip("unsupported platform")
+    # The extension tree with an EMPTY tag directory: load() passes the
+    # directory check and reaches the import, which the earlier sys.path
+    # entry below then wins.
+    (tmp_path / "native" / "native-bin" / tag).mkdir(parents=True)
+    foreign_dir = tmp_path / "user-site"
+    foreign_dir.mkdir()
+    (foreign_dir / "mm_core.py").write_text(
+        "def api_version():\n    return 6\n\ndef core_version():\n    return 'foreign'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "path", [str(foreign_dir), *sys.path])
+    _point_extension_at(tmp_path)
+
+    assert native.load() is False
+    assert "does not originate" in (native.reason() or "")
+    assert "mm_core" not in sys.modules, "the rejected module lingers for a later import to adopt"
+
+
+def test_a_module_symlinked_out_of_the_bin_dir_is_rejected(tmp_path):
+    """The origin guard resolves symlinks on BOTH sides (``realpath``).
+
+    A module file inside the tag directory that LINKS OUT of it does not
+    "really live inside the probed native-bin directory" — the guard's
+    documented criterion — and must be refused. A string-prefix-only guard
+    (abspath/normcase without realpath) adopts it: this test is the mutation
+    probe that keeps the realpath semantics pinned. POSIX-only in practice —
+    Windows symlink creation needs privileges the CI runners do not grant, so
+    the test skips there rather than lying.
+    """
+    native = _fresh_native()
+    tag = native.platform_tag()
+    if tag is None:
+        pytest.skip("unsupported platform")
+    bin_dir = tmp_path / "native" / "native-bin" / tag
+    bin_dir.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    real = outside / "mm_core.py"
+    real.write_text(
+        "def api_version():\n    return 6\n\ndef core_version():\n    return '0.0.0+symlink'\n",
+        encoding="utf-8",
+    )
+    try:
+        os.symlink(real, bin_dir / "mm_core.py")
+    except (OSError, NotImplementedError, AttributeError):
+        pytest.skip("symlinks are unavailable on this host")
+    _point_extension_at(tmp_path)
+
+    assert native.load() is False
+    reason = native.reason() or ""
+    assert "does not originate" in reason, reason
+    # ... and the self-imported rejected module does not linger (the eviction
+    # invariant of the previous test applies to this path too).
+    assert "mm_core" not in sys.modules
+
+
+def test_load_is_idempotent_and_does_not_reimport(tmp_path, monkeypatch):
+    """The ``_attempted`` guard: repeated ``load()`` calls answer from cache.
+
+    Every native consumer goes through ``core_if_enabled()`` → ``load()`` —
+    per scan, per hash, per compress request. Without the guard each call
+    would re-run platform detection, the directory probe and the import
+    machinery (and re-derive ``reason()`` after a failure). Pinned with an
+    import counter: dropping the guard is otherwise behaviourally invisible
+    to every existing test (mutation-measured).
+    """
+    native = _fresh_native()
+    tag = native.platform_tag()
+    if tag is None:
+        pytest.skip("unsupported platform")
+    _stage_fake_core(tmp_path, tag)
+    _point_extension_at(tmp_path)
+    assert native.load() is True
+
+    calls: list[str] = []
+    real_import = importlib.import_module
+
+    def counting_import(name, *args, **kwargs):
+        calls.append(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", counting_import)
+    assert native.load() is True
+    assert native.load() is True
+    assert calls == [], "load() re-imported despite the idempotence guard"
 
 
 def test_free_threaded_detection_and_t_tags(monkeypatch):

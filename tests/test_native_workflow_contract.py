@@ -528,3 +528,239 @@ def test_the_ubuntu_gil_only_legs_are_bound_to_a_cell_that_exists():
         # and the tag it names must really be a cell of this matrix
         assert any(c["tag"] == gil_tag for c in cells), (name, condition)
     assert seen == _GIL_ONLY_LEGS, f"a GIL-only leg was renamed or removed: {sorted(_GIL_ONLY_LEGS - seen)}"
+
+
+# ---------------------------------------------------------------------------
+# The integration matrix's interpreter versions (the load-table floors)
+# ---------------------------------------------------------------------------
+# Which interpreter each integration cell runs is part of the contract: the
+# GIL cells pin the abi3-py312 FLOOR (3.12 — the oldest supported interpreter,
+# the claim "one binary serves 3.12+") and the `t` cells pin the abi3t floor
+# (3.15 free-threaded). A silent drift (3.12 -> 3.14) would keep every cell
+# green while the floor claim loses its only full-suite witness — mutation
+# measured: the version drift survived until this pin existed.
+_PYTHON_VERSION_BY_TAG = {
+    "linux-x86_64": "3.12",
+    "windows-x86_64": "3.12",
+    "windows-arm64": "3.12",
+    "macos-universal2": "3.12",
+    "windows-arm64t": "3.15",
+    "linux-x86_64t": "3.15",
+}
+
+
+def test_every_integration_cell_pins_its_interpreter_version():
+    cells = _workflow()["jobs"]["integration"]["strategy"]["matrix"]["include"]
+    assert {c["tag"] for c in cells} == set(_PYTHON_VERSION_BY_TAG)
+    for cell in cells:
+        assert cell["python-version"] == _PYTHON_VERSION_BY_TAG[cell["tag"]], cell
+
+
+# ---------------------------------------------------------------------------
+# Artifact NAMES: one producer per name, every consumer names a producer
+# ---------------------------------------------------------------------------
+_UPLOAD_NAME_BY_JOB = {
+    "native-build-linux": "native-bin-linux",
+    "native-build-macos": "native-bin-macos",
+    "native-build-windows": "native-bin-windows",
+    "native-build-windows-arm64": "native-bin-windows-arm64",
+}
+
+
+def test_artifact_names_have_one_producer_and_only_known_consumers():
+    """Upload names are the join between the build jobs and every consumer.
+
+    A renamed/colliding upload is red at RUNTIME (upload-artifact refuses a
+    duplicate name; download-artifact 404s), but nothing in the suite proved
+    the names line up beforehand — a collision mutation (the ARM64 job
+    uploading as `native-bin-windows`) survived the whole suite. Pin: each
+    build job uploads EXACTLY its own name; every by-name download in the
+    import jobs names a real producer; the integration matrix's `artifact`
+    column covers exactly the producer names; the pattern downloads of
+    size-budget and publish cover ALL producers and merge them.
+    """
+    produced: dict[str, str] = {}
+    for job in BUILD_JOBS:
+        names = [s["with"]["name"] for s in _steps(job) if "actions/upload-artifact@" in s.get("uses", "")]
+        assert names == [_UPLOAD_NAME_BY_JOB[job]], (job, names)
+        produced[names[0]] = job
+    assert len(produced) == len(BUILD_JOBS), "two build jobs share an upload name"
+
+    for job in ("abi3-import", "abi3-import-windows-arm64"):
+        for step in _steps(job):
+            if "actions/download-artifact@" in step.get("uses", ""):
+                assert step["with"]["name"] in produced, (job, step["with"])
+
+    cells = _workflow()["jobs"]["integration"]["strategy"]["matrix"]["include"]
+    # every cell names a real producer AND every producer is consumed (an
+    # upload no cell reads would make its build job's output untested)
+    assert {c["artifact"] for c in cells} == set(produced), cells
+
+    for job in ("size-budget", "publish-native-bin"):
+        downloads = [s for s in _steps(job) if "actions/download-artifact@" in s.get("uses", "")]
+        assert len(downloads) == 1, (job, downloads)
+        with_block = downloads[0]["with"]
+        assert with_block["pattern"] == "native-bin-*", (job, with_block)
+        assert with_block.get("merge-multiple") is True, (job, with_block)
+        for name in produced:
+            assert fnmatch.fnmatchcase(name, with_block["pattern"]), (name, with_block)
+
+
+# ---------------------------------------------------------------------------
+# The ARM64 interpreter-assertion step is bound to exactly its cells
+# ---------------------------------------------------------------------------
+def test_the_integration_arm64_assertion_is_bound_to_exactly_the_arm64_cells():
+    """The assertion step's `if:` decides whether the ARM64 cells are gated.
+
+    A renamed/removed step fails loudly elsewhere (test_distribution extracts
+    it by name), but WIDENING or re-pointing only the `if:` silently removes
+    the interpreter check from the cells that need it: the same
+    silent-disable family the GIL-only-legs test above pins, mutation-measured
+    as a survivor. Evaluate the condition's prefix against the real matrix:
+    it must select EXACTLY the two windows-arm64 cells.
+    """
+    steps = _steps("integration")
+    matches = [s for s in steps if s.get("name") == "Assert the ARM64 cells run on an ARM64 interpreter"]
+    assert len(matches) == 1, "the ARM64 assertion step was renamed or removed"
+    condition = str(matches[0].get("if", "")).strip()
+    binding = re.fullmatch(r"startsWith\(matrix\.tag, '([^']+)'\)", condition)
+    assert binding, f"the ARM64 assertion step lost its matrix binding: {condition!r}"
+    prefix = binding.group(1)
+    cells = _workflow()["jobs"]["integration"]["strategy"]["matrix"]["include"]
+    selected = {str(c["tag"]) for c in cells if str(c["tag"]).startswith(prefix)}
+    assert selected == {"windows-arm64", "windows-arm64t"}, (prefix, sorted(selected))
+
+
+# ---------------------------------------------------------------------------
+# The abi3-import handshakes pin the loader's api_version range
+# ---------------------------------------------------------------------------
+def test_the_abi3_import_asserts_match_the_loader_api_range():
+    """The CI leg of the api_version four-way sync (Agent/MEMO.md §1.2).
+
+    The loader's [MIN, MAX] range is pinned to (6, 6) by test_dtypes, and the
+    Rust constant by mm-core's own test — but the abi3-import heredocs'
+    `assert mm_core.api_version() == N` was a fourth, UNBOUND spelling: a
+    loader bump that forgot the workflow (or vice versa) was only caught by
+    the next CI run's red cell. Bind N to the loader constants mechanically.
+    """
+    native = import_ext("native")
+    assert native.MIN_API_VERSION == native.MAX_API_VERSION, "the loader range is not exact"
+    expected = f"assert mm_core.api_version() == {native.MAX_API_VERSION}, mm_core.api_version()"
+    for job in ("abi3-import", "abi3-import-windows-arm64"):
+        script = _step_script(job, "Import the stable-ABI artifact for this flavour")
+        assert expected in script, f"{job} no longer pins the built artifact to the loader's api_version"
+
+
+# ---------------------------------------------------------------------------
+# The tensor-tree cross-check leg fails closed on a silent skip
+# ---------------------------------------------------------------------------
+def _python_heredoc(run: str) -> str:
+    """The ``python3 - <<'PY' … PY`` body of a step (de-indented by YAML)."""
+    marker = "python3 - <<'PY'\n"
+    assert marker in run, run[:200]
+    body = run.split(marker, 1)[1]
+    end = body.index("\nPY\n") if "\nPY\n" in body else len(body.rstrip("\n"))
+    return body[:end]
+
+
+@pytest.mark.parametrize(
+    ("identical", "expect_ok"),
+    [(True, True), (None, False), (False, False)],
+    ids=["ran-and-identical", "skipped-null", "ran-and-differs"],
+)
+def test_the_cross_check_leg_fails_closed_on_a_silent_skip(tmp_path, identical, expect_ok):
+    """The tsc leg must ASSERT the cross-check ran — a skip is a red cell.
+
+    render-bench treats a cross-check that did not run as a non-failure
+    (``gates.rustJsTreeIdentical = null`` and ``passed`` requires only
+    ``!== false``) — the documented semantics for LOCAL machines without a
+    native binary. In the CI cell that is a silent gate disable: a skip or a
+    crash inside cross_check.py left the leg green while the Rust==JS parity
+    gate never ran. The step therefore re-reads the report and requires
+    ``rustJsTreeIdentical is True``; this test executes THAT assertion (the
+    same "run the only writer" treatment as the staging scripts) in all three
+    report states. The path arrives via the CROSSCHECK_JSON env binding, so
+    the extraction runs on every OS (the /tmp literal stays in the workflow).
+    """
+    import json
+    import os
+    import subprocess
+    import sys
+
+    step = _step_script("integration", "Tensor-tree wire cross-check (Rust == TypeScript)")
+    assert "--cross-check" in step, "the leg no longer requests the cross-check"
+    assert "CROSSCHECK_JSON=/tmp/front_render_crosscheck.json" in step
+    assert '--json-out "$CROSSCHECK_JSON"' in step, "the bench no longer writes the asserted report file"
+    body = _python_heredoc(step)
+
+    report = {
+        "gates": {"rustJsTreeIdentical": identical},
+        "tensorTree": {
+            "crossCheck": (
+                {"ran": True, "identical": identical}
+                if identical is not None
+                else {"ran": False, "reason": "no native binary for the tag"}
+            )
+        },
+    }
+    json_path = tmp_path / "front_render_crosscheck.json"
+    json_path.write_text(json.dumps(report), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-c", body],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "CROSSCHECK_JSON": str(json_path)},
+    )
+    assert (proc.returncode == 0) is expect_ok, (identical, proc.stdout, proc.stderr)
+    if not expect_ok:
+        assert "did not run or did not pass" in proc.stderr, proc.stderr
+
+
+# ---------------------------------------------------------------------------
+# The build jobs' dual-flavour smokes really test BOTH 3.15 flavours
+# ---------------------------------------------------------------------------
+# Each build job installs a GIL 3.15 (`id: py315`) and a free-threaded 3.15
+# (`id: py315t`) and smoke-imports the abi3t artifact under both. The FT leg
+# only proves the free-threaded column of the load table if (a) the py315t
+# install really requests `freethreaded: true`, (b) the smoke's `$PY315T`
+# binds to THAT install's output, and (c) the leg asserts the GIL is disabled
+# (an abi3t binary loads on a GIL 3.15 too — without the assert, a silently
+# GIL interpreter passes). Mutation-measured: deleting the assert survived
+# the whole suite; with the assert deleted, flipping `freethreaded` is
+# silent too.
+_ABI3T_TAG_BY_BUILD_JOB = {
+    "native-build-linux": "linux-x86_64t",
+    "native-build-macos": "macos-universal2t",
+    "native-build-windows": "windows-x86_64t",
+    "native-build-windows-arm64": "windows-arm64t",
+}
+
+
+@pytest.mark.parametrize("job", sorted(_ABI3T_TAG_BY_BUILD_JOB))
+def test_the_build_jobs_dual_flavour_smokes_assert_the_free_threaded_leg(job):
+    tag = _ABI3T_TAG_BY_BUILD_JOB[job]
+    steps = _steps(job)
+
+    # (a) the interpreter installs: py315t IS free-threaded, py315 is NOT
+    py315t = [s for s in steps if s.get("id") == "py315t"]
+    assert len(py315t) == 1, f"{job}: the py315t setup-python step is gone"
+    assert py315t[0]["with"].get("freethreaded") is True, (job, py315t[0]["with"])
+    py315 = [s for s in steps if s.get("id") == "py315"]
+    assert len(py315) == 1, f"{job}: the py315 setup-python step is gone"
+    assert not py315[0]["with"].get("freethreaded"), (job, py315[0]["with"])
+
+    # (b)+(c) exactly one smoke step drives $PY315T; its env binds BOTH
+    # interpreters to their own install outputs, and the FT leg asserts the
+    # GIL is really disabled while importing from the job's own <tag>t dir
+    smokes = [s for s in steps if "PY315T" in str(s.get("run", ""))]
+    assert len(smokes) == 1, (job, [s.get("name") for s in smokes])
+    smoke = smokes[0]
+    env = smoke.get("env", {})
+    assert env.get("PY315") == "${{ steps.py315.outputs.python-path }}", (job, env)
+    assert env.get("PY315T") == "${{ steps.py315t.outputs.python-path }}", (job, env)
+    run = smoke["run"]
+    assert "assert not sys._is_gil_enabled()" in run, f"{job}: the FT smoke lost its flavour assertion"
+    assert f'PYTHONPATH=native/native-bin/{tag} "$PY315T"' in run, (job, tag)
+    assert f'PYTHONPATH=native/native-bin/{tag} "$PY315"' in run, (job, tag)
