@@ -876,8 +876,8 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
   machine `0xaa64` と flavour フォワーダを実測確認 — §24）。
   PGO 適用済み = linux-x86_64 と Windows x86_64 の GIL 成果物（ARM64 は非 PGO）。
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
-  pytest **515 passed + 5 skipped**（native 成果物あり・2026-12-03 実測 —
-  §33 で +1）・成果物なしでは **379 passed + 141 skipped**（成果物依存
+  pytest **561 passed + 5 skipped**（native 成果物あり・2026-12-03 実測 —
+  §34 / §35 で累計 +46）・成果物なしでは **425 passed + 141 skipped**（成果物依存
   テストが設計どおり skip。`uv sync --frozen` 相当 = torch /
   huggingface_hub / numpy / safetensors ありの実測値）。
 - **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
@@ -3373,3 +3373,236 @@ ShellCheck（warning 以上）・actionlint・zizmor も確認した。
 GitHub Actions は既存ワークフローの依存関係を修正した。新規トリガーやリポジトリ設定は不要。
 本修正の Actions 実走結果と Windows/macOS の実機実行はこの時点で未確認。
 Actions の結果照会はユーザーの依頼後に行う。
+
+## 35. セッション 2026-12-03（第 12 精査）— §33 / §34 との統合、tsc クロスチェックの silent-skip fail-open とローダー origin guard の「拒否モジュール残留」
+
+> §33（`f65b9f4`）/ §34（`79c3304` + `fa67c57`）と**同じ dev tip `6fc643a` を
+> 独立に精査した並行セッション**の統合記録。§23 / §26 / §27 / §28 / §31.0 /
+> §32.0 の前例どおり、push 済みの両セッションの実装を**全面的に採用**し、
+> 自側の重複・時代遅れになった差分は破棄して、ユニーク差分だけを積み直した。
+> 手法は「変異プローブの網羅先行」（§1.2 規程）。自側プローブ **148 件** +
+> 採用版（§34 の新検証器・新ビルド台本）への独立再プローブ **16 件**を実施した。
+
+### 35.0 統合の内容（自側差分の破棄と、採用版の独立検証）
+
+**破棄した自側差分**（採用版が構造的に上位互換、または判断を覆されたもの）:
+
+| 自側の差分                                                     | 処理         | 採用した先行実装と根拠                                                                                                                                                     |
+| -------------------------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 偽 maturin への macOS 単一アーキ decoy 追加（glob 緩和の検出） | **破棄**     | §34 の `build_and_extract_wheel`（ビルド専用 mktemp ディレクトリ + 一致 wheel **1 本だけ**を要求）が staleness/glob 緩和を**構造的に**無効化。decoy は前提ごと消滅した     |
+| 「`check_pe` はフォワーダの**存在**を要求しない — 見送り」判断 | **覆された** | §34 が PE32+ の実インポートテーブル（通常 + 遅延ロード）解析へ置換し、**存在を必須化**（`missing stable-ABI Python DLL import`）。自側の旧生バイトスキャン前提の判断は無効 |
+| size-budget の `-f`→`-s`（空ファイル拒否）系の自側検討         | **採用済み** | §34（fa67c57）が integration ステージングと size-budget の両方に実装 + テスト済み                                                                                          |
+
+**採用版（§34 実装）への独立変異プローブ 16 件 = 11 CAUGHT / 5 SURVIVED**。
+生存 5 件のうち **4 件はテストの穴**（下記 35.3 で埋めた）、1 件（N20）は
+等価変異と判定した（35.5）。CAUGHT 11 件には §34 が新設した規則の本体
+（フォワーダ存在必須・遅延ロード slot 13・fat スライスの実ヘッダ照合・
+範囲重複禁止・thin の endian 修正・unterminated import 表・wheel 1 本規則・
+専用 wheel ディレクトリ・trap 清掃）がすべて含まれ、**§34 のテスト網は
+主張どおりの捕捉力を持つことを独立に確認**した（§26.1 と同じ統合手順）。
+
+### 35.1 本命 1（実装修正・CI fail-open）: tensor-tree クロスチェック leg が「静かな skip」で緑になっていた
+
+- `render-bench.mjs --cross-check` はクロスチェックが**走らなかった**とき
+  （`cross_check.py` が `{"skipped": …}` を返す、またはクラッシュして
+  status ≠ 0 → `ran: false`）`gates.rustJsTreeIdentical = null` を記録し、
+  `gates.passed` は `rustJsTreeIdentical !== false` しか見ないため**失敗しない**
+  — ネイティブバイナリの無いローカルマシン向けの文書化された設計である
+  （cross_check.py docstring: "the harness treats a skip as 'not run', never
+  as a failure"）。
+- ところが CI leg（integration ubuntu GIL セル = Rust↔TS wire クロスチェックの
+  唯一の実行者）には「本当に走ったか」の事後断言が無かった。cross_check.py が
+  skip する（`safetensors_tensor_tree` 欠落・harness import 失敗・bin_dir 空）か
+  **クラッシュする**（フィクスチャで Rust 側が例外 → traceback → `ran: false`
+  扱い）と、**恒久ゲートが一度も走らないまま leg は緑**になる — §32.1 が
+  `if:` 差し替えに対して固定した silent-disable 族の「leg は走るが中身が
+  空振り」形。step 自身のコメント（"a change to either side that breaks the
+  fallback fails here"）とも乖離していた。
+- 修正: レポートパスを `CROSSCHECK_JSON` env へ束縛し（断言が**同じファイル**を
+  読むことの機械化 + 契約テストのクロスプラットフォーム実行のため）、node 実行後に
+  `python3` heredoc で `gates.rustJsTreeIdentical is True` を断言。失敗時は
+  `tensorTree.crossCheck`（skip 理由を含む）を出力して exit 1 する。
+  render-bench 本体のローカル向け semantics（skip 非失敗）は**無変更** —
+  CI セルだけを fail-closed にする最小差分。
+- 一次検証（推測禁止の遵守）: 本サンドボックスで `render-bench.mjs
+--cross-check`（小規模パラメータ・dev 追跡の linux-x86_64 成果物）を実走し、
+  JSON の `gates.rustJsTreeIdentical: true` / `tensorTree.crossCheck.ran: true`
+  を実測。**native.yml から YAML パースで抽出した断言 heredoc をその実
+  レポートに対して実行し exit 0** まで確認した（フィールド名の机上確認ではない）。
+- 恒久テスト: `test_the_cross_check_leg_fails_closed_on_a_silent_skip`
+  （3 状態パラメータ: true → exit 0 / null（skip）→ 非 0 / false → 非 0。
+  heredoc を実行する「唯一の書き手」方式 + `--cross-check` フラグ・
+  `CROSSCHECK_JSON` 束縛・`--json-out "$CROSSCHECK_JSON"` の一致も固定）。
+  変異 3 件（断言の無効化 `if False:` / `is not True` → `is False` への緩和 =
+  null 受理 / `--json-out` の別ファイル差し替え）すべて CAUGHT。
+
+### 35.2 本命 2（実装修正）: origin guard が「自分で import して拒否したモジュール」を sys.modules に残していた
+
+- `py/native.py` の `load()` は「拒否したモジュールを sys.modules に残さない」
+  不変条件を handshake 失敗分岐で実装・コメント明記していたが、**origin guard
+  分岐には同じ保護が無かった**。同分岐のコメントは「既存の foreign モジュールは
+  追い出さない（持ち主がいる）」場合だけを想定していたが、この分岐にはもう
+  1 つの到達経路がある: bin_dir は sys.path へ **APPEND** されるため、path の
+  **より前**に foreign な `mm_core`（ユーザが pip install した同名パッケージ等）
+  があると `import_module` はそれを**新規に import し**、origin guard が拒否する
+  — 拒否されたモジュールは `sys.modules["mm_core"]` に残り、以降の素の
+  `import mm_core` が（guard を経由せずに）静かに拾う。handshake 分岐の
+  コメントが警告している事故そのものが、隣の分岐で起きていた（接合部型
+  ギャップ、§4.5）。bin_dir 内のモジュールファイルがディレクトリ外へ symlink
+  されている経路（realpath 解決で拒否）でも同じ残留が起きた。
+- 修正: import 前に `preexisting = sys.modules.get(_MODULE_NAME)` を採取し、
+  origin 拒否時は **`preexisting is None`（＝この import が作った）のときだけ
+  evict** する。既存 foreign モジュールは従来どおり無傷で残す（所有権は
+  import した側 — 既存テスト `test_foreign_sys_modules_mm_core_is_rejected` が
+  その向きを固定し続ける）。
+- テスト: `test_an_origin_rejected_import_does_not_linger_in_sys_modules`
+  （path 先頭の foreign `mm_core.py` → 拒否 + sys.modules クリーン）と
+  `test_a_module_symlinked_out_of_the_bin_dir_is_rejected`（bin_dir 内 symlink
+  が外部実体を指す構成 — **realpath 语义の固定**。origin guard を文字列
+  prefix 比較（abspath/normcase のみ）へ簡略化する変異がこれまで生存していた。
+  Windows は symlink 権限が無いため skip する設計）。変異 4 件（pop 削除 /
+  無条件 pop〔foreign 退避の破壊〕/ realpath 除去 / prepend 化）すべて CAUGHT。
+
+### 35.3 テスト捕捉力の穴埋め（自側プローブの生存 9 件 + 採用版プローブの生存 4 件 → 全件 CAUGHT を再実測）
+
+自側 148 件プローブ（loader 37 / 検証器 31 / ビルド台本 35 / native.yml 41 /
+cross_check 4）の生存分と、採用版再プローブの生存分への対処:
+
+| 生存変異                                                                           | 意味                                                                                                                           | 穴埋め                                                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"em64t"` 受理の削除（loader）                                                     | EM64T alias が fail-closed 化しても誰も気づかない                                                                              | `test_platform_tag_mapping` へ 2 ケース追加                                                                                                                                                               |
+| `sys.path.append` → `insert(0)`                                                    | 文書化された優先順位決定の反転（origin guard 前提の汚染）                                                                      | `test_load_finds_prebuilt_and_handshakes` に「末尾への append」断言（§33.2 で同テストが Windows 対応化したあとの版へ再適用）                                                                              |
+| `_attempted` ガード削除                                                            | 冪等性の喪失（全呼び出しで再プローブ。挙動はほぼ等価なので他テストは全員沈黙）                                                 | `test_load_is_idempotent_and_does_not_reimport`（import_module カウンタで「2 回目以降は import しない」を固定）                                                                                           |
+| integration matrix の `python-version` 3.12→3.14                                   | abi3-py312 フロアの full-suite 証人が静かに消える                                                                              | `test_every_integration_cell_pins_its_interpreter_version`（6 セルの version を tag keyed で機械固定）                                                                                                    |
+| upload artifact 名の衝突（native-bin-windows-arm64 → -windows）                    | producer/consumer 接合が無テスト（CI 実行時は赤だが pytest 契約は沈黙）                                                        | `test_artifact_names_have_one_producer_and_only_known_consumers`（4 producer の一意名・by-name consumer の実在・integration の artifact 列 = producer 集合・pattern download の全 producer 被覆 + merge） |
+| ARM64 断言 step の `if:` を存在しない tag へ                                       | 解釈系断言の silent disable（§32.1 item 8 と同族・あちらは GIL 3 leg のみ固定だった）                                          | `test_the_integration_arm64_assertion_is_bound_to_exactly_the_arm64_cells`（prefix を実 matrix へ評価し「ちょうど ARM64 2 セルを選ぶ」ことまで機械判定。`'windows'` への拡大変異も CAUGHT）               |
+| `extract_from_wheel` の `len(names) != 1` → `< 1`（**採用版でも生存**）            | wheel 内に同サフィックス成員が 2 つ来たとき zip 順先頭を**静かに出荷**                                                         | 偽 maturin に `MM_FAKE_DUPLICATE_EXT` ノブ + `test_a_wheel_with_two_matching_members_is_refused`（windows / macOS 2 セル。§34 の「wheel 1 本」規則は member レベルを覆わない）                            |
+| fat slice の `offset < table_end` / `size < 32` サブガード削除（**採用版の生存**） | 4 B「スライス」で slice ヘッダ読みが EOF 越え → 素の traceback（JSON レポート契約違反）/ fat テーブル自身への slice エイリアス | `TestFatSliceRangeGuards` 4 セル（両 fat レイアウト × 両サブガード。`out of range` メッセージまで固定）                                                                                                   |
+| delay-load descriptor の `dlattrRva != 1` ガード削除（**採用版の生存**）           | 旧式 offset-based 遅延記述子の name フィールドを RVA として誤読                                                                | `TestDelayImportDescriptorAttributes`（attr=0 に破壊した fixture で `RVA-based` 診断を固定）                                                                                                              |
+
+加えて、変異が「CI 実行時は赤」でも pytest 契約が無ピンだった 2 接合を固定
+（§1.2「接合部」規程 — 赤くなることと機械固定されていることは別である）:
+
+- **api_version 4 者同期（§1.2）の第 4 者**: `abi3-import` /
+  `abi3-import-windows-arm64` の heredoc `assert mm_core.api_version() == 6` を
+  ローダーの `MIN/MAX_API_VERSION` へ機械束縛
+  （`test_the_abi3_import_asserts_match_the_loader_api_range`。loader 側 (6,6) は
+  test_dtypes、Rust 定数は lib.rs テストが固定済み = 4 者すべて機械化）。
+  変異（`== 6` → `>= 5`）CAUGHT。
+- **4 ビルドジョブの dual-flavour smoke**（linux / macOS / windows /
+  windows-arm64）: `id: py315t` の `freethreaded: true`・`$PY315T` の env 束縛 =
+  `steps.py315t.outputs.python-path`・FT leg の inline
+  `assert not sys._is_gil_enabled()`・両 leg の
+  `PYTHONPATH=native/native-bin/<tag>t` をジョブ毎に固定
+  （`test_the_build_jobs_dual_flavour_smokes_assert_the_free_threaded_leg` 4 セル。
+  §33.2 の build step ピンとは別の step 群）。**inline assert を削除すると
+  `freethreaded` 反転も無言になる**（assert が唯一の運行時ヒューズ）ことを
+  確認のうえ、変異 4 件（assert 削除 / freethreaded 反転 / env 束縛差し替え /
+  FT leg の tag ディレクトリ差し替え）すべて CAUGHT。
+
+### 35.4 文書・表記の同期（実測で stale と確認できたもののみ）
+
+- `native.yml` size-budget コメントの「CURRENT REALITY」数値が古かった
+  （43,761,800 B = run `46445656066` 実測）。**main 現行 publish 集合（`602ad96`）を
+  `git ls-tree -r -l` で実測**し **43,775,112 B**（40 MB 目安超過 1,832,072 B
+  ≈ 4 %・ARM64 ペア ~6.93 MB）へ更新し、合計が再ビルド毎に数 kB 動く旨（§6）を
+  明記。`native/native-bin/README.md` の同数値も出典付きで同期（超過
+  ~1.82 → ~1.83 MB）。macOS fat 2 本の 6,763,312 / 6,763,536 B は main 実測と
+  一致するため無変更。README ×4 の「約 41.7 MB」は 41.75 MiB に対する約数として
+  なお真のため無変更（誤修正防止）。
+- `tests/test_dtypes.py::test_repo_native_loader_pins_api_5` — 中身は `(6, 6)` を
+  断言するのに名前が api_5 のまま（api 5→6 bump の取りこぼし。§27.5「8 本→10 本」/
+  §32.4 と同種）。`..._pins_api_6` へリネーム（他参照ゼロを grep で機械確認）。
+- `.github/zizmor.yml` の行スコープ ignore 4 件を再ポイント（§34 の needs 拡張
+  - empty 検査と、本節の tsc leg 断言 + size-budget コメントで
+    1205→1209 / 1419→1449 / 1513→1543 / 1525→1555）。
+    `zizmor --offline .github`（**CI ピン 1.31.1**）= No findings（15 ignored /
+    49 suppressed）で再検証し、§22 の機械比較テストも緑。refresh history に本
+    pass を追記。
+
+### 35.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **N20（PE スキャンの `ntpath.basename` 除去変異が生存）**: **等価変異**。
+  path 修飾された `python3.dll` は現行実装では「検出 → `!= allowed` で拒否」、
+  basename 無しでは「未検出 → `missing` で拒否」— **判定は同じ fail**（メッセージ
+  のみ異なる）。path 修飾インポートは MSVC/maturin が生成せず、実害なし。
+- **検証器 main() の dispatch 順（ELF↔MZ 入れ替え変異が生存）**: 等価変異 —
+  `\x7fELF` と `MZ` は先頭バイトが排他で、順序は判定に影響しない。
+- **ft wheel glob の `abi3t` トークン削除（§30.3 記録分の再確認）**: §34 の
+  「ビルド専用ディレクトリ + 一致 1 本」構造の下でも等価のまま（abi3 wheel は
+  常に `cp312` フロアタグで `cp315-abi3` は生成されない）。
+- **`load()` の `importlib.invalidate_caches()`（削除変異が生存）**: 防御的冗長。
+  FileFinder のディレクトリキャッシュは mtime で自己無効化され、`_attempted`
+  ガードにより「同一プロセス内で bin_dir の内容が変わった後に再プローブする」
+  現実経路が無い。ピン留めには時計操作の脆弱テストが必要で費用対効果が負 —
+  **バグではない**（残る唯一の生存変異として記録する）。
+- **§30.5「Verify the glibc floor」の機構記述の訂正（結論は変わらず見送り）**:
+  §30.5 は「grep 不一致で pipefail により代入が失敗し `${max:-none}` 診断に
+  到達しない」と書いたが、当該 step は `shell:` 未指定 = GitHub 既定の
+  **`bash -e`（pipefail 無し）**で走る（§31.5 が size-budget テストについて
+  公式 docs で確認したのと同じ事実）。実挙動は「GLIBC 参照ゼロでも代入は成功し
+  `-> none` と表示、`${max:-GLIBC_2.0}` により**合格**」であり、これは
+  「最大参照 GLIBC ≤ 2.28」の主張に対して**空真で意味的に正しい**（glibc 参照を
+  持たないバイナリはフロアを満たす）。真のゲートは検証器の
+  `SHT_GNU_VERNEED` 数値比較（「Verify the four linux containers」step =
+  4 成果物すべてに独立配線、§30.2 の合成 ELF テストが固定済み）。修正不要。
+- **Plan §3.4.6 の integration「最低限 matrix」3 セル目（3.15 GIL ×
+  windows-arm64t）**: 実装は 2 セルで、§3.7 が「3.15 GIL × abi3t は
+  abi3-import-windows-arm64（実 ARM64）+ ビルドジョブ dual smoke で実証済み」の
+  根拠でチェック済みの**記録されたスコープ判断**。x64 系での full pytest 失敗
+  連鎖の回避と CI コストの既存判断を尊重し、追加しない。
+- **`official_cross.py` の skip 経路**: CI セルでは直前の install step
+  （`uv pip install --system zipnn==0.5.4` / torch・safetensors）の失敗が赤、
+  native core 不在は `neo_core()` の RuntimeError = exit ≠ 0 で **fail-closed**。
+  exit 0 の skip は「ローカル実行時の寛容」という設計どおり。バグではない
+  （35.1 の tsc leg との違いは、あちらがクラッシュ/skip を**緑で吞む**点にある）。
+
+### 35.6 ゲート実測（統合後・すべて緑）
+
+- `pytest tests -q` = **561 passed / 5 skipped**（採用版 `fa67c57` の収集 545 に
+  本セッションの新規 **21** を加えた 566 収集 — loader 3 + recipe 2 +
+  contract 11 + 検証器 5。ベースラインと統合後の収集数を worktree で機械比較し
+  差分が新規 21 件ちょうどであることを確認済み）。
+  **成果物なしモード**（§1.2 の両モード規程）= **425 passed / 141 skipped** で全緑。
+  Phase 7 の 9 テストファイルすべて**単独実行で緑**（収集順依存なし）。
+- `ruff check` / `ruff format --check`（**CI ピン 0.17.5**）・`mypy`（16 ファイル 0 件）
+- `pnpm exec prettier --check .`（全ツリー）・`pnpm typecheck`・`pnpm lint`・
+  `pnpm fallow:dead`・`pnpm fallow:dupes`（既存 clone group 1 件のみの exit 0）
+- `zizmor --offline .github`（**CI ピン 1.31.1**）= No findings（15 ignored /
+  49 suppressed）・`actionlint 1.7.7` = 既知の `windows-11-vs2026-arm`
+  runner-label FP 5 件のみ・`bash -n scripts/build-native.sh` 緑
+- **Rust は無変更**（git diff で確認 — §34 も Rust 無変更。cargo ゲートは対象なし）
+- 変異テスト（統合後の最終ツリーで再実行）: 本セッションの修正・新規テストに
+  対応する **22 変異すべて CAUGHT**（loader 6 / wheel 成員一意性 1 /
+  fat スライス・遅延ロードのガード 3 / workflow 契約 8 / dual smoke 4）。
+  等価変異 4（dispatch 順・ft glob 2 件・N20）と防御的冗長 1
+  （invalidate_caches）のみが生存のまま = いずれも 35.5 に根拠を記録
+- `render-bench.mjs --cross-check` 実走 + native.yml 抽出断言 heredoc の
+  実レポートに対する exit 0 実測（35.1）
+
+### 35.7 GitHub Actions のセッティング
+
+**追加の設定は不要**（§25.6 / §26.6 / §27.7 / §29.3 / §30.7 / §31.7 / §32.7 /
+§33.4 / §34 と同一結論）。本セッションの変更は integration 内 step の断言追加・
+loader・テスト・文書のみで、ジョブ構成・トリガー・依存は不変（publish の needs
+拡張は §34 側の変更）。dev push で ci.yml / native.yml / security.yml の
+3 workflow が自動起動する。新規テストの追加依存は無し（contract テストは
+pyyaml + 標準ライブラリのみ、recipe テストの偽ツールは既存機構）。
+zizmor.yml の行番号 4 件は再ポイント済みで CI ピン 1.31.1 の 0 findings を
+実測した。実走結果の確認は §1.1 の規程どおり**次ターンのユーザ指示時**。
+
+### 35.8 残件
+
+- dev の CI 実走確認（§33 / §34 / 本セッション分・ユーザ指示時）。本節の
+  確認対象 = integration ubuntu GIL セルの tsc leg が新断言込みで緑であること
+  （`tensor-tree cross-check: ran, payloads identical` の出力）・§33.1 の
+  Windows ARM64 integration 2 セル復緑・§34 の publish needs 拡張後も
+  main push で publish-native-bin が正常起動すること（次回 main マージ時）・
+  新規テストが ubuntu / Windows ×3 / macOS の全セルで緑であること
+  （symlink テストは Windows で skip される設計）。
+- fresh clone での ARM64 import は引き続き実機が無いため未検証（§24.5 と同一
+  条件 — CI の `abi3-import-windows-arm64` を代替根拠とする）。
+- **dev の自動削除対策**（§30.8 / §30.9 / §31.8）は引き続きユーザ専任の
+  設定領域。今回も push 前に `git fetch` で dev の存在と tip を確認した
+  （§1.2 冒頭規程 — 本セッションは作業中に 3 コミットの外部 push を検出し、
+  §23 の前例どおり統合した）。

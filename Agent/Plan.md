@@ -582,11 +582,22 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       **追記 2026-12-03（第 8 精査）**: ELF 側の二規則（libpython 禁止・glibc 床）は
       合成フィクスチャがセクションテーブルを持たず**一度も走っていなかった**ため、
       `.dynamic` / `.gnu.version_r` を持つ合成 ELF と陰性テスト 13 件を追加し、
-      変異 11 件すべての捕捉を実証 — MEMO §30.2）
+      変異 11 件すべての捕捉を実証 — MEMO §30.2。
+      **追記 2026-12-03（第 12 精査）**: §34 が PE 検査を生バイトスキャンから
+      PE32+ の実インポートテーブル解析（通常 + 遅延ロード・フォワーダの
+      **存在必須**）へ、fat Mach-O 検査をスライス実体の範囲・実ヘッダ照合・
+      重複禁止へ強化した。採用版への独立変異プローブ 16 件で 11 CAUGHT を
+      確認し、生存した 4 件のテスト穴（fat スライスの `offset < table_end` /
+      `size < 32` サブガード、遅延記述子の `dlattrRva` ガード）を新規テストで
+      固定、1 件は等価変異と判定 — MEMO §35.0 / §35.3 / §35.5）
 - [x] loader routing tests が green（`tests/test_native_loader.py` — Windows の
       判定は 2026-12-02 に**プロセスのアーキテクチャ**基準へ修正。エミュレーション
       行列・sysconfig フォールバック・32bit/ARM64EC の fail-closed・MARKER による
-      import 元の固定まで含む）
+      import 元の固定まで含む。**追記 2026-12-03（第 12 精査）**: origin guard に
+      「自分で import して拒否したモジュールは sys.modules から退避する（既存
+      foreign は残す）」不変条件を追加し、realpath 语义（bin_dir 外へ逃げる
+      symlink の拒否）・`_attempted` 冪等・sys.path **末尾 append** の優先順位
+      決定・EM64T alias を機械固定 — MEMO §35.2 / §35.3）
 - [x] `scripts/build-native.sh` が ARM64 を受理し、x86_64/macOS/Linux を壊さない
       （`tests/test_build_native_script.py` — target 表 10 本・ホストガードの
       挙動検査・errexit 罠の回帰テスト。**追記 2026-12-03（第 8 精査）**:
@@ -618,7 +629,19 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       **追記 2026-12-03（第 11 精査）**: `BUILD_JOBS` が呼ぶ
       `build-native.sh --target <tag>` と `--size-gate`（`abi3t` の 3.15
       セットアップ順を含む）を追加で機械固定し、Linux 検証ループの重複禁止を
-      追加 — MEMO §33.2）
+      追加 — MEMO §33.2。
+      **追記 2026-12-03（第 12 精査）**: 契約テストを 29 へ拡張 —
+      integration matrix の解釈系バージョン固定・artifact 名の
+      producer↔consumer 束縛（upload 名の一意性と download 側の実在）・
+      ARM64 断言 step の `if:` が「ちょうど ARM64 2 セル」を選ぶことの
+      prefix 評価・api_version 4 者同期の native.yml 側束縛・4 ビルドジョブの
+      dual-flavour smoke（`freethreaded: true` / `$PY315T` env 束縛 /
+      inline GIL 断言 / `<tag>t` ディレクトリ）。さらに **tsc クロスチェック
+      leg の silent-skip fail-open を修正** — render-bench はローカル設計上
+      skip を失敗にしないため、cross_check.py の skip/クラッシュで恒久ゲートが
+      空振りしても緑だった。CI セルは JSON レポートの
+      `rustJsTreeIdentical is True` を断言し、3 状態（ran / skipped /
+      differs）の実行テストで固定 — MEMO §35.1 / §35.3）
 - [x] integration matrix が Windows ARM64 で green（同 run: `windows-arm64` GIL と
       `windows-arm64t` 3.15t の 2 セル success。2026-12-02 に `arch: arm64` の明示と
       解釈系アーキテクチャの断言を追加。**追記 2026-12-02（第 4 精査）**: 同日の
