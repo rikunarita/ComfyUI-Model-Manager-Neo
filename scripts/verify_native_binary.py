@@ -367,7 +367,11 @@ def main() -> int:
     i = 0
     while i < len(argv):
         a = argv[i]
-        if a.startswith("--glibc-floor"):
+        # EXACT flag spelling (not a prefix match): `--glibc-floorXYZ=2.99`
+        # used to be swallowed as if it were --glibc-floor and silently RAISED
+        # the floor the gate enforces. An unrecognised flag now falls through
+        # to the positional list and ends in the usage error, i.e. fail-closed.
+        if a == "--glibc-floor" or a.startswith("--glibc-floor="):
             if "=" in a:
                 floor = a.split("=", 1)[1]
             else:

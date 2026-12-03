@@ -153,12 +153,15 @@ def _run(tmp_path: Path, runner_, layout: dict[str, bytes], *, sizes: dict[str, 
     script_path = tmp_path / "size_budget.sh"
     script_path.write_text(script, encoding="utf-8")
     summary = tmp_path / "summary.md"
-    # GitHub runs `run: |` under `bash -e -o pipefail {0}` (no -u: the step
-    # text carries no `set -euo pipefail` of its own) and always provides
-    # $GITHUB_STEP_SUMMARY — an unset one would make the summary append fail
-    # for a reason unrelated to what is under test.
+    # GitHub runs a `run: |` step with NO `shell:` key under `bash -e {0}`
+    # (workflow-syntax reference: the explicit `shell: bash` form is the one
+    # that adds `--noprofile --norc -o pipefail`). This step does not set a
+    # shell, so the faithful invocation is `-e` alone — the earlier harness
+    # added pipefail and claimed that was GitHub's default, which it is not.
+    # `$GITHUB_STEP_SUMMARY` is always provided; an unset one would make the
+    # summary append fail for a reason unrelated to what is under test.
     proc = subprocess.run(
-        [bash, "-e", "-o", "pipefail", str(script_path)],
+        [bash, "--noprofile", "--norc", "-e", str(script_path)],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,

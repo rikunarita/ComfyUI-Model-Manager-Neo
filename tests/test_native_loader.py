@@ -204,6 +204,11 @@ def test_platform_tag_mapping(monkeypatch):
         (("Windows", "ARM64", "AARCH64"), "windows-arm64"),
         (("Windows", "ARM64", "x86_64"), "windows-x86_64"),
         (("Windows", "ARM64", "Amd64"), "windows-x86_64"),
+        # The environment value is stripped before it is compared: a padded
+        # PROCESSOR_ARCHITECTURE (a shell that exported it with surrounding
+        # whitespace) must still route, not fall through to "unsupported".
+        (("Windows", "ARM64", " ARM64 "), "windows-arm64"),
+        (("Windows", "AMD64", "\tAMD64\n"), "windows-x86_64"),
         (("Windows", "ARM64", "ARM64EC"), None),
         (("Windows", "ARM64", "X86"), None),
         (("Darwin", "ARM64", None), "macos-universal2"),
@@ -243,6 +248,11 @@ def test_windows_arch_falls_back_to_the_interpreter_build_platform(monkeypatch):
     ):
         _force_windows_process_arch(monkeypatch, None, build_platform=build_platform)
         assert native.platform_tag() == expected, build_platform
+    # A BLANK (whitespace-only) variable is "absent" for this decision: it must
+    # take the same sysconfig fallback as an unset one, not fail closed.
+    for blank in ("", "   ", "\t\n"):
+        _force_windows_process_arch(monkeypatch, blank, build_platform="win-arm64")
+        assert native.platform_tag() == "windows-arm64", repr(blank)
 
 
 def test_load_finds_prebuilt_and_handshakes(monkeypatch):

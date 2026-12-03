@@ -875,6 +875,23 @@ class TestCli:
         assert code == 2
         assert report is None  # the usage banner
 
+    @pytest.mark.parametrize("flag", ["--glibc-floorXYZ=2.99", "--glibc-floors=2.99", "--glibc-floor-2.99"])
+    def test_a_misspelled_glibc_floor_flag_is_not_swallowed(self, tmp_path, monkeypatch, capsys, flag):
+        """A typo'd floor flag must be a usage error, never a silent floor change.
+
+        The parser used ``a.startswith("--glibc-floor")``, so
+        ``--glibc-floorXYZ=2.99`` was accepted as the floor itself and RAISED
+        the gate's limit to 2.99 — a misspelling weakened the check instead of
+        failing (the same fail-open direction as the ``t``-blind DLL scan).
+        Only the two documented spellings are recognised now; anything else
+        lands in the positional list and ends in the banner.
+        """
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(_minimal_elf64(_verify.EM_X86_64))
+        code, report = self._run(monkeypatch, capsys, ["linux-x86_64", str(path), flag])
+        assert code == 2, report
+        assert report is None
+
     def test_glibc_floor_is_accepted_in_both_spellings(self, tmp_path, monkeypatch, capsys):
         # The floor only gates GLIBC_* symbol versions; the synthetic ELF has
         # none, so both spellings must parse and still pass.
