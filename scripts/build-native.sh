@@ -84,9 +84,18 @@ PGO_PROFDATA=""
 PGO_TRAIN=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target) TARGET="$2"; shift 2 ;;
+    # A value-taking flag with NO value is a USAGE error like every other
+    # malformed invocation (exit 2 + a readable message). Without the guard
+    # `"$2"` trips `set -u` and the script dies with a bare
+    # "line 87: $2: unbound variable" (exit 1) — the same usage-error-vs-crash
+    # inconsistency scripts/verify_native_binary.py's --glibc-floor had.
+    --target)
+      [[ $# -ge 2 ]] || { echo "missing value for --target" >&2; exit 2; }
+      TARGET="$2"; shift 2 ;;
     --size-gate) SIZE_GATE=1; shift ;;
-    --pgo) PGO_PROFDATA="$2"; shift 2 ;;
+    --pgo)
+      [[ $# -ge 2 ]] || { echo "missing value for --pgo" >&2; exit 2; }
+      PGO_PROFDATA="$2"; shift 2 ;;
     --pgo-train) PGO_TRAIN=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac

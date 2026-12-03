@@ -117,6 +117,22 @@ def test_unknown_argument_is_rejected():
     assert "unknown argument: --bogus" in proc.stderr
 
 
+@pytest.mark.parametrize("flag", ["--target", "--pgo"])
+def test_a_dangling_value_taking_flag_is_a_usage_error(flag: str):
+    """A value-taking flag with no value must print a usage error, not crash.
+
+    ``TARGET="$2"`` under `set -u` died with a bare
+    ``line 87: $2: unbound variable`` (exit 1) — every other malformed
+    invocation exits 2 with a readable message, and the sibling verifier's
+    ``--glibc-floor`` had exactly this inconsistency fixed already.
+    """
+    argv = ["--target", "linux-x86_64", flag] if flag == "--pgo" else [flag]
+    proc = _run(*argv)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert f"missing value for {flag}" in proc.stderr
+    assert "unbound variable" not in proc.stderr
+
+
 def test_pgo_and_pgo_train_are_mutually_exclusive():
     proc = _run("--target", "linux-x86_64", "--pgo", "/tmp/does-not-exist.profdata", "--pgo-train")
     assert proc.returncode == 2
