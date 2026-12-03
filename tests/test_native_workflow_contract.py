@@ -654,67 +654,102 @@ def test_the_abi3_import_asserts_match_the_loader_api_range():
 # ---------------------------------------------------------------------------
 # The tensor-tree cross-check leg fails closed on a silent skip
 # ---------------------------------------------------------------------------
-def _python_heredoc(run: str) -> str:
-    """The ``python3 - <<'PY' … PY`` body of a step (de-indented by YAML)."""
-    marker = "python3 - <<'PY'\n"
-    assert marker in run, run[:200]
-    body = run.split(marker, 1)[1]
-    end = body.index("\nPY\n") if "\nPY\n" in body else len(body.rstrip("\n"))
-    return body[:end]
-
-
 @pytest.mark.parametrize(
     ("identical", "expect_ok"),
     [(True, True), (None, False), (False, False)],
     ids=["ran-and-identical", "skipped-null", "ran-and-differs"],
 )
 def test_the_cross_check_leg_fails_closed_on_a_silent_skip(tmp_path, identical, expect_ok):
-    """The tsc leg must ASSERT the cross-check ran — a skip is a red cell.
+    """Execute the WHOLE tsc step, including its shell-to-Python env binding.
 
     render-bench treats a cross-check that did not run as a non-failure
     (``gates.rustJsTreeIdentical = null`` and ``passed`` requires only
     ``!== false``) — the documented semantics for LOCAL machines without a
-    native binary. In the CI cell that is a silent gate disable: a skip or a
-    crash inside cross_check.py left the leg green while the Rust==JS parity
-    gate never ran. The step therefore re-reads the report and requires
-    ``rustJsTreeIdentical is True``; this test executes THAT assertion (the
-    same "run the only writer" treatment as the staging scripts) in all three
-    report states. The path arrives via the CROSSCHECK_JSON env binding, so
-    the extraction runs on every OS (the /tmp literal stays in the workflow).
+    native binary. In the CI cell that is a silent gate disable. The step
+    therefore re-reads the report and requires ``rustJsTreeIdentical is True``.
+
+    Running only the heredoc with CROSSCHECK_JSON injected by the test would
+    hide a missing shell ``export``: the real assertion then dies with
+    KeyError even after a successful cross-check. Fake npm/node executables
+    keep this an execution test of the workflow's actual wiring, not a network
+    or benchmark test; the real python3 runs the extracted assertion.
     """
-    import json
     import os
     import subprocess
     import sys
+
+    from test_integration_staging import _bash_executable
 
     step = _step_script("integration", "Tensor-tree wire cross-check (Rust == TypeScript)")
     assert "--cross-check" in step, "the leg no longer requests the cross-check"
     assert "CROSSCHECK_JSON=/tmp/front_render_crosscheck.json" in step
     assert '--json-out "$CROSSCHECK_JSON"' in step, "the bench no longer writes the asserted report file"
-    body = _python_heredoc(step)
 
-    report = {
-        "gates": {"rustJsTreeIdentical": identical},
-        "tensorTree": {
-            "crossCheck": (
-                {"ran": True, "identical": identical}
-                if identical is not None
-                else {"ran": False, "reason": "no native binary for the tag"}
-            )
-        },
+    # Keep the workflow's commands and assertion verbatim, moving only its
+    # absolute scratch paths into this test's temporary directory.
+    report_path = tmp_path / "cross-check-report.json"
+    step = step.replace("/tmp/mmneo-tsc", (tmp_path / "tsc").as_posix())
+    step = step.replace("/tmp/front_render_crosscheck.json", report_path.as_posix())
+    script_path = tmp_path / "cross-check-step.sh"
+    script_path.write_text(step, encoding="utf-8", newline="\n")
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    node_impl = tmp_path / "fake_node.py"
+    node_impl.write_text(
+        """import json, os, sys
+from pathlib import Path
+
+values = {"true": True, "null": None, "false": False}
+identical = values[os.environ["MM_TEST_IDENTICAL"]]
+report = {
+    "gates": {"rustJsTreeIdentical": identical},
+    "tensorTree": {
+        "crossCheck": (
+            {"ran": True, "identical": identical}
+            if identical is not None
+            else {"ran": False, "reason": "synthetic skip"}
+        )
+    },
+}
+out = Path(sys.argv[sys.argv.index("--json-out") + 1])
+out.write_text(json.dumps(report), encoding="utf-8")
+""",
+        encoding="utf-8",
+        newline="\n",
+    )
+    wrappers = {
+        "npm": "#!/bin/sh\nexit 0\n",
+        "node": f'#!/bin/sh\nexec "$MM_TEST_PYTHON" "{node_impl.as_posix()}" "$@"\n',
+        "python3": '#!/bin/sh\nexec "$MM_TEST_PYTHON" "$@"\n',
     }
-    json_path = tmp_path / "front_render_crosscheck.json"
-    json_path.write_text(json.dumps(report), encoding="utf-8")
+    for name, source in wrappers.items():
+        executable = tools / name
+        executable.write_text(source, encoding="utf-8", newline="\n")
+        executable.chmod(0o755)
+
+    env = {
+        **os.environ,
+        "PATH": f"{tools}{os.pathsep}{os.environ.get('PATH', '')}",
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "MM_TEST_PYTHON": sys.executable,
+        "MM_TEST_IDENTICAL": {True: "true", None: "null", False: "false"}[identical],
+    }
+    # In particular, do NOT provide the variable from the test harness: the
+    # workflow step itself must export it to the assertion's python3 process.
+    env.pop("CROSSCHECK_JSON", None)
     proc = subprocess.run(
-        [sys.executable, "-c", body],
+        [_bash_executable(), "--noprofile", "--norc", "-e", "-o", "pipefail", str(script_path)],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
         timeout=60,
-        env={**os.environ, "CROSSCHECK_JSON": str(json_path)},
+        env=env,
     )
     assert (proc.returncode == 0) is expect_ok, (identical, proc.stdout, proc.stderr)
-    if not expect_ok:
+    if expect_ok:
+        assert "tensor-tree cross-check: ran, payloads identical" in proc.stdout
+    else:
         assert "did not run or did not pass" in proc.stderr, proc.stderr
 
 

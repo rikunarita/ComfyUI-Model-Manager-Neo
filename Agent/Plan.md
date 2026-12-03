@@ -641,7 +641,10 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       skip を失敗にしないため、cross_check.py の skip/クラッシュで恒久ゲートが
       空振りしても緑だった。CI セルは JSON レポートの
       `rustJsTreeIdentical is True` を断言し、3 状態（ran / skipped /
-      differs）の実行テストで固定 — MEMO §35.1 / §35.3）
+      differs）の実行テストで固定 — MEMO §35.1 / §35.3。
+      **追加精査**: レポートパスの shell 代入に `export` が無く、断言側の
+      `os.environ` へ届かない実障害を再現して修正。テストは heredoc 単体ではなく
+      ステップ全体を実行する形へ強化（MEMO §36.1））
 - [x] integration matrix が Windows ARM64 で green（同 run: `windows-arm64` GIL と
       `windows-arm64t` 3.15t の 2 セル success。2026-12-02 に `arch: arm64` の明示と
       解釈系アーキテクチャの断言を追加。**追記 2026-12-02（第 4 精査）**: 同日の

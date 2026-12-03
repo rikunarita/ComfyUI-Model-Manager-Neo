@@ -1377,7 +1377,7 @@ jobs:
           # The report path is an env binding so the fail-closed assertion
           # below provably reads the SAME file the bench wrote (and so the
           # workflow-contract test can execute the assertion portably).
-          CROSSCHECK_JSON=/tmp/front_render_crosscheck.json
+          export CROSSCHECK_JSON=/tmp/front_render_crosscheck.json
           MMNEO_TSC=/tmp/mmneo-tsc/node_modules/typescript/bin/tsc \
             node scripts/bench/front/render-bench.mjs --cross-check \
             --models 1500 --keystrokes 40 --moe-layers 12 --moe-experts 8 \

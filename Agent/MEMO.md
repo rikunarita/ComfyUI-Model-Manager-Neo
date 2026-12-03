@@ -876,10 +876,9 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
   machine `0xaa64` と flavour フォワーダを実測確認 — §24）。
   PGO 適用済み = linux-x86_64 と Windows x86_64 の GIL 成果物（ARM64 は非 PGO）。
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
-  pytest **561 passed + 5 skipped**（native 成果物あり・2026-12-03 実測 —
-  §34 / §35 で累計 +46）・成果物なしでは **425 passed + 141 skipped**（成果物依存
-  テストが設計どおり skip。`uv sync --frozen` 相当 = torch /
-  huggingface_hub / numpy / safetensors ありの実測値）。
+  pytest **562 passed + 5 skipped**（native 成果物あり・本セッション実測 — §36）・
+  成果物なしでは **426 passed + 141 skipped**（成果物依存テストが設計どおり skip。
+  `uv sync --frozen` 相当 = torch / huggingface_hub / numpy / safetensors ありの実測値）。
 - **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
   双方向クロス検証）が恒久の互換性ゲート**。
 - **ツールチェーン**: CI は Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
@@ -3606,3 +3605,66 @@ zizmor.yml の行番号 4 件は再ポイント済みで CI ピン 1.31.1 の 0 
   設定領域。今回も push 前に `git fetch` で dev の存在と tip を確認した
   （§1.2 冒頭規程 — 本セッションは作業中に 3 コミットの外部 push を検出し、
   §23 の前例どおり統合した）。
+
+## 36. Phase 7 追加精査 — クロスチェックの環境変数受け渡しとローダーの握手例外
+
+> 起点は dev tip `909ddd9`。README・`Agent/` の 4 文書・配布／ネイティブ文書を
+> 再読し、Phase 7 のローダー、ビルド台本、3 形式の検証器、integration /
+> size-budget / publish の台本と CI 契約テストを再照合した。実測で再現できた
+> 差分だけを修正し、Rust コア・出荷バイナリ・生成済み web バンドル・
+> `demo-assets/` は変更していない。
+
+### 36.1 tsc クロスチェックのレポートパスが断言側プロセスへ渡っていなかった
+
+§35.1 は `CROSSCHECK_JSON` によって「node が書いたファイルと Python の断言が
+読むファイル」を結び付けたが、ワークフロー内の代入は shell ローカル変数のまま
+だった。`export` が無いため、実際のクロスチェックが成功しても、後段の
+`os.environ["CROSSCHECK_JSON"]` は **KeyError** で失敗する。実ワークフローと同じ
+引数で `render-bench.mjs --cross-check` を実行すると、Rust↔TS の比較自体は
+`true`・`gates: PASS` である一方、子 Python の環境に同変数が無いことを再現した。
+
+既存テストは heredoc だけを切り出し、テスト側で `CROSSCHECK_JSON` を env へ
+与えていたため、この結線不良を隠していた。修正はワークフロー側の `export` 1語。
+テストはステップ全体を YAML から抽出して実行する形へ強化し、偽 npm / node と
+実 Python を使って次を固定した:
+
+- 一致レポート = exit 0、skip（null）/ 不一致（false）= 非 0;
+- テスト harness は `CROSSCHECK_JSON` を一切注入せず、ワークフロー自身の
+  `export` だけで断言側 Python へ届くこと;
+- 実レポートを使った実走でも「cross-check 成功 → 断言成功」まで通ること。
+
+変異検証では `export` の除去が正常系を含む 3 テストを赤にすることを確認した。
+
+### 36.2 `api_version()` の例外が `load()` の never-raises 契約を破っていた
+
+`py/native.py` は import 例外を `reason()` へ変換していたが、origin 検査後の
+`api_version()` 呼び出しは無防備だった。`mm_core` の同関数が例外を投げると、
+`load()` の docstring に反して例外が呼び出し側へ脱出し、`_attempted` が既に
+立つため後続呼び出しも有用な理由なしで False になる。破損した握手を再現する
+テストで旧実装の `RuntimeError` 脱出を確認した。
+
+修正は属性取得と呼び出しを既存の degrade 契約へ揃える try/except の追加だけ。
+失敗は `mm_core.api_version() failed: ...` として `reason()` に残し、バージョン
+不一致と同じく拒否モジュールを `sys.modules` から退避する。正常な実ネイティブ
+成果物の API / ABI 判定は変更していない。新規テストは旧実装で赤、修正後に緑を
+確認済み。
+
+### 36.3 検証と Actions
+
+- 変更前の基準: **561 passed / 5 skipped**。変更後: **562 passed / 5 skipped**。
+  成果物なしモードも **426 passed / 141 skipped** で全緑。
+- Ruff 0.17.5（check + format）・mypy（16 ファイル）・bash -n・ShellCheck
+  0.10.0（全 severity で指摘 0）・zizmor 1.31.1（No findings; 15 ignored /
+  49 suppressed）を実施。
+- actionlint 1.7.7 は既知の `windows-11-vs2026-arm` runner-label 未収録 5 件のみ。
+  それ以外の指摘はない（既存記録と同じ誤検出で、ワークフローは変更しない）。
+- CI と同じ Node 26.10.0 / pnpm 12.8.1 で typecheck・ESLint・Stylelint・
+  dependency-cruiser・Fallow dead/dupes・Prettier・Vite build・render-bench を
+  実施。build による差分は `web/version.yaml` の build_time のみで、規程どおり
+  復元した。Fallow の既存 note / clone group は exit 0 の現状維持。
+- `main` の公開済み 10 成果物を読み取り専用の一時領域へ取り出し、現行検証器で
+  全件合格を確認（Linux machine + glibc 2.28 床、macOS 両スライス、Windows
+  x86_64 / ARM64 machine + flavour 別フォワーダ）。dev へ main はマージしていない。
+- **追加の GitHub Actions 設定は不要**。既存の `push: [main, dev]` により CI /
+  native / Security が起動する。ワークフローの行数は不変で、zizmor の行スコープ
+  ignore も変わらない。実走結果の確認はユーザ指示どおり次ターンへ保留する。

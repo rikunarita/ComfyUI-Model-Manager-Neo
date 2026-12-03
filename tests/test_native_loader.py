@@ -452,6 +452,36 @@ def test_api_version_mismatch_is_reported_and_not_leaked(tmp_path):
     assert "mm_core" not in sys.modules
 
 
+def test_handshake_exception_is_reported_and_not_leaked(tmp_path):
+    """A broken handshake must preserve load()'s never-raises contract.
+
+    Import errors already degrade to ``reason()``; an exception raised BY
+    ``api_version()`` must do the same. Otherwise the failed attempt escapes
+    to ComfyUI and ``_attempted`` also makes later calls silently return False
+    with no useful diagnostic. As with a version mismatch, the rejected module
+    must not remain importable through ``sys.modules``.
+    """
+    native = _fresh_native()
+    tag = native.platform_tag()
+    if tag is None:
+        pytest.skip("unsupported platform")
+    fake_bin = tmp_path / "native" / "native-bin" / tag
+    fake_bin.mkdir(parents=True)
+    (fake_bin / "mm_core.py").write_text(
+        "def api_version():\n    raise RuntimeError('broken handshake')\n",
+        encoding="utf-8",
+    )
+    _point_extension_at(tmp_path)
+    sys.modules.pop("mm_core", None)
+
+    assert native.load() is False
+    reason = native.reason() or ""
+    assert "api_version() failed" in reason
+    assert "broken handshake" in reason
+    assert native.available() is False
+    assert "mm_core" not in sys.modules
+
+
 def test_foreign_sys_modules_mm_core_is_rejected(tmp_path):
     """An ALREADY-IMPORTED foreign ``mm_core`` must not pass as ours.
 

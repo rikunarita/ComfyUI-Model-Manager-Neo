@@ -303,8 +303,13 @@ def load() -> bool:
             sys.modules.pop(_MODULE_NAME, None)
         return False
 
-    api_version = getattr(module, "api_version", None)
-    version = api_version() if callable(api_version) else None
+    try:
+        api_version = getattr(module, "api_version", None)
+        version = api_version() if callable(api_version) else None
+    except Exception as exc:  # the load() contract is degradation, never an exception escape
+        _reason = f"{_MODULE_NAME}.api_version() failed: {exc}"
+        sys.modules.pop(_MODULE_NAME, None)
+        return False
     if not isinstance(version, int) or not MIN_API_VERSION <= version <= MAX_API_VERSION:
         _reason = (
             f"{_MODULE_NAME}.api_version()={version!r} outside supported range [{MIN_API_VERSION}, {MAX_API_VERSION}]"
