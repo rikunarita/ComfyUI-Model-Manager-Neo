@@ -1,0 +1,469 @@
+"""The distribution's JOINT contract: every writer and reader of the ten tags.
+
+Phase 7 (Windows ARM64) turned a 4-platform / 8-artifact distribution into a
+5-platform / 10-artifact one, and the shape is now spelled out in eight places
+that no single test owned:
+
+* ``py/native.py``                       — the loader's platform tags,
+* ``scripts/build-native.sh``            — the target case table,
+* ``scripts/verify_native_binary.py``    — the closed base-tag world,
+* ``native.yml`` publish staging         — the ``targets`` dict,
+* ``native.yml`` size-budget             — the shape loop + file-name map,
+* ``native.yml`` integration staging     — the ``need=`` file-name map,
+* the Phase-7 test modules' own tables (script / recipe / verifier /
+  size-budget / publish staging).
+
+A drift between any two of them is the "both ends tested, the JOINT untested"
+gap Agent/MEMO.md §4.5 keeps recording. The set equality was verified by hand
+once (§26.4); this file makes it permanent, and adds the three CI-side pins
+that hand-check did not cover:
+
+1. every ``verify_native_binary.py <tag> <path>`` invocation names ITS OWN
+   artifact (a step pointed at the sibling flavour verifies the wrong file and
+   leaves the intended one unchecked — the fail-open family §22 fixed),
+2. every ARM64 cell installs an ARM64 INTERPRETER (``architecture: arm64`` /
+   ``arch: arm64``); without it setup-python falls back to the runner default
+   and the cell silently tests x64-under-emulation,
+3. the four build jobs upload each of the ten artifacts exactly once, and the
+   downstream jobs wait for all four builds.
+
+All of these were measured to be unpinned: flipping ``architecture: arm64`` to
+``x64``, re-pointing the ``windows-arm64t`` verification at the GIL binary, or
+dropping ``native-build-windows-arm64`` from ``size-budget``'s ``needs`` left
+the entire suite green (the only thing that fired was the zizmor line-number
+test, and only when the edit happened to shift a line).
+"""
+
+from __future__ import annotations
+
+import ast
+import fnmatch
+import re
+import textwrap
+
+import pytest
+import yaml
+from harness import REPO_ROOT, import_ext
+
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "native.yml"
+BUILD_SCRIPT = REPO_ROOT / "scripts" / "build-native.sh"
+
+# The shipped shape: 5 platforms x 2 Stable-ABI flavours. Windows keeps the
+# plain ``.pyd`` in BOTH flavours (PEP 803), POSIX carries the ABI suffix.
+SHAPE = {
+    "linux-x86_64": "mm_core.abi3.so",
+    "linux-aarch64": "mm_core.abi3.so",
+    "macos-universal2": "mm_core.abi3.so",
+    "windows-x86_64": "mm_core.pyd",
+    "windows-arm64": "mm_core.pyd",
+    "linux-x86_64t": "mm_core.abi3t.so",
+    "linux-aarch64t": "mm_core.abi3t.so",
+    "macos-universal2t": "mm_core.abi3t.so",
+    "windows-x86_64t": "mm_core.pyd",
+    "windows-arm64t": "mm_core.pyd",
+}
+BASE_TAGS = ("linux-x86_64", "linux-aarch64", "macos-universal2", "windows-x86_64", "windows-arm64")
+BUILD_JOBS = (
+    "native-build-linux",
+    "native-build-macos",
+    "native-build-windows",
+    "native-build-windows-arm64",
+)
+ARM64_RUNNER = "windows-11-vs2026-arm"
+
+
+def _workflow() -> dict:
+    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+def _steps(job: str) -> list[dict]:
+    return _workflow()["jobs"][job]["steps"]
+
+
+def _step_script(job: str, name: str) -> str:
+    matches = [s for s in _steps(job) if s.get("name") == name]
+    assert len(matches) == 1, f"expected exactly one {name!r} step in {job}, found {len(matches)}"
+    return matches[0]["run"]
+
+
+def _shell_case_arms(block: str, variable: str) -> list[tuple[list[str], str]]:
+    """The arms of a ``case "<variable>" in ... esac`` block, in source order.
+
+    Only the ``<patterns>) <var>="<value>" ;;`` shape the two staging maps use
+    is understood; anything else fails loudly instead of being skipped.
+    """
+    match = re.search(rf'case "{re.escape(variable)}" in\n(.*?)\n\s*esac', block, re.DOTALL)
+    assert match, f"no case block for {variable!r} in:\n{block}"
+    arms: list[tuple[list[str], str]] = []
+    for line in match.group(1).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        arm = re.fullmatch(r'(.+?)\)\s*\w+="([^"]*)"\s*;;', line)
+        assert arm, f"unrecognised case arm: {line!r}"
+        arms.append(([p.strip() for p in arm.group(1).split("|")], arm.group(2)))
+    assert arms, f"empty case block for {variable!r}"
+    return arms
+
+
+def _resolve_case(arms: list[tuple[list[str], str]], value: str) -> str:
+    """First matching arm wins — shell ``case`` semantics."""
+    for patterns, result in arms:
+        if any(fnmatch.fnmatchcase(value, p) for p in patterns):
+            return result
+    raise AssertionError(f"no case arm matches {value!r}")
+
+
+# ---------------------------------------------------------------------------
+# 1. the ten-tag set, mechanically compared across every writer and reader
+# ---------------------------------------------------------------------------
+def _loader_tags(monkeypatch) -> set[str]:
+    """The loader's five base tags, read from the REAL routing function.
+
+    Only the OS/architecture signals are pinned (no interpreter-version
+    fiction), so this stays independent of the host's flavour: the ``t``
+    suffix is the loader's documented flavour axis and is applied here.
+    """
+    import platform
+
+    native = import_ext("native")
+    signals = {
+        "linux-x86_64": ("Linux", "x86_64", None),
+        "linux-aarch64": ("Linux", "aarch64", None),
+        "macos-universal2": ("Darwin", "arm64", None),
+        "windows-x86_64": ("Windows", "AMD64", "AMD64"),
+        "windows-arm64": ("Windows", "ARM64", "ARM64"),
+    }
+    seen = set()
+    for expected, (system, machine, process_arch) in signals.items():
+        monkeypatch.setattr(platform, "system", lambda s=system: s)
+        monkeypatch.setattr(platform, "machine", lambda m=machine: m)
+        if process_arch is None:
+            monkeypatch.delenv("PROCESSOR_ARCHITECTURE", raising=False)
+        else:
+            monkeypatch.setenv("PROCESSOR_ARCHITECTURE", process_arch)
+        base = native._base_platform_tag()
+        assert base == expected, (system, machine, process_arch, base)
+        seen.add(base)
+    return {base + suffix for base in seen for suffix in ("", "t")}
+
+
+def _build_script_tags() -> set[str]:
+    text = BUILD_SCRIPT.read_text(encoding="utf-8")
+    return set(re.findall(r"^  ([a-z0-9_-]+)\) build_", text, re.MULTILINE))
+
+
+def _verifier_tags() -> set[str]:
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "mmneo_verify_for_contract", REPO_ROOT / "scripts" / "verify_native_binary.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("mmneo_verify_for_contract", module)
+    spec.loader.exec_module(module)
+    return {base + suffix for base in module._FORMAT_BY_BASE_TAG for suffix in ("", "t")}
+
+
+def _publish_targets() -> dict[str, str]:
+    """The staging program's ``targets`` dict, read as a literal (not exec'd)."""
+    script = _step_script("publish-native-bin", "Stage the ten platform binaries into native/native-bin/")
+    body = script.split("python3 - <<'PY'", 1)[1].split("\nPY", 1)[0]
+    tree = ast.parse(textwrap.dedent(body))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "targets" for t in node.targets):
+            return ast.literal_eval(node.value)
+    raise AssertionError("the staging program no longer defines a `targets` dict")
+
+
+def _size_budget_shape() -> tuple[set[str], dict[str, str]]:
+    script = _step_script("size-budget", "Enforce the size budget")
+    loop = re.search(r"for tag in ([a-z0-9_ \\\n-]+?); do", script)
+    assert loop, "the size-budget shape loop is gone"
+    tags = loop.group(1).replace("\\\n", " ").split()
+    arms = _shell_case_arms(script, "$tag")
+    return set(tags), {tag: _resolve_case(arms, tag) for tag in tags}
+
+
+def _integration_name_map() -> dict[str, str]:
+    script = _step_script("integration", "Stage the artifact under its platform tag")
+    arms = _shell_case_arms(script, "${{ matrix.tag }}")
+    return {tag: _resolve_case(arms, tag) for tag in SHAPE}
+
+
+def test_the_ten_tag_shape_agrees_across_every_writer_and_reader(monkeypatch):
+    """One distribution, seven spellings — they must be the SAME ten tags.
+
+    Phase 7's 8 -> 10 migration had to touch all of them; a table left behind
+    is invisible until an artifact is missing (publish), mis-named (size
+    budget) or routed to the wrong directory (loader).
+    """
+    expected = set(SHAPE)
+    assert _loader_tags(monkeypatch) == expected, "py/native.py"
+    assert _build_script_tags() == expected, "scripts/build-native.sh"
+    assert _verifier_tags() == expected, "scripts/verify_native_binary.py"
+    assert _publish_targets() == SHAPE, "native.yml publish staging"
+    size_tags, size_names = _size_budget_shape()
+    assert size_tags == expected, "native.yml size-budget tag loop"
+    assert size_names == SHAPE, "native.yml size-budget file-name map"
+    assert _integration_name_map() == SHAPE, "native.yml integration staging map"
+
+
+def test_the_phase7_test_tables_match_the_shipped_shape():
+    """The tests' own tables are the last spelling — they drift too.
+
+    ``test_build_native_recipe.py`` (§30.3) keeps its expectations as tuples
+    per OS family; the tag and file-name columns are the part that must agree
+    with the distribution, and the row key must equal the tag column (a row
+    keyed by one tag but asserting another would test the wrong recipe).
+    """
+    import test_build_native_recipe
+    import test_build_native_script
+    import test_publish_staging
+    import test_size_budget
+    import test_verify_native_binary
+
+    assert set(test_build_native_script.TARGETS) == set(SHAPE)
+    assert test_publish_staging.TARGETS == SHAPE
+    assert test_size_budget.TARGETS == SHAPE
+    assert dict(test_verify_native_binary._SHIPPED_ARTIFACTS) == {tag: f"{tag}/{name}" for tag, name in SHAPE.items()}
+    recipe: dict[str, str] = {}
+    for table, tag_column, name_column in (
+        (test_build_native_recipe.LINUX_TARGETS, 2, 3),
+        (test_build_native_recipe.WINDOWS_TARGETS, 2, 3),
+        (test_build_native_recipe.MACOS_TARGETS, 1, 2),
+    ):
+        for key, row in table.items():
+            assert row[tag_column] == key, (key, row)
+            recipe[key] = row[name_column]
+    assert recipe == SHAPE
+
+
+# ---------------------------------------------------------------------------
+# 2. every verifier invocation names its own artifact
+# ---------------------------------------------------------------------------
+def test_every_verifier_invocation_names_its_own_artifact():
+    """``verify_native_binary.py <tag> <path>`` must be tag/path-consistent.
+
+    The verifier is fail-closed on a mismatch, so a typo turns the step red —
+    but pointing BOTH the tag and the path at the sibling artifact (e.g. the
+    ``windows-arm64t`` step verifying ``windows-arm64/mm_core.pyd``) passes
+    while the abi3t binary is never checked at all. That is the same "the rule
+    exists but cannot fire" family as the abi3t forwarder blind spot.
+    """
+    text = WORKFLOW.read_text(encoding="utf-8")
+    invocations = re.findall(r"verify_native_binary\.py\s+(\S+)\s+(\S+)", text)
+    assert invocations, "no verifier invocation left in native.yml"
+
+    covered: set[str] = set()
+    literal: list[str] = []
+    for tag, path in invocations:
+        if tag.startswith('"$'):
+            continue  # the linux loop, handled below
+        assert tag in SHAPE, f"unknown tag in a verifier invocation: {tag}"
+        assert path == f"native/native-bin/{tag}/{SHAPE[tag]}", (tag, path)
+        literal.append(tag)
+        covered.add(tag)
+    assert len(literal) == len(set(literal)), f"a tag is verified twice: {literal}"
+
+    # The linux job verifies its four artifacts in a loop; take the tags from
+    # the loop header and check its file-name map the same way.
+    linux = _step_script("native-build-linux", "Verify the four linux containers (e_machine + no libpython linkage)")
+    loop = re.search(r"for tag in ([a-z0-9_ -]+); do", linux)
+    assert loop, "the linux verification loop is gone"
+    loop_tags = loop.group(1).split()
+    arms = _shell_case_arms(linux, "$tag")
+    for tag in loop_tags:
+        assert tag in SHAPE, tag
+        # the loop's arms interpolate the tag variable into the path
+        resolved = _resolve_case(arms, tag).replace("$tag", tag)
+        assert resolved == f"native/native-bin/{tag}/{SHAPE[tag]}", tag
+    covered |= set(loop_tags)
+
+    assert covered == set(SHAPE), f"artifacts no CI step verifies: {sorted(set(SHAPE) - covered)}"
+
+
+# ---------------------------------------------------------------------------
+# 3. the ARM64 cells install an ARM64 interpreter
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("job", ["native-build-windows-arm64", "abi3-import-windows-arm64"])
+def test_every_arm64_job_pins_an_arm64_interpreter(job):
+    """``architecture: arm64`` on EVERY setup-python of the ARM64 jobs.
+
+    setup-python's default is the runner's ``os.arch()``, and an x64 fallback
+    is invisible to ``platform.machine()`` on Windows (CPython asks WMI for the
+    NATIVE CPU). The interpreter-architecture assertions catch it at runtime,
+    but the install itself must be explicit — it is the reason those jobs can
+    claim "native ARM64" at all.
+    """
+    installs = [s for s in _steps(job) if "actions/setup-python@" in s.get("uses", "")]
+    assert installs, f"{job} no longer installs Python"
+    for step in installs:
+        assert step["with"].get("architecture") == "arm64", (job, step["with"])
+    assert _workflow()["jobs"][job]["runs-on"] == ARM64_RUNNER
+
+
+def test_the_integration_matrix_pins_arm64_only_where_it_claims_arm64():
+    cells = _workflow()["jobs"]["integration"]["strategy"]["matrix"]["include"]
+    arm64_cells = [c for c in cells if str(c["tag"]).startswith("windows-arm64")]
+    assert {c["tag"] for c in arm64_cells} == {"windows-arm64", "windows-arm64t"}
+    for cell in cells:
+        if str(cell["tag"]).startswith("windows-arm64"):
+            assert cell.get("arch") == "arm64", cell
+            assert cell["os"] == ARM64_RUNNER, cell
+        else:
+            # Never force an architecture elsewhere: macos-latest IS arm64 and
+            # the action's own default is what those cells want.
+            assert "arch" not in cell, cell
+    # the x64 Windows build job must not inherit an ARM64 pin either
+    for step in _steps("native-build-windows"):
+        if "actions/setup-python@" in step.get("uses", ""):
+            assert step["with"].get("architecture") != "arm64", step["with"]
+
+
+# ---------------------------------------------------------------------------
+# 4. uploads and job dependencies
+# ---------------------------------------------------------------------------
+def test_the_build_jobs_upload_every_artifact_exactly_once():
+    """The upload paths are the only route from a build to the shipped set.
+
+    A duplicated path (``windows-arm64`` twice instead of ``windows-arm64t``)
+    drops one artifact from the run: size-budget would then fail on the count,
+    but the publish job's own staging is what users receive, so the upload
+    contract is pinned here directly.
+    """
+    uploaded: list[str] = []
+    for job in BUILD_JOBS:
+        for step in _steps(job):
+            if "actions/upload-artifact@" in step.get("uses", ""):
+                uploaded.extend(step["with"]["path"].split())
+    expected = [f"native/native-bin/{tag}/{name}" for tag, name in SHAPE.items()]
+    assert len(uploaded) == len(expected), f"duplicate/extra upload paths: {uploaded}"
+    assert sorted(uploaded) == sorted(expected), (uploaded, expected)
+
+
+@pytest.mark.parametrize("job", ["size-budget", "integration", "publish-native-bin"])
+def test_the_downstream_jobs_wait_for_all_four_builds(job):
+    needs = _workflow()["jobs"][job]["needs"]
+    assert set(needs) == set(BUILD_JOBS), (job, needs)
+
+
+@pytest.mark.parametrize(
+    ("job", "build"),
+    [("abi3-import", "native-build-linux"), ("abi3-import-windows-arm64", "native-build-windows-arm64")],
+)
+def test_the_import_matrices_wait_for_their_own_build(job, build):
+    needs = _workflow()["jobs"][job]["needs"]
+    needs = [needs] if isinstance(needs, str) else list(needs)
+    assert needs == [build], (job, needs)
+
+
+def test_the_arm64_import_matrix_covers_both_flavours_and_both_315_builds():
+    cells = _workflow()["jobs"]["abi3-import-windows-arm64"]["strategy"]["matrix"]["include"]
+    assert [(c["python-version"], c["freethreaded"], c["tag"]) for c in cells] == [
+        ("3.12", False, "windows-arm64"),
+        ("3.14", False, "windows-arm64"),
+        ("3.15", False, "windows-arm64t"),
+        ("3.15", True, "windows-arm64t"),
+    ]
+
+
+def test_no_workflow_path_writes_an_artifact_under_the_wrong_tag():
+    """Every literal ``native/native-bin/<tag>/<file>`` in native.yml is legal.
+
+    A path is the one thing every job agrees on; a tag/file combination that
+    is not in the shipped shape (``windows-arm64t/mm_core.abi3.so``, a typo'd
+    ``windows-arm64T``) is a staging or verification step aimed at a file that
+    does not exist.
+    """
+    text = WORKFLOW.read_text(encoding="utf-8")
+    pairs = re.findall(r"native/native-bin/([A-Za-z0-9_-]+)/(mm_core[A-Za-z0-9_.]*)", text)
+    assert pairs
+    for tag, name in pairs:
+        assert tag in SHAPE, f"unknown tag directory in native.yml: {tag}"
+        assert name == SHAPE[tag], f"{tag}/{name} is not the shipped file name ({SHAPE[tag]})"
+
+
+def test_the_linux_import_matrix_covers_both_flavours_and_both_315_builds():
+    """The ubuntu ``abi3-import`` matrix is the OTHER half of the load table.
+
+    An abi3t artifact loads on BOTH 3.15 builds, so pointing the 3.15 cells at
+    the plain ``linux-x86_64`` tag still imports successfully — the abi3t
+    column of the load table would simply never be exercised. The flavour
+    assertion added in §31 checks the INTERPRETER, not the tag, so the pairing
+    has to be pinned here (measured: the swap survived the whole suite).
+    """
+    cells = _workflow()["jobs"]["abi3-import"]["strategy"]["matrix"]["include"]
+    assert [(c["python-version"], c["freethreaded"], c["tag"]) for c in cells] == [
+        ("3.12", False, "linux-x86_64"),
+        ("3.14", False, "linux-x86_64"),
+        ("3.15", False, "linux-x86_64t"),
+        ("3.15", True, "linux-x86_64t"),
+    ]
+
+
+# Which uploaded artifact each integration cell must consume. The loader only
+# accepts native-bin/<tag>/, so a cell pointed at another platform's artifact
+# stages files under the WRONG tag directory.
+_ARTIFACT_BY_TAG = {
+    "linux-x86_64": "native-bin-linux",
+    "linux-x86_64t": "native-bin-linux",
+    "macos-universal2": "native-bin-macos",
+    "windows-x86_64": "native-bin-windows",
+    "windows-arm64": "native-bin-windows-arm64",
+    "windows-arm64t": "native-bin-windows-arm64",
+}
+_OS_BY_TAG = {
+    "linux-x86_64": "ubuntu-latest",
+    "linux-x86_64t": "ubuntu-latest",
+    "macos-universal2": "macos-latest",
+    "windows-x86_64": "windows-latest",
+    "windows-arm64": ARM64_RUNNER,
+    "windows-arm64t": ARM64_RUNNER,
+}
+
+
+def test_every_integration_cell_pairs_its_tag_with_the_right_artifact_and_os():
+    cells = _workflow()["jobs"]["integration"]["strategy"]["matrix"]["include"]
+    assert {c["tag"] for c in cells} == set(_ARTIFACT_BY_TAG), "the integration matrix lost/gained a cell"
+    for cell in cells:
+        assert cell["artifact"] == _ARTIFACT_BY_TAG[cell["tag"]], cell
+        assert cell["os"] == _OS_BY_TAG[cell["tag"]], cell
+        # the free-threaded cells are exactly the two `t` ones
+        assert bool(cell.get("freethreaded")) == cell["tag"].endswith("t"), cell
+
+
+# The three legs that run ONLY in the ubuntu GIL cell. Each is a permanent
+# gate in its own right (Agent/MEMO.md §1.2): the official pip-zipnn
+# interoperability gate, the torch reference-writer cross-check and the
+# Rust <-> TypeScript wire cross-check. Their `if:` names a matrix tag, so
+# pointing them at a tag NO cell has silently disables them — the job stays
+# green and the gate simply never runs (measured: all three swaps survived).
+_GIL_ONLY_LEGS = {
+    "Torch cross-check dependencies (ubuntu GIL cell only)",
+    "Tensor-tree wire cross-check (Rust == TypeScript)",
+    "Official interoperability gate — cross-validation against pip zipnn (ubuntu GIL cell only)",
+}
+
+
+def test_the_ubuntu_gil_only_legs_are_bound_to_a_cell_that_exists():
+    steps = _steps("integration")
+    cells = _workflow()["jobs"]["integration"]["strategy"]["matrix"]["include"]
+    gil_cells = [c for c in cells if c["os"] == "ubuntu-latest" and not c.get("freethreaded")]
+    assert len(gil_cells) == 1, gil_cells
+    gil_tag = gil_cells[0]["tag"]
+    assert gil_tag == "linux-x86_64"
+
+    seen = set()
+    for step in steps:
+        name = step.get("name")
+        if name not in _GIL_ONLY_LEGS:
+            continue
+        seen.add(name)
+        condition = step.get("if", "")
+        assert condition == f"matrix.tag == '{gil_tag}'", (name, condition)
+        # and the tag it names must really be a cell of this matrix
+        assert any(c["tag"] == gil_tag for c in cells), (name, condition)
+    assert seen == _GIL_ONLY_LEGS, f"a GIL-only leg was renamed or removed: {sorted(_GIL_ONLY_LEGS - seen)}"
