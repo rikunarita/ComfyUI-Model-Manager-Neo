@@ -876,8 +876,8 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
   machine `0xaa64` と flavour フォワーダを実測確認 — §24）。
   PGO 適用済み = linux-x86_64 と Windows x86_64 の GIL 成果物（ARM64 は非 PGO）。
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
-  pytest **514 passed + 5 skipped**（native 成果物あり・2026-12-03 実測 —
-  §32 で +23）・成果物なしでは **368 passed + 151 skipped**（成果物依存
+  pytest **515 passed + 5 skipped**（native 成果物あり・2026-12-03 実測 —
+  §33 で +1）・成果物なしでは **379 passed + 141 skipped**（成果物依存
   テストが設計どおり skip。`uv sync --frozen` 相当 = torch /
   huggingface_hub / numpy / safetensors ありの実測値）。
 - **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
@@ -3259,3 +3259,78 @@ native-build-linux の pytest ステップで自動実行される。`pyyaml` �
   同一条件 — CI の `abi3-import-windows-arm64` を代替根拠とする）。
 - **dev の自動削除対策**（§30.8 / §30.9）は本セッションでも未実施
   （リポジトリ設定 = ユーザ専任領域）。
+
+## 33. セッション 2026-12-03（第 11）— Windows ARM64 実ランナー赤化（3 件）の根因特定・修正とテスト穴 4 件の解消
+
+> 対象 = dev tip `6fc643a`。開始時の GitHub Actions API 実測で、`4921758`（run
+> `47007955657`）および `6fc643a`（run `47012874892`）の `native` ワークフローが
+> **Windows ARM64 integration 2 セル（3.12 GIL / 3.15t）のみ赤**であった
+> （他 24 ジョブ/セルおよび `CI` / `Security` はすべて緑）。一次ログと
+> Windows on ARM64 のプロセス生成仕様に基づき、誤修正を排して最小差分で修正した。
+
+### 33.1 本命: `test_the_arm64_interpreter_assertions_reject_an_x64_interpreter` が Windows ARM64 実ランナーで赤（§31.4 のテストバグ）
+
+run `47012874892` のジョブ `143939822718`（3.15t）・`143939822791`（3.12 GIL）とも
+`tests/test_distribution.py::test_the_arm64_interpreter_assertions_reject_an_x64_interpreter`
+の `[signals-disagree-*]` 3 件が失敗:
+
+- **一次ログの証跡**: テストは `env["PROCESSOR_ARCHITECTURE"] = "AMD64"` を渡して
+  `[sys.executable, "-c", driver]`（ARM64 `python.exe`）を起動したが、子プロセス側の
+  標準出力は `process arch: arm64; interpreter platform: win-arm64; native machine: arm64`
+  で returncode 0 となった。
+- **原因**: Windows on ARM64 の `CreateProcess`（カーネル / WOW64 層）は、親が
+  設定した `PROCESSOR_ARCHITECTURE` を引き継がず、**子プロセスの PE イメージに
+  合わせて `ARM64` / `AMD64` へ上書き**する（`x64` Windows のネイティブ `x64→x64`
+  では上書きされないため `windows-latest` のみ緑だった）。その結果、`signals-disagree`
+  の失敗だけでなく `no-env`（`None`）・`no-env-x64`（`None`）・`blank-env`（`""`）の
+  3 系統も Windows ARM64 実機ではすべて `"ARM64"` で走っており、意図した信号が
+  検証できていなかった。
+- **修正（`tests/test_distribution.py`）**: `sysconfig.get_platform` /
+  `platform.machine` のモックと同様に、`driver` 先頭の Python コード内で
+  `os.environ.pop("PROCESSOR_ARCHITECTURE", None)` / `os.environ["PROCESSOR_ARCHITECTURE"] = ...`
+  を設定する（`CreateProcess` 完了後の子プロセス内注入）。あわせて `proc.stdout` の
+  `process arch: <expected>;` を断言し、未設定・空文字のケースでも本当に `(unset)` で
+  通過したことを機械的に固定した。変異テスト（子プロセス内で `"ARM64"` へ強制上書き）で
+  失敗を確認済み。
+
+### 33.2 追加で解消した Phase 7 テストの穴 3 件 + gitignore 被覆 2 件
+
+1. **`tests/test_native_loader.py::test_load_finds_prebuilt_and_handshakes` の Windows 常時スキップ**:
+   ファイル名を `.abi3.so` / `.abi3t.so` 固定にしていたため、Windows（`mm_core.pyd`）では
+   x64 / ARM64 / ARM64t すべての integration セルでスキップしていた。`os.name == "nt"` 時は
+   `mm_core.pyd` を参照し、さらに `Path(core.__file__)` のファイル名と親ディレクトリ名
+   （`<tag>`）の両方を `os.path.normcase` 付きで検証するよう修正。これで実バイナリの
+   `native.load()`・`diagnostics()`・`freeThreaded` ハンドシェークが Windows ARM64
+   GIL / FT でも実走する。
+2. **`tests/test_native_workflow_contract.py::test_the_build_jobs_build_every_artifact_with_size_gate`（新設）**:
+   `native.yml` の 4 ビルドジョブが呼び出す `scripts/build-native.sh --target <tag>`
+   自体と `--size-gate` が未ピンだった（`main` や PR では前回リリースのバイナリが既に
+   コミットされているため、`--target windows-arm64t` を `windows-arm64` へ取り違えても
+   検証器・スモーク・アップロード・size-budget・publish がすべて旧バイナリで通り得る）。
+   4 ビルドジョブの `--target`・`--size-gate`・重複なし・`abi3t` ビルドが Python 3.15
+   セットアップ後に置かれていること、および Linux 検証ループ `loop_tags` の重複なしを
+   追加固定した。変異 2 件（`windows-arm64t`→`windows-arm64` / `--size-gate` 削除）で
+   CAUGHT を確認済み。
+3. **`tests/test_publish_staging.py` の WSL `bash.exe` 誤選択防止**:
+   `shutil.which("bash")` のみだった検証ステップ実行を、他のシェルテスト（`test_build_native_*.py` /
+   `test_integration_staging.py` / `test_size_budget.py`）と同じ `_bash_executable()`
+   （System32 の WSL ランチャー除外 + Git Bash 探索）へ統一した。
+4. **`tests/test_distribution.py::test_every_shipped_binary_name_is_gitignored`**:
+   8 本しか列挙されていなかった対象リストへ残り 2 本（`linux-aarch64` /
+   `linux-x86_64t`）を追加し、10 本すべてを固定した。
+
+### 33.3 ゲート実測（修正後・すべて緑）
+
+- `pytest tests -q` = **515 passed / 5 skipped**（native 成果物あり・`+1` =
+  `test_native_workflow_contract.py` 新規 1 件）。
+  **成果物なしモード**（`mm_core.abi3.so` 退避）= **379 passed / 141 skipped**。
+- `ruff check` / `ruff format --check` / `mypy`（16 ファイル 0 件）= すべて緑。
+- フロントエンド: `pnpm typecheck` / `pnpm lint` / `pnpm format:check` /
+  `pnpm fallow:dead` / `pnpm fallow:dupes` / `render-bench.mjs --cross-check` = すべて緑。
+- `native.yml` は無変更（`zizmor.yml` の行スコープ 13 件は不変・整合テスト緑）。
+
+### 33.4 GitHub Actions のセッティング
+
+**追加の設定は不要**（ジョブ構成・トリガー不変）。本セッションの修正は `dev` へ push 済み。
+CI 実走結果（特に `windows-11-vs2026-arm` integration 2 セルの復緑）の確認は §1.1 の規程どおり
+**次ターンのユーザ指示時**に実施する。

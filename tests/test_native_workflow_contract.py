@@ -274,6 +274,7 @@ def test_every_verifier_invocation_names_its_own_artifact():
     loop = re.search(r"for tag in ([a-z0-9_ -]+); do", linux)
     assert loop, "the linux verification loop is gone"
     loop_tags = loop.group(1).split()
+    assert len(loop_tags) == len(set(loop_tags)), f"duplicate tag in linux verification loop: {loop_tags}"
     arms = _shell_case_arms(linux, "$tag")
     for tag in loop_tags:
         assert tag in SHAPE, tag
@@ -326,6 +327,53 @@ def test_the_integration_matrix_pins_arm64_only_where_it_claims_arm64():
 # ---------------------------------------------------------------------------
 # 4. uploads and job dependencies
 # ---------------------------------------------------------------------------
+def test_the_build_jobs_build_every_artifact_with_size_gate():
+    """Every shipped tag must be built by ``build-native.sh --target <tag> --size-gate``.
+
+    On ``main`` (and PR checkouts), ``native/native-bin/<tag>/`` already holds
+    the previous release's committed binaries, so mutating a build step to
+    rebuild the sibling tag (e.g. ``--target windows-arm64`` twice instead of
+    ``windows-arm64t``) or dropping ``--size-gate`` would still let the
+    verifier, import smoke, upload, size-budget, integration and publish steps
+    pass against the stale committed binary. Pinning the build invocations
+    per job closes that gap, and pins that every ``<tag>t`` build sits after
+    a Python 3.15 setup-python step (PyO3 requires host >= target).
+    """
+    expected_by_job = {
+        "native-build-linux": {"linux-x86_64", "linux-aarch64", "linux-x86_64t", "linux-aarch64t"},
+        "native-build-macos": {"macos-universal2", "macos-universal2t"},
+        "native-build-windows": {"windows-x86_64", "windows-x86_64t"},
+        "native-build-windows-arm64": {"windows-arm64", "windows-arm64t"},
+    }
+    seen_all: list[str] = []
+    for job, expected_tags in expected_by_job.items():
+        job_tags: list[str] = []
+        python_version: str | None = None
+        for step in _steps(job):
+            if "actions/setup-python@" in step.get("uses", ""):
+                python_version = str(step.get("with", {}).get("python-version", ""))
+            run = step.get("run", "")
+            for line in run.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    continue
+                if "build-native.sh" not in stripped:
+                    continue
+                target_match = re.search(r"--target\s+(\S+)", stripped)
+                assert target_match, f"{job} calls build-native.sh without --target: {stripped}"
+                tag = target_match.group(1)
+                assert "--size-gate" in stripped, f"{job} builds {tag} without --size-gate: {stripped}"
+                if tag.endswith("t"):
+                    assert python_version == "3.15", (
+                        f"{job} builds abi3t {tag} under Python {python_version!r} (expected 3.15)"
+                    )
+                job_tags.append(tag)
+                seen_all.append(tag)
+        assert len(job_tags) == len(set(job_tags)), f"{job} builds a tag more than once: {job_tags}"
+        assert set(job_tags) == expected_tags, (job, job_tags, expected_tags)
+    assert len(seen_all) == len(SHAPE) and set(seen_all) == set(SHAPE), seen_all
+
+
 def test_the_build_jobs_upload_every_artifact_exactly_once():
     """The upload paths are the only route from a build to the shipped set.
 

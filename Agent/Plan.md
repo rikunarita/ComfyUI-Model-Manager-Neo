@@ -612,7 +612,11 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       tag↔artifact↔os 対応・**ubuntu GIL 専用 3 レッグ（公式 zipnn 相互運用 /
       torch / Rust↔TS）の `if:` が実在する GIL セルに束縛されていること**。
       行数を変えない編集は zizmor の行番号テストも鳴らず素通りしていた
-      （変異 16 件が生存）— MEMO §32.1）
+      （変異 16 件が生存）— MEMO §32.1。
+      **追記 2026-12-03（第 11 精査）**: `BUILD_JOBS` が呼ぶ
+      `build-native.sh --target <tag>` と `--size-gate`（`abi3t` の 3.15
+      セットアップ順を含む）を追加で機械固定し、Linux 検証ループの重複禁止を
+      追加 — MEMO §33.2）
 - [x] integration matrix が Windows ARM64 で green（同 run: `windows-arm64` GIL と
       `windows-arm64t` 3.15t の 2 セル success。2026-12-02 に `arch: arm64` の明示と
       解釈系アーキテクチャの断言を追加。**追記 2026-12-02（第 4 精査）**: 同日の
@@ -622,7 +626,15 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       CI の再実走で復緑を確認するまでは本項を「実走確認待ち」として扱う。
       **追記 2026-12-03（第 9 精査）**: ステージングの存在検査が committed バイナリで
       充足しうる fail-open を修正し、当該 step を pytest 化した — MEMO §31.1。
-      なお §29.6 の実走で `f4998cf` の integration 6 セル全緑は確認済み）
+      なお §29.6 の実走で `f4998cf` の integration 6 セル全緑は確認済み。
+      **追記 2026-12-03（第 11 精査）**: `6fc643a` の `windows-11-vs2026-arm`
+      integration 2 セル（run `47012874892`）で §31.4 追加テストの
+      `signals-disagree` 3 件が赤化していた根因（Windows on ARM64 の
+      `CreateProcess` が子プロセスの `PROCESSOR_ARCHITECTURE` を PE イメージ
+      通りに上書きするため、`env=` 経由の偽装が効かない）を特定し、子プロセス内
+      `os.environ` 注入 + `stdout` 断言へ修正。あわせて
+      `test_load_finds_prebuilt_and_handshakes` の Windows 常時スキップを解消 —
+      MEMO §33.1 / §33.2。次ターンで実走復緑を確認予定）
 - [x] `publish-native-bin` staging target が 10 本に同期（staging 表・`git add -f`
       検証リストが 10 本。2026-12-02 に台本自体を pytest で実行するテストを追加。
       **追記 2026-12-03（第 10 精査）**: その「10 本検証」テストはパス文字列が

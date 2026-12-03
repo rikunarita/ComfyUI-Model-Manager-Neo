@@ -248,6 +248,8 @@ def test_every_shipped_binary_name_is_gitignored():
 
     names = [
         "native/native-bin/linux-x86_64/mm_core.abi3.so",
+        "native/native-bin/linux-aarch64/mm_core.abi3.so",
+        "native/native-bin/linux-x86_64t/mm_core.abi3t.so",
         "native/native-bin/linux-aarch64t/mm_core.abi3t.so",
         "native/native-bin/macos-universal2/mm_core.abi3.so",
         "native/native-bin/macos-universal2t/mm_core.abi3t.so",
@@ -353,28 +355,39 @@ def _step(job: str, name: str) -> dict:
 def test_the_arm64_interpreter_assertions_reject_an_x64_interpreter(
     tmp_path, job, process_arch, build_platform, machine, expected_ok
 ):
-    import os
     import subprocess
     import sys
 
     body = _heredoc_body(_step(job, _ARM64_ASSERTION_STEPS[job])["run"])
-    driver = (
-        "import platform, sysconfig\n"
-        f"sysconfig.get_platform = lambda: {build_platform!r}\n"
-        f"platform.machine = lambda: {machine!r}\n" + body
+    # Patch PROCESSOR_ARCHITECTURE inside the child Python process rather than
+    # via `subprocess.run(..., env=...)`: on Windows on ARM64, the OS loader
+    # (CreateProcess) overwrites PROCESSOR_ARCHITECTURE in the child's
+    # environment block to match the child PE image (`ARM64` for arm64
+    # python.exe), ignoring caller-supplied `AMD64`, `""` or unset values.
+    # Setting os.environ in-process mirrors the sysconfig/platform patches and
+    # keeps `no-env`, `no-env-x64`, `signals-disagree` and `blank-env` testing
+    # the intended signal on every host (Linux, macOS, Windows x64 and ARM64).
+    env_patch = (
+        'os.environ.pop("PROCESSOR_ARCHITECTURE", None)\n'
+        if process_arch is None
+        else f'os.environ["PROCESSOR_ARCHITECTURE"] = {process_arch!r}\n'
     )
-    env = {**os.environ}
-    env.pop("PROCESSOR_ARCHITECTURE", None)
-    if process_arch is not None:
-        env["PROCESSOR_ARCHITECTURE"] = process_arch
+    driver = (
+        "import os, platform, sysconfig\n"
+        + env_patch
+        + f"sysconfig.get_platform = lambda: {build_platform!r}\n"
+        + f"platform.machine = lambda: {machine!r}\n"
+        + body
+    )
     proc = subprocess.run(
         [sys.executable, "-c", driver],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
         timeout=60,
-        env=env,
     )
+    expected_pa = (process_arch or "").strip().lower() or "(unset)"
+    assert f"process arch: {expected_pa};" in proc.stdout, (proc.stdout, proc.stderr)
     assert (proc.returncode == 0) is expected_ok, (job, process_arch, build_platform, machine, proc.stderr)
     if not expected_ok:
         assert "BUG:" in proc.stderr, proc.stderr

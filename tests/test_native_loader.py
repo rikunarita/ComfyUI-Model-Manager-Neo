@@ -20,6 +20,7 @@ on the interpreter that happens to run pytest.
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 import sysconfig
 from pathlib import Path
@@ -278,11 +279,15 @@ def test_load_finds_prebuilt_and_handshakes(monkeypatch):
     config = import_ext("config")
     config.extension_uri = str(REPO_ROOT)
     tag = native.platform_tag()
-    # The stable-ABI file name follows the FLAVOUR: abi3t (PEP 803) for
-    # free-threaded builds, abi3 for GIL builds. Windows keeps skipping — its
-    # artifact is mm_core.pyd, the platform has no ABI-tagged suffix at all
-    # (``Python/dynload_win.c``), and this probe has always been POSIX-shaped.
-    family = "mm_core.abi3t.so" if native.is_free_threaded() else "mm_core.abi3.so"
+    # The file name follows the OS and, on POSIX, the flavour: Windows has no
+    # ABI-tagged suffix (`Python/dynload_win.c`) so both flavours ship as
+    # `mm_core.pyd` and are separated by their `<tag>` / `<tag>t` directory,
+    # whereas POSIX uses `.abi3.so` (GIL) and `.abi3t.so` (free-threaded, PEP
+    # 803). Checking `origin` below therefore pins both filename and parent tag.
+    if os.name == "nt":
+        family = "mm_core.pyd"
+    else:
+        family = "mm_core.abi3t.so" if native.is_free_threaded() else "mm_core.abi3.so"
     binary = REPO_ROOT / "native" / "native-bin" / (tag or "") / family
     if tag is None:
         # Reachable on a real host now that the pin is gone: free-threaded
@@ -303,9 +308,12 @@ def test_load_finds_prebuilt_and_handshakes(monkeypatch):
     diag = native.diagnostics()
     assert diag["available"] is True
     assert diag["platformTag"] == tag and diag["apiVersion"] == native.MIN_API_VERSION
-    # The artifact really is the flavour this interpreter needs: a GIL build
-    # loaded <tag>/mm_core.abi3.so, a free-threaded one <tag>t/mm_core.abi3t.so.
-    assert (core.__file__ or "").endswith(family), core.__file__
+    # The artifact really came from the directory and filename this
+    # interpreter needs (<tag>/mm_core.abi3.so, <tag>t/mm_core.abi3t.so, or
+    # <tag>[t]/mm_core.pyd on Windows).
+    origin = Path(core.__file__ or "")
+    assert os.path.normcase(origin.name) == os.path.normcase(family), core.__file__
+    assert os.path.normcase(origin.parent.name) == os.path.normcase(tag), core.__file__
     assert diag["freeThreaded"] is native.is_free_threaded()
     # Idempotence: a second load() must not re-import or flip state.
     assert native.load() is True

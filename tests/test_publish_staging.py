@@ -19,6 +19,7 @@ moves, ``_staging_program()`` fails loudly instead of quietly testing nothing.
 
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import shutil
@@ -30,6 +31,26 @@ import textwrap
 import pytest
 import yaml
 from harness import REPO_ROOT
+
+
+def _bash_executable() -> str:
+    """Find real Bash, never Windows System32's WSL launcher."""
+    candidates = [shutil.which("bash")]
+    if os.name == "nt":
+        for variable in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+            root = os.environ.get(variable)
+            if root:
+                candidates.extend(
+                    [
+                        os.path.join(root, "Git", "bin", "bash.exe"),
+                        os.path.join(root, "Programs", "Git", "bin", "bash.exe"),
+                    ]
+                )
+    for path in candidates:
+        if path and os.path.isfile(path) and "system32" not in path.lower().replace("/", os.sep).split(os.sep):
+            return path
+    pytest.skip("bash is required to execute the verification step")
+
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "native.yml"
 STEP_NAME = "Stage the ten platform binaries into native/native-bin/"
@@ -222,9 +243,7 @@ def test_the_verification_step_rejects_a_missing_or_empty_binary(tmp_path, defec
     truncated artifact download); a presence-only ``test -f`` would let the
     latter through to the commit.
     """
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("bash is required to execute the verification step")
+    bash = _bash_executable()
     staged = tmp_path / "native" / "native-bin"
     for tag, name in TARGETS.items():
         path = staged / tag / name
@@ -245,9 +264,7 @@ def test_the_verification_step_rejects_a_missing_or_empty_binary(tmp_path, defec
 
 def test_the_verification_step_accepts_the_complete_set(tmp_path):
     """The positive control: ten non-empty files pass (the gate is not stuck)."""
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("bash is required to execute the verification step")
+    bash = _bash_executable()
     staged = tmp_path / "native" / "native-bin"
     for tag, name in TARGETS.items():
         path = staged / tag / name
