@@ -29,9 +29,14 @@ from pathlib import Path
 def _platform_tag() -> str | None:
     """The `native/native-bin/<tag>` directory of this machine.
 
-    Mirrors ``py/native.py``'s GIL-build base tags — including Windows ARM64
-    (``windows-arm64``), which the Windows `windows-11-vs2026-arm` integration
-    cell needs for the Rust <-> TypeScript tensor-tree cross-check.
+    Mirrors ``py/native.py``'s GIL-build base tags for EVERY platform the
+    project ships — including Windows ARM64 (``windows-arm64``). The map is
+    held in lockstep with the loader by ``tests/test_native_loader.py::
+    test_cross_check_platform_tag_agrees_with_the_loader``: a platform missing
+    here makes the helper answer "no native binary" and SKIP instead of
+    failing. (The cross-check step itself runs in the ubuntu GIL integration
+    cell — ``if: matrix.tag == 'linux-x86_64'`` — so the non-Linux rows are
+    map-completeness, not a cell that executes today.)
 
     On Windows the tag follows the INTERPRETER's architecture, not
     ``platform.machine()``: CPython resolves that to the CPU's native

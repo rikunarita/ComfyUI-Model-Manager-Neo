@@ -876,8 +876,8 @@ py312 へ引き上げ**（ComfyUI の文書化サポート下限と完全一致�
   machine `0xaa64` と flavour フォワーダを実測確認 — §24）。
   PGO 適用済み = linux-x86_64 と Windows x86_64 の GIL 成果物（ARM64 は非 PGO）。
 - **テスト**: Rust unit contract 206（znn-codec）+ 統合 4 + mm-core 5 /
-  pytest 377 passed + 6 skipped（native 成果物あり・2026-12-02 実測）・
-  成果物なしでは成果物依存テストが設計どおり skip。
+  pytest 491 passed + 5 skipped（native 成果物あり・2026-12-03 実測 — §31）・
+  成果物なしでは 355 passed + 141 skipped（成果物依存テストが設計どおり skip）。
 - **fuzz 7 ターゲット**（週次日曜 18:00 UTC）。**公式相互運用ゲート（公式 zipnn 0.5.4 との
   双方向クロス検証）が恒久の互換性ゲート**。
 - **ツールチェーン**: CI は Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
@@ -2851,6 +2851,13 @@ usage-error-vs-crash 不整合**である。
   「Import smoke」ステップが続き、誤ステージは**そのジョブで即赤**になる
   （size-budget のような fail-open 方向ではない）。§26.3 が size-budget を
   pytest 化した根拠（唯一のハードゲートが無テスト）には該当しない。
+  **2026-12-03（第 9 精査）での訂正**: この判断は誤りでした。main / PR の
+  チェックアウトは `native-bin/<tag>/` に**前回リリースの committed バイナリ**を
+  持つため、`[ -f ]` は「この run の成果物が届いたか」を区別できず、当該 flavour が
+  artifact から欠けていても**緑のまま stale bytes を測る**（合成ツリーで実測:
+  GIL 側だけを staging に置き committed の abi3t を残すと exit 0）。
+  §31.1 が `rm -f` 1 行で閉じ、台本を pytest 化しました。「Import smoke」も
+  committed バイナリで通ってしまうため、後段でも検出できません。
 - **`py/native.py` の Windows 判定**: §23 の実装を一次資料で再確認した。
   Linaro の Windows On Arm 文書（Identify CPU architecture）は
   「x64 バイナリでは常に `AMD64`、arm64 バイナリでは常に `ARM64`」と明記し、
@@ -2922,3 +2929,162 @@ GitHub 本体の `delete_branch_on_merge` 設定が **head ブランチ `dev` �
 - **dev の自動削除対策**（§30.8）は今回未実施。リポジトリ設定
   `delete_branch_on_merge` を OFF にするか、マージ後に dev を再作成する運用を
   ユーザと合意する必要がある（設定変更はユーザ専任の領域）。
+
+## 31. セッション 2026-12-03（第 9 精査）— §30 との統合、統合ステージングの鮮度 fail-open・abi3-import の flavour 未断言
+
+> §30（`54b5915`）と**同じ dev tip（`f4998cf`）を独立に精査した並行セッション**の
+> 統合記録。§23 / §26 / §27 / §28 の前例に従い、push 済みの §30 を**全面的に採用**し、
+> 自側の重複修正は破棄して、本セッションだけの差分を積み直した。
+> 手法は §30 と同じ「変異プローブを先に網羅実行」だが、対象の重心を
+> **native.yml の CI 台本そのもの**（ステージング / 断言 heredoc）に置いた点が違う。
+
+### 31.0 統合の内容（自コミット破棄の根拠）
+
+- **`build-native.sh` の値取りフラグ取り忘れ**（自側 F1）は §30.4 と同一の修正だった。
+  メッセージ文言まで含めて §30 側（`missing value for --target`）を採用し、
+  自側の実装と回帰 4 テストは破棄。
+- **Windows ビルドレイアウトの実行テスト**（自側: 偽 maturin + 隔離 repo root で
+  4 Windows ターゲット）は、§30.3 の `tests/test_build_native_recipe.py`
+  （10 ターゲット全部 + cargo/maturin argv + glibc 床 + ft 排他 + **囮 wheel** +
+  サイズ予算）の**真部分集合**だったため破棄し、§30 側を採用。
+- 採用版で全ゲートを再実行して緑を確認（下記 §31.6）。`f4998cf` が
+  `origin/dev` の祖先であることを機械確認したうえで rebase 統合した
+  （main の publish bot 成果物は dev に一切入れていない — §1.2 の逆方向マージ禁止）。
+
+### 31.1 本命 1: integration のステージング検査が「コミット済みバイナリ」で合格していた（§30.5 の判断の訂正）
+
+§30.5 は「`[ -f "<tag>/<need>" ]` の自己検査と Import smoke が続くので fail-open では
+ない」と判断したが、**これは誤り**（実測で反証）:
+
+- main / PR のチェックアウトは `native/native-bin/<tag>/` に**前回リリースの committed
+  バイナリ**を持つ（`publish-native-bin` が main で 10 本をコミットする）。
+- したがって `[ -f ]` は「この run の artifact がその flavour を運んできたか」を
+  区別できない。合成ツリーで実測: staging に `windows-arm64/mm_core.pyd` だけを置き、
+  `windows-arm64t/mm_core.pyd` は committed として残すと **exit 0**。
+  後段の「Import smoke」も committed バイナリで通るため、ジョブ全体が
+  **緑のまま stale bytes を測る**。
+- ステップ自身のコメントは「this cell must test what THIS run built」と契約を明記
+  しており、実装がその契約を満たしていなかった（§22 修正 2 / §24.1 と同じ fail-open 族）。
+
+**修正**: `need` を決める `case` をマージループの**前**へ移し、`rm -f "<tag>/$need"` を
+1 行追加。committed コピーは必ず消えるので、ステージングが届かなければ red になる。
+正常系（4 build job の upload はすべて該当 tag を含む）は不変。
+
+**恒久テスト**: `tests/test_integration_staging.py`（新規 9 テスト）。publish staging /
+size-budget と同じ「唯一の書き手を実行する」方式 — YAML からステップ名で抽出し、
+`bash --noprofile --norc -e -o pipefail`（`shell: bash` の実形）で合成ツリーに対して実行:
+
+- 正常（`<tag>/` ディレクトリ形 / LCA で剥離した裸ファイル形）、
+- flavour 欠落 → red かつ stale コピーも残さない、
+- **非空の committed ディレクトリとの FILE 単位マージ（run #98 の回帰）**、
+- Windows のファイル名契約（`case` の windows アームが `*t` より先であること）。
+
+**変異 4 件すべて CAUGHT**（鮮度ガード削除 / 存在検査削除 / `case` アーム順序入れ替え /
+ディレクトリ丸ごと mv）。
+
+### 31.2 本命 2: abi3-import の free-threaded セルが flavour を断言していなかった
+
+abi3t 成果物は 3.15 の **GIL / フリースレッド両方**でロードできる（PEP 803 の要点）。
+したがって import 成功は「どちらかの 3.15 がロードした」しか証明せず、FT セルに GIL
+解釈系が入っても緑になる = load table の FT 列が未証明のままだった。同じ workflow の
+build ジョブ 4 箇所の dual-flavour smoke は `assert not sys._is_gil_enabled()` を持って
+いるのに、`abi3-import` / `abi3-import-windows-arm64` の 8 セルだけが持っていなかった。
+
+- 修正: `env: EXPECT_FREE_THREADED: ${{ matrix.freethreaded }}`（zizmor の
+  template-injection 方針どおり env バインディング）+ `assert (not gil) == expect_ft`。
+- 恒久テスト: 実 heredoc をスタブ `mm_core` に対して実行し、matrix 相当の env で
+  一致 / 不一致の両方向を固定。期待値は**実ホストの flavour から導出**するので、
+  GIL セルと ubuntu 3.15t integration セルの双方で成立する。
+- 変異 2 件（断言削除 / env を `"false"` に固定）CAUGHT。
+
+### 31.3 検証器の `--glibc-floor` 前方一致が typo を飲み込んでゲートを緩めていた
+
+`a.startswith("--glibc-floor")` は **`--glibc-floorXYZ=2.99` を floor として受理**し、
+ゲートの上限を黙って 2.99 へ引き上げる（fail-open。§22 の DLL スキャンや §25.2 の
+case-blindness と同じ「規則が発火できない」族）。CI の全ステップは既定床を使うため
+現実害は無いが、演算子の typo が**検査を弱める向き**に倒れる設計は放置しない。
+
+- 修正: `--glibc-floor` / `--glibc-floor=` の**完全一致 2 形のみ**受理。他は positional
+  経由で usage error（exit 2）= fail-closed。
+- 回帰 3 テスト、変異（前方一致へ戻す）CAUGHT。
+
+### 31.4 テストが甘かった箇所（変異プローブで機械的に特定した 2 件）
+
+- **ARM64 解釈系断言 3 箇所は文字列ピンしか無かった**:
+  `test_windows_arm64_jobs_assert_the_interpreter_platform` は部分文字列の存在しか
+  見ていないため、`!= "win-arm64"` を `not in ("win-arm64", "win-amd64")` に緩めても
+  全緑（§24.1 が実装側で直した「恒真に近い断言」が、テスト側で再発していた）。
+  → 3 ジョブの heredoc を抽出して **7 信号構成で実行**（21 テスト）。
+  **process arch アーム単独を捕めるには「2 信号が食い違う」ケース
+  （env=AMD64 × build=win-arm64）が要る**ことも実測で判明し追加した
+  （env と sysconfig が一致するケースだけでは sysconfig 側が先に落としてしまう）。
+  変異 3 件（win-amd64 受理 / process arch アーム削除 / hardware アーム削除）全 CAUGHT。
+- **loader の `.strip()` が無ピン**: 空白入り `PROCESSOR_ARCHITECTURE` の写像 2 行と
+  「空白のみ = 未設定扱い」3 ケースを追加。変異 CAUGHT。
+
+> **変異プローブの手法メモ（今回の実測）**: 同一長の変異を同一秒内に復元すると
+> ソースの (mtime, size) が一致し、CPython が**変異済み `.pyc` を再利用**して以降の
+> 実行が幻の失敗を出す（実際に 14 件の偽 FAILED を観測）。プローブは
+> `PYTHONDONTWRITEBYTECODE=1` + 実行前の `__pycache__` 削除を必須とすること。
+
+### 31.5 精査して「修正しない」と判断した箇所 / 文言のみの訂正
+
+- **size-budget の `-ne 1` → `-lt 1`** は**等価変異**: 10 本カウントゲートと併せると
+  「同一 tag が 2 hit かつ総数 10」は構成不能（10 tag 各 ≥1 で 1 つが 2 なら総数 ≥11）。
+  テスト追加は不要と判断した。
+- **`cross_check.py` が flavour（`<tag>t`）を考慮しない件**は §25.5 の判断を踏襲
+  （GIL 専用写像・設計どおり）。ただし docstring の「Windows ARM64 integration セルが
+  cross-check を必要とする」は事実誤りだった — 当該 step は `0ca9847` 以来
+  `if: matrix.tag == 'linux-x86_64'` で ubuntu GIL 限定であり、ARM64 セルでは一度も
+  走っていない（`git log -S` で確認）。**文言のみ**実態へ修正（写像の完全性は
+  loader との機械一致テストが守る、という正しい理由に置換）。
+- **native.yml 冒頭の "gates the ARM64 host triple"**（§25.5 / §27.8 / §28.5 / §30.9 が
+  「次回ワークフロー編集時に」と繰り延べた件）は、今回ワークフローを編集したので
+  同時修正した。行数は 2→2 で不変。
+- **`tests/test_size_budget.py` のシェル起動が CI と不一致**: GitHub 公式 docs
+  （workflow-syntax）で実確認 — **`shell:` 未指定の `run` は `bash -e {0}`
+  （pipefail 無し）**、`shell: bash` が `bash --noprofile --norc -eo pipefail {0}`。
+  当該 step は shell 未指定なので、`-e -o pipefail` で実行し「GitHub の既定シェルと
+  同じ」と書いていたのは誤り。CI より厳しいだけで偽緑は生まないが忠実性が無いため、
+  `bash --noprofile --norc -e` に合わせてコメントを訂正した（7 テストは不変で緑）。
+- **10 タグ集合の多箇所一致**（§26.4 / §30.5 の再々実行）: loader / build-native.sh の
+  case 表 / 検証器の closed 表 / native.yml の publish staging・size-budget・
+  verify-all-ten・4 build job の upload path / 各テストの表 — **すべて完全一致**。
+
+### 31.6 ゲート実測（統合後、すべて緑）
+
+- `pytest tests -q` = **491 passed / 5 skipped**（§30 採用版の 454/5 + 本節 37）。
+  **成果物なしモード**（§1.2 の両モード規程）= **355 passed / 141 skipped**。
+- `ruff check` / `ruff format --check`（**CI ピン 0.17.5**）・`mypy`（16 ファイル 0 件）
+- `pnpm exec prettier --check .`（`pnpm install --frozen-lockfile` 後の完全依存ツリー）
+- `pnpm typecheck` / `pnpm lint` / `pnpm fallow:dead` / `pnpm fallow:dupes`（すべて exit 0）
+- `pnpm build` = バンドル byte 同一（`web/version.yaml` の build_time のみ動く →
+  §24.4 の前例に倣い `web/` は復元・未変更）
+- dependency-cruiser（Node 22.22.2 を /tmp へ展開 — §2.2 手順 5）= 0 violations
+- `zizmor --offline .github`（**CI ピン 1.31.1**）= No findings（15 ignored / 49 suppressed）。
+  行スコープ ignore は +24 行 / +7 行の 2 段で再導出し、機械ピンが両方のズレを即検出。
+- `actionlint` 1.7.7 = 既知の `windows-11-vs2026-arm` runner-label FP 5 件のみ、
+  `shellcheck` 0.10.0 = 既存の意図的警告（SC2054 の cargo feature カンマ /
+  SC2086 のグロブ）のみ、`bash -n scripts/build-native.sh` 緑
+- 変異テスト: 本セッションの修正・追加箇所に対する **16 変異すべて CAUGHT**
+  （別に等価変異 1 件を §31.5 で判定）。
+
+### 31.7 GitHub Actions のセッティング
+
+**追加の設定は不要**（§25.6 / §26.6 / §27.7 / §29.3 / §30.7 と同一結論）。本セッションの
+変更はワークフロー断言 2・ステージング 1・検証器 1・テスト 4 ファイルで、ジョブ構成も
+trigger も不変。dev push で ci.yml / native.yml / security.yml が自動起動する。
+新規テストの追加依存は `pyyaml` のみで、ci.yml / native.yml の pytest セルに既に導入済み。
+実走結果の確認は §1.1 の規程どおり**次ターン（ユーザ指示時）**。
+
+### 31.8 残件
+
+- **§29.6 により `f4998cf` の CI 3 workflow 全緑は確認済み**。残る実走確認は
+  §30 の 3 コミット + 本節分（ユーザ指示時）。本節の確認対象:
+  integration 全 6 セルが新しい鮮度ガード下で緑であること、abi3-import 8 セルの
+  flavour 断言が緑であること、新規テスト（integration staging / ARM64 断言の実行 /
+  flavour 断言の実行）が Windows・macOS セルでも緑であること。
+- fresh clone での ARM64 import は実機が無いため未検証（§24.5 と同一条件 —
+  CI の `abi3-import-windows-arm64` を代替根拠とする）。
+- **dev の自動削除対策**（§30.8）は引き続きユーザ専任の設定領域。今回も
+  push 前に `git fetch` で dev の存在を確認した（§1.2 の冒頭規程）。

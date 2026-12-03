@@ -454,7 +454,9 @@ pytest を追加・更新する。
 
 実行内容:
 
-- artifact staging
+- artifact staging（**この run の成果物**が committed バイナリに勝つことまで検査する
+  — 2026-12-03 に、存在検査が前回リリースの committed コピーで充足しうる fail-open を
+  修正し、台本を `tests/test_integration_staging.py` で実行固定。MEMO §31.1）
 - loader smoke
 - 完全 pytest suite
 - integration import assertion
@@ -605,7 +607,10 @@ Windows ARM64 に対応したローダーだけ先に main へ入れても、art
       dev tip `e01fa77` では §22–24 で追加した 2 テストが Windows 専用の不具合で
       integration ×3 セルを赤化させていた（fake `uname` が git-wrapper の PATH
       先頭追記に負ける件と `git check-ignore` への CRLF 流入 — MEMO §27 で修正）。
-      CI の再実走で復緑を確認するまでは本項を「実走確認待ち」として扱う）
+      CI の再実走で復緑を確認するまでは本項を「実走確認待ち」として扱う。
+      **追記 2026-12-03（第 9 精査）**: ステージングの存在検査が committed バイナリで
+      充足しうる fail-open を修正し、当該 step を pytest 化した — MEMO §31.1。
+      なお §29.6 の実走で `f4998cf` の integration 6 セル全緑は確認済み）
 - [x] `publish-native-bin` staging target が 10 本に同期（staging 表・`git add -f`
       検証リストが 10 本。2026-12-02 に台本自体を pytest で実行するテストを追加）
 - [x] README / USAGE ×4 / native docs が同期（2026-12-02 に「Windows は解釈系の
