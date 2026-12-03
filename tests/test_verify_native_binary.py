@@ -50,32 +50,60 @@ CPU_ARM64 = 0x0100000C
 # ---------------------------------------------------------------------------
 # synthetic container builders
 # ---------------------------------------------------------------------------
-def _pe(machine: int, python_dlls: list[bytes] | None = None) -> bytes:
+def _pe(machine: int, dlls: list[bytes] | None = None, *, delay_dlls: tuple[bytes, ...] = ()) -> bytes:
+    """Map import descriptors and their ASCII names into a file-backed section.
+
+    Microsoft PE/COFF: PE32+ has a data directory at optional-header offset
+    112; slots 1 and 13 point to normal and delay import descriptors. The
+    name RVAs are not file offsets. Unused thunks are outside this gate's scope.
+    """
     pe_off = 0x80
-    data = bytearray(pe_off + 0x400)
+    optional = pe_off + 24
+    optional_size = 240
+    section = optional + optional_size
+    raw, rva, size = 0x200, 0x1000, 0x400
+    data = bytearray(raw + size)
     data[0:2] = b"MZ"
     struct.pack_into("<I", data, 0x3C, pe_off)
     data[pe_off : pe_off + 4] = b"PE\0\0"
-    struct.pack_into("<H", data, pe_off + 4, machine)
-    for dll in python_dlls or []:
-        data += b"\0" + dll + b"\0"
+    struct.pack_into("<HHIIIHH", data, pe_off + 4, machine, 1, 0, 0, 0, optional_size, 0x2002)
+    struct.pack_into("<H", data, optional, 0x20B)  # PE32+
+    struct.pack_into("<I", data, optional + 108, 16)  # NumberOfRvaAndSizes
+    data[section : section + 8] = b".rdata\0\0"
+    struct.pack_into("<IIII", data, section + 8, size, rva, size, raw)
+
+    names = raw + 0x200
+    for imports, slot, relative, stride, name_field in (
+        (dlls if dlls is not None else [b"python3.dll"], 1, 0, 20, 12),
+        (delay_dlls, 13, 0x100, 32, 4),
+    ):
+        if not imports:
+            continue
+        struct.pack_into("<II", data, optional + 112 + 8 * slot, rva + relative, stride * (len(imports) + 1))
+        for i, dll in enumerate(imports):
+            entry = raw + relative + i * stride
+            if slot == 13:
+                struct.pack_into("<I", data, entry, 1)  # dlattrRva
+            struct.pack_into("<I", data, entry + name_field, rva + names - raw)
+            data[names : names + len(dll)] = dll
+            names += len(dll) + 1  # zero-initialized terminator
     return bytes(data)
 
 
 def _fat(cputypes: list[int], *, wide: bool) -> bytes:
-    """A fat Mach-O header in the 32-bit or the 64-bit layout.
-
-    ``fat_arch`` (FAT_MAGIC) is cputype:i32, cpusubtype:i32, offset:u32,
-    size:u32, align:u32 = 20 bytes; ``fat_arch_64`` (FAT_MAGIC_64) widens
-    offset/size to u64 and appends reserved:u32 = 32 bytes.
-    """
-    out = struct.pack(">II", 0xCAFEBABF if wide else 0xCAFEBABE, len(cputypes))
+    """Both fat layouts with separate in-bounds 64-bit Mach-O slices."""
+    stride = 32 if wide else 20
+    headers = bytearray(struct.pack(">II", 0xCAFEBABF if wide else 0xCAFEBABE, len(cputypes)))
+    payload = bytearray()
     for cputype in cputypes:
+        thin = _thin_macho(cputype)
+        offset = 8 + stride * len(cputypes) + len(payload)
         if wide:
-            out += struct.pack(">iiQQII", cputype, 3, 0x1000, 0x2000, 14, 0)
+            headers += struct.pack(">iiQQII", cputype, 0, offset, len(thin), 2, 0)
         else:
-            out += struct.pack(">iiIII", cputype, 3, 0x1000, 0x2000, 14)
-    return out
+            headers += struct.pack(">iiIII", cputype, 0, offset, len(thin), 2)
+        payload += thin
+    return bytes(headers + payload)
 
 
 def _thin_macho(cputype: int) -> bytes:
@@ -184,7 +212,8 @@ class TestPeMachineSelection:
         ],
     )
     def test_machine_match(self, tag: str, machine: int, ok: bool):
-        result_ok, report = _verify.check_pe(_pe(machine), tag)
+        forwarder = b"python3t.dll" if tag.endswith("t") else b"python3.dll"
+        result_ok, report = _verify.check_pe(_pe(machine, [forwarder]), tag)
         assert result_ok is ok
         assert report["machine"] == f"{machine:#x}"
         if not ok:
@@ -273,6 +302,54 @@ class TestPeMachineSelection:
         if not ok:
             assert "error_libpython" in report
 
+    def test_dll_name_in_unrelated_bytes_is_not_an_import(self):
+        data = _pe(ARM64, [b"python3t.dll", b"not_python312.dll"]) + b"\0python315t.dll\0"
+        result_ok, report = _verify.check_pe(data, "windows-arm64t")
+        assert result_ok is True, report
+        assert report["python_dll_imports"] == ["python3t.dll"]
+
+    @pytest.mark.parametrize("dlls", [[], [b"KERNEL32.dll"]], ids=["no-import-directory", "non-python-imports"])
+    def test_expected_forwarder_must_be_imported_not_merely_mentioned(self, dlls):
+        data = _pe(ARM64, dlls) + b"\0python3t.dll\0"
+        result_ok, report = _verify.check_pe(data, "windows-arm64t")
+        assert result_ok is False, report
+        assert report["python_dll_imports"] == []
+        assert "missing" in report["error_libpython"] and "python3t.dll" in report["error_libpython"]
+
+    @pytest.mark.parametrize("delay_name", [b"kernel32.dll", b"Python315t.DLL"])
+    def test_delay_imports_are_subject_to_the_same_forwarder_rule(self, delay_name):
+        result_ok, report = _verify.check_pe(_pe(ARM64, [b"python3t.dll"], delay_dlls=(delay_name,)), "windows-arm64t")
+        if delay_name.startswith(b"Python"):
+            assert not result_ok
+            assert "python315t.dll" in report["error_libpython"]
+        else:
+            assert result_ok, report
+            assert report["python_dll_imports"] == ["python3t.dll"]
+
+    @pytest.mark.parametrize(
+        ("damage", "diagnostic"),
+        [("coff", "COFF header"), ("section", "file-backed"), ("name", "RVA"), ("terminator", "unterminated")],
+    )
+    def test_truncated_or_malformed_import_tables_fail_through_the_cli(
+        self, tmp_path, monkeypatch, capsys, damage, diagnostic
+    ):
+        data = bytearray(_pe(ARM64))
+        if damage == "coff":
+            data = data[:0x86]  # signature and machine survive; not the COFF header
+        elif damage == "section":
+            data = data[:-1]  # the last section's declared bytes exceed EOF
+        elif damage == "name":
+            struct.pack_into("<I", data, 0x200 + 12, 0x80000)
+        else:
+            struct.pack_into("<I", data, 0x80 + 24 + 124, 20)  # only one descriptor, no sentinel
+        path = tmp_path / "mm_core.pyd"
+        path.write_bytes(data)
+        monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", "windows-arm64", str(path)])
+        assert _verify.main() == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["ok"] is False
+        assert diagnostic in report["error"], report
+
 
 class TestMachoSlices:
     """Both fat-header layouts must be understood.
@@ -301,10 +378,37 @@ class TestMachoSlices:
         result_ok, _report = _verify.check_macho(_fat([CPU_X86_64, CPU_ARM64], wide=True), tag)
         assert result_ok is True
 
-    def test_thin_macho_reports_its_single_slice(self):
-        # A thin (non-fat) Mach-O cannot satisfy universal2 — but its cputype
-        # must be READ correctly (little-endian after the big-endian magic).
-        result_ok, report = _verify.check_macho(_thin_macho(CPU_ARM64), "macos-universal2")
+    @pytest.mark.parametrize("wide", [False, True], ids=["FAT_MAGIC", "FAT_MAGIC_64"])
+    def test_intact_fat_table_without_the_whole_slice_fails(self, wide):
+        data = _fat([CPU_X86_64, CPU_ARM64], wide=wide)[:-1]
+        result_ok, report = _verify.check_macho(data, "macos-universal2t")
+        assert result_ok is False, report
+        assert "slice" in report["error"] and "out of range" in report["error"]
+
+    @pytest.mark.parametrize("wide", [False, True], ids=["FAT_MAGIC", "FAT_MAGIC_64"])
+    def test_slice_header_must_agree_with_the_fat_table(self, wide):
+        data = bytearray(_fat([CPU_X86_64, CPU_ARM64], wide=wide))
+        struct.pack_into("<i", data, len(data) - 32 + 4, CPU_X86_64)
+        result_ok, report = _verify.check_macho(bytes(data), "macos-universal2")
+        assert result_ok is False, report
+        assert "architecture" in report["error"]
+
+    @pytest.mark.parametrize("wide", [False, True], ids=["FAT_MAGIC", "FAT_MAGIC_64"])
+    def test_fat_slice_ranges_must_not_overlap(self, wide):
+        data = bytearray(_fat([CPU_X86_64, CPU_ARM64], wide=wide))
+        # Grow the first range into the second slice without moving either
+        # header or taking the first range outside the file.
+        struct.pack_into(">Q" if wide else ">I", data, 24 if wide else 20, 48)
+        result_ok, report = _verify.check_macho(bytes(data), "macos-universal2")
+        assert result_ok is False, report
+        assert "overlap" in report["error"]
+
+    @pytest.mark.parametrize("order", ["<", ">"], ids=["little-endian", "big-endian"])
+    def test_thin_macho_reports_its_single_slice(self, order):
+        # A thin (non-fat) Mach-O cannot satisfy universal2. Even for an
+        # unsupported layout, the diagnostic must read its CPU in the right order.
+        data = struct.pack(f"{order}IiiIIIII", 0xFEEDFACF, CPU_ARM64, 0, 2, 0, 0, 0, 0)
+        result_ok, report = _verify.check_macho(data, "macos-universal2")
         assert result_ok is False
         assert report["archs"] == [f"{CPU_ARM64:#x}"]
         assert "x86_64" in report["error"]

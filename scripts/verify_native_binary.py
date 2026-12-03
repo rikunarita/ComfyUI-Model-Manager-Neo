@@ -10,15 +10,17 @@ Pure-stdlib container parsing (no readelf/objdump on minimal hosts or CI):
   shipped zigbuild artifacts — wider coverage than the legacy C prebuilds'
   glibc >= 2.34).
 * Mach-O / fat Mach-O (macos-universal2): both x86_64 and arm64 slices must
-  be present. Fat headers are parsed in BOTH layouts — ``FAT_MAGIC``
+  be present in the file and agree with their fat table entries. Fat headers
+  are parsed in BOTH layouts — ``FAT_MAGIC``
   (20-byte ``fat_arch`` entries) and ``FAT_MAGIC_64`` (32-byte
   ``fat_arch_64`` entries).
 * PE (windows-x86_64 / windows-arm64): the machine must match the tag's
   architecture (x86_64 -> AMD64 0x8664, arm64 -> ARM64 0xAA64); the ONLY
   python import allowed is the flavour's stable-ABI forwarder — ``python3.dll``
   for the abi3 tags, ``python3t.dll`` for the ``<tag>t`` abi3t tags (PEP 803:
-  CPython's ``dynload_win.c`` preloads exactly those two names). A versioned
-  reference (``python312.dll`` / ``python315t.dll``) is a hard fail.
+  CPython's ``dynload_win.c`` preloads exactly those two names). The forwarder
+  must appear in the PE import directories; a versioned DLL import
+  (``python312.dll`` / ``python315t.dll``) is a hard fail.
 
 The five ``<tag>t`` abi3t variants (linux-x86_64t /
 linux-aarch64t / macos-universal2t / windows-x86_64t / windows-arm64t — the
@@ -50,9 +52,11 @@ Exit code 0 = all checks passed; the JSON report is printed either way.
 from __future__ import annotations
 
 import json
+import ntpath
 import re
 import struct
 import sys
+from itertools import pairwise
 
 EM_X86_64 = 62
 EM_AARCH64 = 183
@@ -67,6 +71,11 @@ DT_NULL = 0
 # report, not escape as `struct.error` from a header field read.
 _ELF64_EHDR_SIZE = 64  # sizeof(Elf64_Ehdr) — the verifier reads up to e_shnum
 _PE_DOS_HEADER_SIZE = 0x40  # the e_lfanew field lives at 0x3C..0x40
+_PE_COFF_HEADER_SIZE = 20
+_PE_SECTION_HEADER_SIZE = 40
+_PE32_PLUS = 0x20B
+_PE32_PLUS_DIRECTORY_OFFSET = 112
+_MACHO64_HEADER_SIZE = 32
 _MACHO_MAGIC_SIZE = 8  # magic + nfat (the guard the 2026-12-02 fix introduced)
 MH_MAGIC_64 = 0xFEEDFACF
 MH_CIGAM_64 = 0xCFFAEDFE
@@ -276,11 +285,32 @@ def check_macho(data: bytes, tag: str) -> tuple[bool, dict]:
                     f"bytes for {nfat} slices, file is {len(data)}"
                 ),
             }
+        table_end = 8 + nfat * stride
+        layout = ">iiQQ" if magic == FAT_MAGIC_64 else ">iiII"
+        ranges = []
         for i in range(nfat):
-            cputype = struct.unpack_from(">i", data, 8 + i * stride)[0]
+            cputype, _subtype, offset, size = struct.unpack_from(layout, data, 8 + i * stride)
+            if offset < table_end or size < _MACHO64_HEADER_SIZE or offset + size > len(data):
+                return False, {
+                    "format": "macho",
+                    "error": f"fat slice {i} out of range: offset={offset}, size={size}, file size={len(data)}",
+                }
+            # Both shipped architectures use little-endian Mach-O 64. The
+            # fat table alone is not evidence that these slices exist.
+            slice_magic, slice_cpu = struct.unpack_from("<Ii", data, offset)
+            if slice_magic != MH_MAGIC_64 or slice_cpu != cputype:
+                return False, {
+                    "format": "macho",
+                    "error": f"fat slice {i} header does not match the declared architecture {cputype:#x}",
+                }
+            ranges.append((offset, offset + size))
             archs.append(cputype)
+        ranges.sort()
+        if any(previous[1] > current[0] for previous, current in pairwise(ranges)):
+            return False, {"format": "macho", "error": "fat slice ranges overlap"}
     elif magic in (MH_MAGIC_64, MH_CIGAM_64):
-        archs.append(struct.unpack_from("<i", data, 4)[0])
+        order = ">" if magic == MH_MAGIC_64 else "<"
+        archs.append(struct.unpack_from(f"{order}i", data, 4)[0])
     else:
         return False, {"format": "macho", "error": f"unknown magic {magic:#x}"}
     report: dict[str, object] = {"format": "macho", "archs": [f"{a:#x}" for a in archs]}
@@ -291,6 +321,70 @@ def check_macho(data: bytes, tag: str) -> tuple[bool, dict]:
             report["error"] = f"universal2 missing slices: {missing}"
             ok = False
     return ok, report
+
+
+def _pe_imported_dlls(data: bytes, coff: int) -> set[str]:
+    """Read the DLL names Windows uses, not strings elsewhere in the image.
+
+    PE/COFF (Microsoft Learn, PE Format): data directories and import names
+    use RVAs. Convert them via section headers and read only file-backed bytes.
+    """
+    optional = coff + _PE_COFF_HEADER_SIZE
+    if optional > len(data):
+        raise ValueError("truncated COFF header")
+    section_count = struct.unpack_from("<H", data, coff + 2)[0]
+    optional_size = struct.unpack_from("<H", data, coff + 16)[0]
+    section_table = optional + optional_size
+    table_end = section_table + section_count * _PE_SECTION_HEADER_SIZE
+    if optional_size < _PE32_PLUS_DIRECTORY_OFFSET or table_end > len(data):
+        raise ValueError("truncated PE optional header or section table")
+    if struct.unpack_from("<H", data, optional)[0] != _PE32_PLUS:
+        raise ValueError("expected a PE32+ optional header")
+    directory_count = struct.unpack_from("<I", data, optional + 108)[0]
+    if _PE32_PLUS_DIRECTORY_OFFSET + directory_count * 8 > optional_size:
+        raise ValueError("PE data directories exceed the optional header")
+
+    sections = []
+    for off in range(section_table, table_end, _PE_SECTION_HEADER_SIZE):
+        rva, size, raw = struct.unpack_from("<III", data, off + 12)
+        if size:
+            if raw < table_end or raw + size > len(data):
+                raise ValueError("file-backed PE section out of range")
+            sections.append((rva, size, raw))
+
+    def file_range(rva: int, size: int) -> tuple[int, int]:
+        for base, raw_size, raw in sections:
+            delta = rva - base
+            if delta >= 0 and delta + size <= raw_size:
+                return raw + delta, raw + raw_size
+        raise ValueError(f"PE RVA {rva:#x} (+{size}) is not file-backed")
+
+    names: set[str] = set()
+    # (directory index, descriptor width, offset of the name RVA).
+    # Slot 13 is the delay-load directory; those are dependencies too.
+    for index, stride, name_field in ((1, 20, 12), (13, 32, 4)):
+        if index >= directory_count:
+            continue
+        rva, size = struct.unpack_from("<II", data, optional + _PE32_PLUS_DIRECTORY_OFFSET + index * 8)
+        if rva == size == 0:
+            continue
+        if not rva or size < stride:
+            raise ValueError(f"invalid PE import directory {index}")
+        start, _ = file_range(rva, size)
+        for off in range(start, start + size - stride + 1, stride):
+            if not any(data[off : off + stride]):
+                break  # All-zero descriptor terminates the table.
+            if index == 13 and struct.unpack_from("<I", data, off)[0] != 1:
+                raise ValueError("expected an RVA-based PE32+ delay import descriptor")
+            name_rva = struct.unpack_from("<I", data, off + name_field)[0]
+            name_off, limit = file_range(name_rva, 1)
+            end = data.find(b"\0", name_off, limit)
+            if end <= name_off:
+                raise ValueError(f"missing or unterminated DLL name at RVA {name_rva:#x}")
+            names.add(data[name_off:end].decode("ascii").lower())
+        else:
+            raise ValueError(f"unterminated PE import directory {index}")
+    return names
 
 
 def check_pe(data: bytes, tag: str) -> tuple[bool, dict]:
@@ -319,45 +413,30 @@ def check_pe(data: bytes, tag: str) -> tuple[bool, dict]:
         }
     machine = struct.unpack_from("<H", data, pe_off + 4)[0]
     report: dict[str, object] = {"format": "pe", "machine": f"{machine:#x}"}
-    base = _base_tag(tag)
-    expected = _PE_MACHINE_BY_TAG.get(base)
+    expected = _PE_MACHINE_BY_TAG.get(_base_tag(tag))
     if expected is None:
-        report["error"] = f"no known PE machine expectation for tag {tag}"
-        ok = False
-    else:
-        report["expected_machine"] = f"{expected:#x}"
-        ok = machine == expected
-        if not ok:
-            report["error"] = f"machine {machine:#x} != expected {expected:#x} for {tag}"
-    # The Windows stable-ABI forwarder is FLAVOUR-dependent: an abi3 extension
-    # links `python3.dll`, an abi3t extension (PEP 803) links `python3t.dll` —
-    # CPython's dynload_win.c preloads exactly those two (`_Py_CheckPython3` /
-    # `_Py_CheckPython3t`) and the versioned names are the ones a broken build
-    # leaks. The scan therefore has to SEE both spellings and their versioned
-    # forms (`python312.dll`, `python315t.dll`, ...): the previous
-    # `python3\d*\.dll` pattern matched no `t` name at all, so every abi3t
-    # artifact reported an EMPTY import list and the rule silently never ran
-    # (measured on the shipped windows-x86_64t/mm_core.pyd, 2026-11-30).
+        return False, {**report, "error": f"no known PE machine expectation for tag {tag}"}
+    report["expected_machine"] = f"{expected:#x}"
+    if machine != expected:
+        return False, {**report, "error": f"machine {machine:#x} != expected {expected:#x} for {tag}"}
+
+    try:
+        imported = _pe_imported_dlls(data, pe_off + 4)
+    except ValueError as exc:
+        return False, {**report, "error": f"malformed or truncated PE32+ container: {exc}"}
+    # Python names resolve case-insensitively; a name elsewhere in the image
+    # is not a dependency. Retain the full import name so a path-qualified
+    # lookalike does not satisfy the exact stable-ABI forwarder requirement.
+    pydlls = sorted(dll for dll in imported if re.fullmatch(r"python3[a-z0-9_]*\.dll", ntpath.basename(dll)))
     allowed = "python3t.dll" if tag.endswith("t") else "python3.dll"
-    # CASE-INSENSITIVE match with a normalised hit: PE import names resolve
-    # case-insensitively on Windows, so `Python312.dll` is exactly the
-    # versioned reference this rule exists to reject — a case-sensitive scan
-    # would simply not see it (fail-open, the same failure class as the `t`
-    # blind spot above), while `PYTHON3.DLL` is the plain forwarder and must
-    # pass. Measured on both shipped Windows artifacts: the case-insensitive
-    # scan yields the same single lowercase hit, so nothing real changes
-    # verdict.
-    pydlls = sorted({m.group(0).decode().lower() for m in re.finditer(rb"python3[a-z0-9_]*\.dll", data, re.IGNORECASE)})
     report["python_dll_imports"] = pydlls
     report["allowed_forwarder"] = allowed
-    bad = [d for d in pydlls if d != allowed]
+    bad = [dll for dll in pydlls if dll != allowed]
     if bad:
-        report["error_libpython"] = (
-            f"versioned python DLL reference(s): {bad} (the "
-            f"{'abi3t' if allowed == 'python3t.dll' else 'abi3'} stable ABI must use {allowed} only)"
-        )
-        ok = False
-    return ok, report
+        report["error_libpython"] = f"unexpected Python DLL import(s): {bad} (must use {allowed} only)"
+    elif allowed not in pydlls:
+        report["error_libpython"] = f"missing stable-ABI Python DLL import: {allowed}"
+    return "error_libpython" not in report, report
 
 
 def main() -> int:

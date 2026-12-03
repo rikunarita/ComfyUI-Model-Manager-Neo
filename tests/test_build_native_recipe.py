@@ -25,9 +25,10 @@ copy of the repository layout, so no compiler, no network and no real
 artifact is involved — and the committed ``native/native-bin/`` is never
 written to (the script derives every path from its own location).
 
-The fake ``maturin`` also drops DECOY wheels (the other flavour, the other
-Windows architecture) with NEWER mtimes, which is what makes a widened or
-mis-arch'd ``ls -t … | head -1`` glob detectable instead of merely plausible.
+The fake ``maturin`` drops DECOY wheels (the other flavour, the other
+Windows architecture), so a widened or mis-arch'd glob cannot pass by
+luck. Freshness tests model successful builds that only emitted a wheel for
+another platform, while an older matching wheel is still in the worktree.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -90,9 +92,6 @@ def _bash_executable() -> str:
     pytest.skip("Git Bash is required (the Windows WSL launcher is not a native shell)")
 
 
-BASH = _bash_executable()
-
-
 # ---------------------------------------------------------------------------
 # Fake toolchain. Each tool is a `#!/bin/sh` wrapper that execs a Python
 # implementation with THIS interpreter (absolute, posix-form path — a Windows
@@ -137,12 +136,11 @@ flavour = "ft" if "ft" in features else "abi3"
 platform = os.environ["MM_FAKE_WHEEL_PLATFORM"]
 out = Path(argv[argv.index("--out") + 1])
 out.mkdir(parents=True, exist_ok=True)
-suffix = ".pyd" if platform.startswith("win_") else (".abi3t.so" if flavour == "ft" else ".abi3.so")
 other_platform = {"win_arm64": "win_amd64", "win_amd64": "win_arm64"}.get(platform, platform)
 
-def emit(plat, flav, mtime):
+def emit(plat, flav, version="0.4.0"):
     tags = "cp315-abi3.abi3t" if flav == "ft" else "cp312-abi3"
-    wheel = out / f"mm_core-0.4.0-{tags}-{plat}.whl"
+    wheel = out / f"mm_core-{version}-{tags}-{plat}.whl"
     ext = ".pyd" if plat.startswith("win_") else (".abi3t.so" if flav == "ft" else ".abi3.so")
     marker = f"{plat}:{flav}".encode()
     size = int(os.environ.get("MM_FAKE_ARTIFACT_SIZE", "4096"))
@@ -151,21 +149,22 @@ def emit(plat, flav, mtime):
         archive.writestr("mm_core/__init__.py", "")
         archive.writestr(f"mm_core/mm_core{ext}", payload)
         archive.writestr("mm_core-0.4.0.dist-info/METADATA", "Name: mm-core\\n")
-    os.utime(wheel, (mtime, mtime))
 
-# The requested wheel is the OLDEST: a glob that is too wide (or aimed at the
-# wrong architecture) picks a decoy through `ls -t | head -1` instead.
-emit(platform, flavour, 1_600_000_000)
-emit(platform, "abi3" if flavour == "ft" else "ft", 1_700_000_000)
-if other_platform != platform:
-    emit(other_platform, flavour, 1_700_000_000)
-    emit(other_platform, "abi3" if flavour == "ft" else "ft", 1_700_000_000)
+scenario = os.environ.get("MM_FAKE_WHEEL_SCENARIO", "normal")
+emit(platform, flavour)
+if scenario == "ambiguous":
+    emit(platform, flavour, "0.4.1")
+elif scenario == "normal":
+    # Decoys must not match the current build's architecture or ABI glob.
+    emit(platform, "abi3" if flavour == "ft" else "ft")
+    if other_platform != platform:
+        emit(other_platform, flavour)
+        emit(other_platform, "abi3" if flavour == "ft" else "ft")
 """
 )
 
-# lipo: `-info` prints, `-thin` writes a slice. The real universal2 file is
-# ~2x one slice, so the fake halves the input — enough to exercise BOTH the
-# per-slice 5 MiB gate and the doubled fat-file budget.
+# lipo: `-info` prints, `-thin` writes a slice. Model unequal slices too: an
+# oversized slice can exist even when the complete fat file is under 10 MiB.
 _LIPO_IMPL = (
     _RECORDER
     + """
@@ -177,7 +176,12 @@ if "-info" in argv:
 elif "-thin" in argv:
     source = Path(argv[0])
     dest = Path(argv[argv.index("-output") + 1])
-    dest.write_bytes(bytes(source.stat().st_size // 2))
+    arch = argv[argv.index("-thin") + 1]
+    if arch == os.environ.get("MM_FAKE_LIPO_FAILURE"):
+        sys.exit(f"lipo: no {arch} slice")
+    size = source.stat().st_size
+    x86_size = int(os.environ.get("MM_FAKE_X86_SLICE_SIZE", size // 2))
+    dest.write_bytes(bytes(x86_size if arch == "x86_64" else size - x86_size))
 else:
     sys.exit(f"unexpected lipo invocation: {argv}")
 """
@@ -234,11 +238,27 @@ def _sandbox(tmp_path: Path, *, host: str, wheel_platform: str = "", artifact_si
     }
 
 
-def _build(tmp_path: Path, target: str, *args: str, host: str, wheel_platform: str = "", size: int = 4096):
+def _build(
+    tmp_path: Path,
+    target: str,
+    *args: str,
+    host: str,
+    wheel_platform: str = "",
+    size: int = 4096,
+    stale_wheel: tuple[str, str] | None = None,
+    extra_env: dict[str, str] | None = None,
+):
     env = _sandbox(tmp_path, host=host, wheel_platform=wheel_platform, artifact_size=size)
+    env.update(extra_env or {})
     root = tmp_path / "repo"
+    if stale_wheel:
+        wheel_name, member = stale_wheel
+        wheel = root / "native" / "target" / "wheels" / wheel_name
+        wheel.parent.mkdir(parents=True)
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.writestr(member, b"PREVIOUS BUILD")
     proc = subprocess.run(
-        [BASH, str(root / "scripts" / "build-native.sh"), "--target", target, *args],
+        [_bash_executable(), str(root / "scripts" / "build-native.sh"), "--target", target, *args],
         cwd=str(root),
         env=env,
         capture_output=True,
@@ -341,8 +361,8 @@ def test_windows_recipe_selects_its_own_wheel_and_writes_the_plain_pyd(tmp_path,
     artifact = bin_root / tag / name
     assert artifact.is_file(), sorted(p.relative_to(bin_root).as_posix() for p in bin_root.rglob("*"))
     assert [p.name for p in bin_root.iterdir()] == [tag]
-    # The DECOYS are newer, so a widened or mis-arch'd glob would have staged
-    # one of them: the payload names the wheel it really came from.
+    # A mis-arch'd glob might find only a decoy; the extracted payload names
+    # the architecture and ABI of the wheel it really came from.
     assert artifact.read_bytes().startswith(f"{platform}:{flavour}".encode())
 
 
@@ -382,7 +402,7 @@ def test_macos_recipe_extracts_its_own_flavour_into_its_own_tag(tmp_path, target
 
 
 def test_a_fat_binary_gets_a_doubled_file_budget_and_a_per_slice_gate(tmp_path):
-    """6 MiB fat (3 MiB per slice) passes; 12 MiB fat (6 MiB slices) does not.
+    """A 6 MiB fat file with two 3 MiB slices passes.
 
     The README's "≤5 MB per architecture slice / 10 MB per fat file" wording
     is exactly this arithmetic, and it lives only in this script.
@@ -402,14 +422,72 @@ def test_a_fat_binary_gets_a_doubled_file_budget_and_a_per_slice_gate(tmp_path):
     assert not list((bin_root / "macos-universal2").glob(".slice-*"))  # the thinned slices are cleaned up
 
 
-def test_an_over_budget_macos_slice_fails_even_inside_the_fat_budget(tmp_path):
+@pytest.mark.parametrize("too_big", ["x86_64", "arm64"])
+def test_an_over_budget_macos_slice_fails_even_inside_the_fat_budget(tmp_path, too_big):
     proc, _, _ = _build(
         tmp_path,
         "macos-universal2",
         "--size-gate",
         host="darwin",
         wheel_platform="macosx_11_0_universal2",
-        size=12 * 1024 * 1024,
+        size=9 * 1024 * 1024,
+        extra_env={"MM_FAKE_X86_SLICE_SIZE": str((6 if too_big == "x86_64" else 3) * 1024 * 1024)},
     )
     assert proc.returncode == 1
-    assert "SIZE BUDGET EXCEEDED (x86_64 slice)" in proc.stderr
+    assert f"SIZE BUDGET EXCEEDED ({too_big} slice)" in proc.stderr
+
+
+@pytest.mark.parametrize("missing", ["x86_64", "arm64"])
+def test_a_failed_slice_extraction_fails_the_size_gate(tmp_path, missing):
+    proc, _, _ = _build(
+        tmp_path,
+        "macos-universal2t",
+        "--size-gate",
+        host="darwin",
+        wheel_platform="macosx_11_0_universal2",
+        extra_env={"MM_FAKE_LIPO_FAILURE": missing},
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert f"cannot measure required {missing} slice" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("target", "host", "wrong_platform", "old_wheel", "member"),
+    [
+        ("windows-arm64", "arm64-windows", "win_amd64", "cp312-abi3-win_arm64", "mm_core.pyd"),
+        ("windows-arm64t", "arm64-windows", "win_amd64", "cp315-abi3.abi3t-win_arm64", "mm_core.pyd"),
+        ("macos-universal2", "darwin", "macosx_11_0_arm64", "cp312-abi3-macosx_11_0_universal2", "mm_core.abi3.so"),
+    ],
+)
+def test_a_wheel_from_a_previous_build_cannot_satisfy_the_current_build(
+    tmp_path, target, host, wrong_platform, old_wheel, member
+):
+    proc, calls, bin_root = _build(
+        tmp_path,
+        target,
+        "--size-gate",
+        host=host,
+        wheel_platform=wrong_platform,
+        stale_wheel=(f"mm_core-0.4.0-{old_wheel}.whl", f"mm_core/{member}"),
+        extra_env={"MM_FAKE_WHEEL_SCENARIO": "one"},
+    )
+    assert any(c["tool"] == "maturin" for c in calls), calls
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "from this build, found 0" in proc.stderr
+    assert not (bin_root / target / member).exists()
+    wheels = bin_root.parent / "target" / "wheels"
+    assert sorted(p.name for p in wheels.iterdir()) == [f"mm_core-0.4.0-{old_wheel}.whl"]
+
+
+def test_two_matching_wheels_are_an_error_not_a_timestamp_tiebreaker(tmp_path):
+    proc, _, bin_root = _build(
+        tmp_path,
+        "windows-arm64t",
+        "--size-gate",
+        host="arm64-windows",
+        wheel_platform="win_arm64",
+        extra_env={"MM_FAKE_WHEEL_SCENARIO": "ambiguous"},
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "from this build, found 2" in proc.stderr
+    assert not (bin_root / "windows-arm64t" / "mm_core.pyd").exists()

@@ -138,6 +138,28 @@ print(f"extracted {names[0]} -> {dst}")
 PY
 }
 
+# Only this maturin invocation may supply the artifact. A shared wheel
+# directory can contain a matching wheel from an earlier build even when this
+# build emitted the wrong architecture or ABI (and returned success).
+build_and_extract_wheel() (
+  local wheel_glob="$1" suffix="$2" dst="$3"
+  shift 3
+  cd "$NATIVE_DIR"
+  mkdir -p target/wheels
+  wheel_dir="$(mktemp -d target/wheels/build.XXXXXXXX)"
+  trap 'rm -rf -- "$wheel_dir"' EXIT
+  maturin build --release --out "$wheel_dir" "$@"
+  shopt -s nullglob
+  # The caller supplies a fixed filename pattern; expand it inside this build's directory.
+  # shellcheck disable=SC2086
+  set -- "$wheel_dir"/$wheel_glob
+  if [[ $# -ne 1 ]]; then
+    echo "expected exactly one $wheel_glob from this build, found $#" >&2
+    exit 1
+  fi
+  extract_from_wheel "$1" "$suffix" "$dst"
+)
+
 finish() {
   local dst="$1"
   # Per-binary size budget. Callers pass a doubled budget for
@@ -171,7 +193,7 @@ build_linux() {
     # (host-dependent flavour). Host python must be >= 3.15.
     out_name="mm_core.abi3t.so"
     tag_suffix="t"
-    feat=(--no-default-features --features extension-module,ft)
+    feat=(--no-default-features --features "extension-module,ft")
     log "flavour: abi3t (ft feature; non-PGO; host Python >= 3.15 required)"
   fi
   local -a pgo_env=()
@@ -221,12 +243,10 @@ build_macos_universal2() {
   fi
   # ${feat[*]+...} — bash 3.2 empty-array guard (see build_linux).
   log "maturin build --release --target universal2-apple-darwin ${feat[*]+"${feat[*]}"}"
-  (cd "$NATIVE_DIR" && maturin build --release --target universal2-apple-darwin --out target/wheels ${pgo_flag[@]+"${pgo_flag[@]}"} ${feat[@]+"${feat[@]}"})
-  local wheel
-  wheel="$(ls -t "$NATIVE_DIR"/target/wheels/$wheel_glob | head -1)"
   local out_dir="$BIN_ROOT/$tag"
   mkdir -p "$out_dir"
-  extract_from_wheel "$wheel" "$extract_suffix" "$out_dir/$out_name"
+  build_and_extract_wheel "$wheel_glob" "$extract_suffix" "$out_dir/$out_name" \
+    --target universal2-apple-darwin ${pgo_flag[@]+"${pgo_flag[@]}"} ${feat[@]+"${feat[@]}"}
   lipo -info "$out_dir/$out_name" || true
   # universal2 is a FAT binary (x86_64 + arm64). The "<= 5 MB per
   # binary" budget is PER-ARCHITECTURE, so gate each thinned slice at
@@ -237,7 +257,11 @@ build_macos_universal2() {
     local arch slice ssz
     for arch in x86_64 arm64; do
       slice="$out_dir/.slice-$arch"
-      lipo "$out_dir/$out_name" -thin "$arch" -output "$slice" 2>/dev/null || continue
+      if ! lipo "$out_dir/$out_name" -thin "$arch" -output "$slice"; then
+        rm -f "$slice"
+        echo "cannot measure required $arch slice: $out_dir/$out_name" >&2
+        exit 1
+      fi
       ssz=$(wc -c < "$slice" | tr -d ' ')
       rm -f "$slice"
       if [[ "$ssz" -gt "$SIZE_BUDGET" ]]; then
@@ -305,15 +329,13 @@ build_windows() {
   fi
   # ${feat[*]+...} — bash 3.2 empty-array guard (see build_linux).
   log "maturin build --release (MSVC) ${feat[*]+"${feat[*]}"}"
-  (cd "$NATIVE_DIR" && maturin build --release --out target/wheels ${pgo_flag[@]+"${pgo_flag[@]}"} ${feat[@]+"${feat[@]}"})
-  local wheel
-  wheel="$(ls -t "$NATIVE_DIR"/target/wheels/$wheel_glob | head -1)"
   local out_dir="$BIN_ROOT/$tag"
   mkdir -p "$out_dir"
   # NOTE: mm_core.pyd, NOT mm_core.abi3.pyd — Windows CPython only recognises
   # the plain `.pyd` suffix in EXTENSION_SUFFIXES (PEP 803 keeps the same
   # rule for abi3t).
-  extract_from_wheel "$wheel" ".pyd" "$out_dir/mm_core.pyd"
+  build_and_extract_wheel "$wheel_glob" ".pyd" "$out_dir/mm_core.pyd" \
+    ${pgo_flag[@]+"${pgo_flag[@]}"} ${feat[@]+"${feat[@]}"}
   finish "$out_dir/mm_core.pyd"
 }
 
