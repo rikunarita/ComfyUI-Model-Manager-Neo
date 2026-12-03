@@ -2678,3 +2678,27 @@ GitHub Actions の追加設定は不要（§27.7 と同一結論）。CI 実走�
 0.17.5 check+format・mypy・prettier。次ターンの CI 実走確認では
 **macos integration セルの復緑**を §27 修正 1・2 の Windows 復緑と並ぶ
 確認対象とすること。
+
+### 29.6 CI 実走（f4998cf — 3 workflow とも緑を確認済み）
+
+§1.1 の規程（ユーザ指示時の確認）より早く、§29.4 の修正が macOS セルを
+壊していないかの確認のため push 直後に実走を観測した:
+
+| run           | workflow | head      | 結論    |
+| ------------- | -------- | --------- | ------- |
+| `46997738791` | native   | `f4998cf` | success |
+| `46997738675` | CI       | `f4998cf` | success |
+| `46997739115` | Security | `f4998cf` | success |
+
+native は **全ジョブ緑**（native-test ×4・build ×4・abi3-import ×4・
+abi3-import-windows-arm64 ×4・size-budget・fuzz-smoke・integration ×6
+〔windows ×3 / linux ×2 / macos ×1〕・publish は dev なので skip）。
+これが §22 以降の修正群を含む dev tip で初めて native が全体緑になった
+run。§27.8 の「確認対象」はすべて達成済み:
+
+- integration ×3 Windows セルの復緑（§27 修正 1・2）= run `46995241510`
+  （f1c5116）で最初に緑、`46997738791` で維持。
+- macos integration の復緑（§29.4）= `46997738791`。
+- native-test ×4 の維持緑（§22 の clippy 件は §22 修正 1 で解消済み）。
+
+残る未検証は §27.8 の fresh clone（ARM64 Windows 実機）のみ。
