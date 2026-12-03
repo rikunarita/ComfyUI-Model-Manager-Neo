@@ -118,6 +118,16 @@ rules:
     # test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps) and
     # re-verified with `zizmor --offline .github` at the CI pin 1.31.1;
     # justifications unchanged (same jobs, same steps, same mitigations).
+    # Line numbers refreshed again 2026-12-03 (fourth pass, §35): the
+    # publish-after-verification `needs` expansion (+1 size-budget line and
+    # +9 publish lines) and the tensor-tree cross-check fail-closed assertion
+    # in integration (+26, incl. the size-budget CURRENT-REALITY re-measure
+    # +3) moved the last four ignores (1205→1209, 1419→1449, 1513→1543,
+    # 1525→1555 cumulative). Re-derived through the mechanical pin
+    # (tests/test_distribution.py::
+    # test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps) and
+    # re-verified with `zizmor --offline .github` at the CI pin 1.31.1;
+    # justifications unchanged (same jobs, same steps, same mitigations).
     #
     #
     ignore:
@@ -130,7 +140,7 @@ rules:
       - native.yml:661 # astral-sh/setup-uv (native-build-windows)
       - native.yml:751 # Swatinem/rust-cache (native-build-windows-arm64) — new 2026-11-28; same mitigation
       - native.yml:765 # astral-sh/setup-uv (native-build-windows-arm64) — new 2026-11-28; same mitigation
-      - native.yml:1206 # astral-sh/setup-uv (integration) — enable-cache conditional
-      - native.yml:1420 # Swatinem/rust-cache (fuzz-smoke)
-      - native.yml:1514 # Swatinem/rust-cache (pgo-measure)
-      - native.yml:1526 # astral-sh/setup-uv (pgo-measure)
+      - native.yml:1209 # astral-sh/setup-uv (integration) — enable-cache conditional
+      - native.yml:1449 # Swatinem/rust-cache (fuzz-smoke)
+      - native.yml:1543 # Swatinem/rust-cache (pgo-measure)
+      - native.yml:1555 # astral-sh/setup-uv (pgo-measure)

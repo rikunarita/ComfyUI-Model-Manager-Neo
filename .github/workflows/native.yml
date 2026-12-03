@@ -1060,12 +1060,15 @@ jobs:
     # green. The measured total is recorded in the job summary on EVERY run
     # (the trend is tracked as a follow-up). The old 20 MB hard total is physically
     # unreachable with 8 binaries (the 4 abi3 ones alone measured 18.1 MB).
-    # CURRENT REALITY (measured, run 46445656066): the ten binaries total
-    # 43,761,800 B, i.e. the 40 MB guideline is exceeded by 1,818,760 B (~4 %).
-    # The ARM64 pair added 6,932,480 B. The guideline stays advisory and the
-    # per-binary 5 MB gate (all ten pass) remains the enforced limit; this note
-    # exists so the overage is never silently ignored (user decision
-    # 2026-10-03 keeps it non-blocking, docs state the measured value).
+    # CURRENT REALITY (the main publish set 602ad96, measured with git ls-tree):
+    # the ten binaries total 43,775,112 B, i.e. the 40 MB guideline is exceeded
+    # by 1,832,072 B (~4 %). The ARM64 pair contributes ~6.93 MB of it. The
+    # total drifts by up to a few kB per rebuild (the commit stamp ships inside
+    # core_version; run 46445656066 measured 43,761,800 B — MEMO §6). The
+    # guideline stays advisory and the per-binary 5 MB gate (all ten pass)
+    # remains the enforced limit; this note exists so the overage is never
+    # silently ignored (user decision 2026-10-03 keeps it non-blocking, docs
+    # state the measured value).
     runs-on: ubuntu-latest
     needs:
       [native-build-linux, native-build-macos, native-build-windows, native-build-windows-arm64]
@@ -1371,10 +1374,36 @@ jobs:
           npm init -y >/dev/null
           npm install --no-audit --no-fund --silent typescript@6.0.3 >/dev/null
           cd "$GITHUB_WORKSPACE"
+          # The report path is an env binding so the fail-closed assertion
+          # below provably reads the SAME file the bench wrote (and so the
+          # workflow-contract test can execute the assertion portably).
+          CROSSCHECK_JSON=/tmp/front_render_crosscheck.json
           MMNEO_TSC=/tmp/mmneo-tsc/node_modules/typescript/bin/tsc \
             node scripts/bench/front/render-bench.mjs --cross-check \
             --models 1500 --keystrokes 40 --moe-layers 12 --moe-experts 8 \
-            --json-out /tmp/front_render_crosscheck.json
+            --json-out "$CROSSCHECK_JSON"
+          # Fail-closed against SILENT SKIPS: render-bench treats a cross-check
+          # that did NOT run as a non-failure (gates.rustJsTreeIdentical = null;
+          # "a skip is never a failure" is the documented semantics for local
+          # machines without a native binary), so a skip or a crash inside
+          # cross_check.py used to pass this leg while the gate never ran —
+          # the same silent-disable family the `if:` bindings guard against.
+          # THIS cell always carries the staged artifact (the staging step and
+          # the import smoke above proved it loads), so here the cross-check
+          # MUST have run and reported identical payloads.
+          python3 - <<'PY'
+          import json, os
+
+          with open(os.environ["CROSSCHECK_JSON"]) as fh:
+              report = json.load(fh)
+          identical = report["gates"]["rustJsTreeIdentical"]
+          if identical is not True:
+              raise SystemExit(
+                  "BUG: the Rust<->TS tensor-tree cross-check did not run or did not pass: "
+                  f"{report['tensorTree']['crossCheck']}"
+              )
+          print("tensor-tree cross-check: ran, payloads identical")
+          PY
 
       # Official interoperability gate: Neo(Rust) compress → official decompress, official
       # compress → Neo decompress, and per-tensor blob parity — against the

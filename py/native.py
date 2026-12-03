@@ -277,6 +277,7 @@ def load() -> bool:
         # accident in the other direction.
         sys.path.append(bin_dir)
     importlib.invalidate_caches()
+    preexisting = sys.modules.get(_MODULE_NAME)
     try:
         module = importlib.import_module(_MODULE_NAME)
     except Exception as exc:  # reported via reason(), never fatal
@@ -289,12 +290,17 @@ def load() -> bool:
     # and a cooperative `api_version()` on it would pass the handshake below
     # while the real native core was never loaded. Accept the module only
     # when its file really lives inside the probed native-bin directory.
-    # (A foreign module is NOT evicted from sys.modules — it belongs to
-    # whoever imported it; we only refuse to adopt it.)
+    # (A PRE-EXISTING foreign module is NOT evicted from sys.modules — it
+    # belongs to whoever imported it; we only refuse to adopt it. A module
+    # THIS import just created and we now reject IS evicted, mirroring the
+    # handshake-failure invariant below: a rejected module must not linger
+    # for a later plain `import mm_core` to pick up silently.)
     origin = getattr(module, "__file__", None)
     bin_prefix = os.path.normcase(os.path.realpath(bin_dir)) + os.sep
     if not origin or not os.path.normcase(os.path.realpath(origin)).startswith(bin_prefix):
         _reason = f"imported {_MODULE_NAME} does not originate from {bin_dir} (got {origin!r})"
+        if preexisting is None:
+            sys.modules.pop(_MODULE_NAME, None)
         return False
 
     api_version = getattr(module, "api_version", None)
