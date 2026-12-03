@@ -83,6 +83,92 @@ def _thin_macho(cputype: int) -> bytes:
     return struct.pack("<IiiIIIII", 0xFEEDFACF, cputype, 0, 2, 0, 0, 0, 0)
 
 
+def _elf64_dynamic(
+    e_machine: int,
+    needed: list[str],
+    verneed_groups: list[list[str]],
+    *,
+    after_dt_null: list[str] | None = None,
+) -> bytes:
+    """A little-endian ELF64 image carrying ``.dynstr`` / ``.dynamic`` /
+    ``.gnu.version_r`` — the three sections the abi3 promises are read from.
+
+    ``_minimal_elf64`` has no section table at all, so it can only ever
+    exercise ``e_machine``: the DT_NEEDED walk (the "no versioned libpython"
+    rule) and the GLIBC symbol-version walk (the glibc floor) never run on it.
+    This builder makes both reachable with synthetic bytes, so the two rules
+    can be proven to FIRE — the shipped artifacts are clean, so a positive
+    test against them cannot tell a working rule from a deleted one.
+
+    Section indices are part of the fixture: ``.dynamic`` and
+    ``.gnu.version_r`` reach ``.dynstr`` through ``sh_link`` (index 1).
+    ``verneed_groups`` models one ``Elf64_Verneed`` entry per dependency file
+    (``vn_next`` chain), each with one ``Elf64_Vernaux`` per symbol version
+    (``vna_next`` chain). ``after_dt_null`` appends entries past the
+    terminating DT_NULL, which the ELF spec says must be ignored.
+    """
+    names: list[str] = []
+    for name in [*needed, *(after_dt_null or []), *(v for group in verneed_groups for v in group)]:
+        if name not in names:
+            names.append(name)
+    strtab = bytearray(b"\0")
+    offsets: dict[str, int] = {}
+    for name in names:
+        offsets[name] = len(strtab)
+        strtab += name.encode("ascii") + b"\0"
+
+    dyn = bytearray()
+    for name in needed:
+        dyn += struct.pack("<qQ", _verify.DT_NEEDED, offsets[name])
+    dyn += struct.pack("<qQ", _verify.DT_NULL, 0)
+    for name in after_dt_null or []:
+        dyn += struct.pack("<qQ", _verify.DT_NEEDED, offsets[name])
+
+    verneed = bytearray()
+    for index, group in enumerate(verneed_groups):
+        # Elf64_Verneed: vn_version, vn_cnt, vn_file, vn_aux, vn_next (16 B);
+        # vn_aux/vn_next are RELATIVE to this entry's own start.
+        vn_next = 0 if index == len(verneed_groups) - 1 else 16 * (len(group) + 1)
+        verneed += struct.pack("<HHIII", 1, len(group), 0, 16, vn_next)
+        for position, name in enumerate(group):
+            # Elf64_Vernaux: vna_hash, vna_flags, vna_other, vna_name, vna_next
+            vna_next = 0 if position == len(group) - 1 else 16
+            verneed += struct.pack("<IHHII", 0, 0, 2, offsets[name], vna_next)
+
+    shoff = 0x400
+    shnum = 4
+    strtab_off = shoff + shnum * 64
+    dyn_off = strtab_off + len(strtab)
+    verneed_off = dyn_off + len(dyn)
+    data = bytearray(verneed_off + len(verneed))
+    data[0:4] = b"\x7fELF"
+    data[4] = 2  # ELFCLASS64
+    data[5] = 1  # ELFDATA2LSB
+    data[6] = 1  # EV_CURRENT
+    struct.pack_into("<H", data, 16, 3)  # e_type = ET_DYN
+    struct.pack_into("<H", data, 18, e_machine)
+    struct.pack_into("<I", data, 20, 1)  # e_version
+    struct.pack_into("<Q", data, 0x28, shoff)
+    struct.pack_into("<H", data, 0x3A, 64)  # e_shentsize
+    struct.pack_into("<H", data, 0x3C, shnum)
+
+    def section(index: int, sh_type: int, offset: int, size: int, link: int = 0) -> None:
+        base = shoff + index * 64
+        struct.pack_into("<I", data, base + 4, sh_type)
+        struct.pack_into("<Q", data, base + 0x18, offset)
+        struct.pack_into("<Q", data, base + 0x20, size)
+        struct.pack_into("<I", data, base + 0x28, link)
+
+    section(0, 0, 0, 0)  # SHT_NULL
+    section(1, 3, strtab_off, len(strtab))  # SHT_STRTAB (.dynstr)
+    section(2, _verify.SHT_DYNAMIC, dyn_off, len(dyn), 1)
+    section(3, _verify.SHT_GNU_VERNEED, verneed_off, len(verneed), 1)
+    data[strtab_off : strtab_off + len(strtab)] = strtab
+    data[dyn_off : dyn_off + len(dyn)] = dyn
+    data[verneed_off : verneed_off + len(verneed)] = verneed
+    return bytes(data)
+
+
 class TestPeMachineSelection:
     @pytest.mark.parametrize(
         ("tag", "machine", "ok"),
@@ -490,6 +576,113 @@ class TestElfChecks:
             assert ok is True, report
 
 
+class TestElfAbi3Promises:
+    """The two HARD rules the linux CI gate delegates to this script.
+
+    ``native.yml``'s "Verify the four linux containers" step exists because
+    ``readelf -V`` only PRINTS: the assertions "no versioned ``libpython``
+    DT_NEEDED" (the abi3 single-binary promise) and "max referenced GLIBC
+    <= the 2.28 floor" are made here and nowhere else. Both used to be
+    reachable only through the committed artifacts — which are clean, so
+    every one of these rules could be deleted (or the whole DT_NEEDED /
+    verneed walk disabled) with the suite still green. These synthetic
+    negatives are what makes the rules mutation-detectable.
+    """
+
+    def test_plain_libc_dependencies_pass_and_are_reported(self):
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6", "ld-linux-x86-64.so.2"], [])
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is True, report
+        # The walk really ran (an empty list would mean it never read .dynamic).
+        assert report["needed"] == ["libc.so.6", "ld-linux-x86-64.so.2"]
+
+    @pytest.mark.parametrize("libpython", ["libpython3.12.so.1.0", "libpython3.15t.so.1.0", "libpython3.so"])
+    def test_any_libpython_dependency_is_rejected(self, libpython: str):
+        """The ban is a PREFIX rule, not a version-shaped regex.
+
+        An abi3 extension must not link libpython at all — versioned or not,
+        GIL or free-threaded spelling. A `libpython3\\d+` style rule would
+        miss the unversioned and the `t` names (the same blind spot the PE
+        forwarder scan had).
+        """
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6", libpython], [])
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is False
+        assert libpython in report["error_libpython"]
+        assert "abi3 violation" in report["error_libpython"]
+
+    def test_entries_past_dt_null_are_not_dependencies(self):
+        """DT_NULL terminates .dynamic (ELF gABI) — the walk must stop there."""
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6"], [], after_dt_null=["libpython3.12.so.1.0"])
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is True, report
+        assert report["needed"] == ["libc.so.6"]
+
+    def test_glibc_at_the_floor_passes(self):
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6"], [["GLIBC_2.2.5", "GLIBC_2.17", "GLIBC_2.28"]])
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is True, report
+        assert report["max_glibc"] == "GLIBC_2.28"
+        assert report["symbol_versions"] == ["GLIBC_2.2.5", "GLIBC_2.17", "GLIBC_2.28"]
+
+    def test_glibc_above_the_floor_fails(self):
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6"], [["GLIBC_2.2.5", "GLIBC_2.34"]])
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is False
+        assert report["max_glibc"] == "GLIBC_2.34"
+        assert "GLIBC_2.28" in report["error_glibc"]
+
+    def test_the_floor_is_a_parameter_not_a_constant(self):
+        """The same bytes pass at a raised floor — `--glibc-floor` is live."""
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6"], [["GLIBC_2.34"]])
+        assert _verify.check_elf(data, "linux-x86_64", "2.28")[0] is False
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.34")
+        assert ok is True, report
+
+    def test_the_version_ordering_is_numeric_not_lexicographic(self):
+        """2.34 > 2.9 numerically; a string max would pick 2.9 and pass."""
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6"], [["GLIBC_2.9", "GLIBC_2.34"]])
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is False
+        assert report["max_glibc"] == "GLIBC_2.34"
+        assert report["symbol_versions"] == ["GLIBC_2.9", "GLIBC_2.34"]
+
+    def test_non_glibc_symbol_versions_do_not_bound_the_floor(self):
+        """libgcc_s' GCC_* and libstdc++'s GLIBCXX_* are not the glibc floor.
+
+        They sort ABOVE GLIBC_2.28 numerically, so counting them would reject
+        every real artifact — the filter is what keeps the gate meaningful.
+        """
+        data = _elf64_dynamic(
+            _verify.EM_X86_64,
+            ["libc.so.6", "libgcc_s.so.1"],
+            [["GLIBC_2.2.5", "GLIBC_2.28"], ["GCC_4.2.0"], ["GLIBCXX_3.4.30"]],
+        )
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is True, report
+        assert report["max_glibc"] == "GLIBC_2.28"
+        assert "GCC_4.2.0" in report["symbol_versions"]
+        assert "GLIBCXX_3.4.30" in report["symbol_versions"]
+
+    def test_every_verneed_entry_is_walked(self):
+        """The vn_next chain must be followed, not just the first file.
+
+        The offending GLIBC_2.34 lives in the SECOND Verneed entry: stopping
+        after the first (or ignoring vn_next) would report a clean artifact.
+        """
+        data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6", "libm.so.6"], [["GLIBC_2.2.5"], ["GLIBC_2.34"]])
+        ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
+        assert ok is False
+        assert report["max_glibc"] == "GLIBC_2.34"
+
+    def test_the_aarch64_tag_gets_the_same_two_rules(self):
+        """The abi3t/base-tag stripping must not disable the ELF promises."""
+        data = _elf64_dynamic(_verify.EM_AARCH64, ["libpython3.15t.so.1.0"], [["GLIBC_2.34"]])
+        ok, report = _verify.check_elf(data, "linux-aarch64t", "2.28")
+        assert ok is False
+        assert "error_libpython" in report and "error_glibc" in report
+
+
 class TestClosedTagTable:
     """The tag side is a CLOSED world: an unknown tag, or a tag used with a
     file of another format, must FAIL.
@@ -694,6 +887,36 @@ class TestCli:
             code, report = self._run(monkeypatch, capsys, argv)
             assert code == 0, (argv, report)
             assert report["ok"] is True
+
+    def test_glibc_floor_reaches_the_check_in_both_spellings(self, tmp_path, monkeypatch, capsys):
+        """The flag must change the VERDICT, not merely be accepted.
+
+        The test above passes on an ELF with no symbol versions at all, so it
+        cannot tell a live `--glibc-floor` from one whose value is dropped on
+        the way to check_elf. Here the same file is over the default floor and
+        exactly at the raised one.
+        """
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(_elf64_dynamic(_verify.EM_X86_64, ["libc.so.6"], [["GLIBC_2.34"]]))
+        code, report = self._run(monkeypatch, capsys, ["linux-x86_64", str(path)])
+        assert code == 1
+        assert report["max_glibc"] == "GLIBC_2.34"
+        for argv in (
+            ["linux-x86_64", str(path), "--glibc-floor", "2.34"],
+            ["linux-x86_64", str(path), "--glibc-floor=2.34"],
+        ):
+            code, report = self._run(monkeypatch, capsys, argv)
+            assert code == 0, (argv, report)
+            assert report["ok"] is True
+
+    def test_a_libpython_dependency_fails_through_the_cli(self, tmp_path, monkeypatch, capsys):
+        """The linux CI step runs the CLI, not check_elf — pin that path too."""
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(_elf64_dynamic(_verify.EM_X86_64, ["libc.so.6", "libpython3.12.so.1.0"], []))
+        code, report = self._run(monkeypatch, capsys, ["linux-x86_64", str(path)])
+        assert code == 1
+        assert report["ok"] is False
+        assert "libpython3.12.so.1.0" in report["error_libpython"]
 
 
 def _minimal_elf64(e_machine: int) -> bytes:
