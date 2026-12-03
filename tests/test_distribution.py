@@ -282,3 +282,148 @@ def test_every_shipped_binary_name_is_gitignored():
     covered = set(ignored.stdout.decode().split()) | set(tracked)
     missing = [name for name in names if name not in covered]
     assert not missing, f"these shipped binary names are neither ignored nor tracked: {missing}"
+
+
+# ---------------------------------------------------------------------------
+# The ARM64 interpreter assertions, EXECUTED.
+#
+# The text pin above proves the three jobs mention the right signals; it
+# cannot tell an assertion that fires from one whose condition was widened
+# (accepting `win-amd64` next to `win-arm64` keeps every substring in place
+# and turns the guard back into the near-tautology it replaced). The heredoc
+# bodies are therefore extracted from native.yml and run against a faked
+# signal set — the same "execute the only writer" treatment the publish
+# staging and the size-budget script get.
+# ---------------------------------------------------------------------------
+_ARM64_ASSERTION_STEPS = {
+    "native-build-windows-arm64": "Import smoke (CPython 3.12, ARM64 host)",
+    "abi3-import-windows-arm64": "Assert the interpreter is native ARM64 (never x64 emulation)",
+    "integration": "Assert the ARM64 cells run on an ARM64 interpreter",
+}
+
+
+def _heredoc_body(run: str) -> str:
+    """The ``python - <<'PY' … PY`` body of a step, de-indented by the parser."""
+    marker = "python - <<'PY'\n"
+    assert marker in run, run[:200]
+    body = run.split(marker, 1)[1]
+    end = body.index("\nPY\n") if "\nPY\n" in body else len(body.rstrip("\n"))
+    return body[:end]
+
+
+def _workflow() -> dict:
+    import yaml
+
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8"))
+
+
+def _step(job: str, name: str) -> dict:
+    steps = _workflow()["jobs"][job]["steps"]
+    matches = [s for s in steps if s.get("name") == name]
+    assert len(matches) == 1, f"expected exactly one {name!r} step in {job}, found {len(matches)}"
+    return matches[0]
+
+
+@pytest.mark.parametrize("job", sorted(_ARM64_ASSERTION_STEPS))
+@pytest.mark.parametrize(
+    ("process_arch", "build_platform", "machine", "expected_ok"),
+    [
+        # the real ARM64 cell
+        ("ARM64", "win-arm64", "ARM64", True),
+        # x64 interpreter under emulation on ARM64 hardware — the configuration
+        # `platform.machine()` alone cannot see (it reports the native CPU)
+        ("AMD64", "win-amd64", "ARM64", False),
+        # the runner image stopped being ARM64 hardware
+        ("ARM64", "win-arm64", "AMD64", False),
+        # stripped environment: sysconfig is the deciding signal
+        (None, "win-arm64", "ARM64", True),
+        # stripped environment AND an x64 interpreter: still a hard fail
+        (None, "win-amd64", "ARM64", False),
+        # The two signals DISAGREE: the environment claims an x64 process while
+        # the interpreter build says arm64. The loader routes on the environment
+        # FIRST, so this must fail on that signal alone — a guard that only
+        # looked at sysconfig would wave it through.
+        ("AMD64", "win-arm64", "ARM64", False),
+        # blank variable + lowercase hardware name
+        ("", "win-arm64", "arm64", True),
+    ],
+    ids=["native-arm64", "x64-emulated", "x64-hardware", "no-env", "no-env-x64", "signals-disagree", "blank-env"],
+)
+def test_the_arm64_interpreter_assertions_reject_an_x64_interpreter(
+    tmp_path, job, process_arch, build_platform, machine, expected_ok
+):
+    import os
+    import subprocess
+    import sys
+
+    body = _heredoc_body(_step(job, _ARM64_ASSERTION_STEPS[job])["run"])
+    driver = (
+        "import platform, sysconfig\n"
+        f"sysconfig.get_platform = lambda: {build_platform!r}\n"
+        f"platform.machine = lambda: {machine!r}\n" + body
+    )
+    env = {**os.environ}
+    env.pop("PROCESSOR_ARCHITECTURE", None)
+    if process_arch is not None:
+        env["PROCESSOR_ARCHITECTURE"] = process_arch
+    proc = subprocess.run(
+        [sys.executable, "-c", driver],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    assert (proc.returncode == 0) is expected_ok, (job, process_arch, build_platform, machine, proc.stderr)
+    if not expected_ok:
+        assert "BUG:" in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("job", ["abi3-import", "abi3-import-windows-arm64"])
+@pytest.mark.parametrize("matches_host", [True, False], ids=["matching-flavour", "wrong-flavour"])
+def test_the_abi3_import_cells_assert_the_interpreter_flavour(tmp_path, job, matches_host):
+    """An abi3t cell must prove it really ran a FREE-THREADED interpreter.
+
+    The abi3t artifacts load on BOTH 3.15 builds (that is the point of PEP
+    803), so an import only proves "some 3.15 loaded it": a free-threaded cell
+    that silently received a GIL interpreter would pass and the load table's
+    free-threaded column would be unproven. The step therefore asserts the
+    flavour against the matrix, exactly like the build jobs' dual smokes.
+
+    Executed against a stub ``mm_core`` so the assertion — not the presence of
+    a binary — is what the test measures. The expectation is derived from the
+    REAL host flavour, so the test holds on the GIL and the 3.15t CI cells
+    alike.
+    """
+    import os
+    import subprocess
+    import sys
+    import sysconfig
+
+    step = _step(job, "Import the stable-ABI artifact for this flavour")
+    assert step["env"]["EXPECT_FREE_THREADED"] == "${{ matrix.freethreaded }}", step["env"]
+    body = _heredoc_body(step["run"])
+
+    (tmp_path / "mm_core.py").write_text(
+        "def api_version():\n    return 6\n\n"
+        "def core_version():\n    return '0.0.0+test'\n\n"
+        "def webp_decode(*a):\n    pass\n\n"
+        "def webp_decode_animation(*a):\n    pass\n\n"
+        "def webp_encode(*a):\n    pass\n\n"
+        "def webp_encode_animation(*a):\n    pass\n",
+        encoding="utf-8",
+    )
+    host_ft = sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or "t" in getattr(sys, "abiflags", "")
+    claimed_ft = host_ft if matches_host else not host_ft
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "EXPECT_FREE_THREADED": str(claimed_ft).lower()}
+    proc = subprocess.run(
+        [sys.executable, "-c", body],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    assert (proc.returncode == 0) is matches_host, (job, claimed_ft, proc.stdout, proc.stderr)
+    if not matches_host:
+        assert "cell wants free-threaded=" in proc.stderr, proc.stderr

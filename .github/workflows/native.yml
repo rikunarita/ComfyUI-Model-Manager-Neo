@@ -3,8 +3,8 @@
 #   native-test    cargo fmt / clippy -D warnings / tests on the three OSes
 #                  (Linux links with rustc's bundled rust-lld — the default
 #                  since Rust 1.90; no apt toolchain is installed any more;
-#                  the ARM64 Windows runner additionally gates the ARM64
-#                  host triple)
+#                  the ARM64 Windows cell runs the same gates on the
+#                  aarch64-pc-windows-msvc host toolchain)
 #   native-build-* the stable-ABI artifacts for every platform tag in BOTH
 #                  flavours: abi3 (GIL builds, floor
 #                  abi3-py312) and abi3t (<tag>t, PEP 803 — free-threaded
@@ -904,8 +904,18 @@ jobs:
           path: native-bin
 
       - name: Import the stable-ABI artifact for this flavour
+        env:
+          # The cell's claim is "THIS flavour of CPython loads THIS artifact".
+          # An abi3t binary loads on BOTH 3.15 builds, so a free-threaded cell
+          # that silently received a GIL interpreter would import just fine
+          # and its load-table column would stay unproven. Assert the flavour
+          # instead of only printing it — the build jobs' dual-flavour smokes
+          # already do exactly that.
+          # template-injection hardening (zizmor): matrix value via env binding.
+          EXPECT_FREE_THREADED: ${{ matrix.freethreaded }}
         run: |
           PYTHONPATH=native-bin/${{ matrix.tag }} python - <<'PY'
+          import os
           import sys
           import mm_core
 
@@ -916,6 +926,8 @@ jobs:
               for n in ("webp_decode", "webp_decode_animation", "webp_encode", "webp_encode_animation")
           )
           gil = sys._is_gil_enabled() if hasattr(sys, "_is_gil_enabled") else True
+          expect_ft = os.environ["EXPECT_FREE_THREADED"] == "true"
+          assert (not gil) == expect_ft, f"cell wants free-threaded={expect_ft}, interpreter has gil_enabled={gil}"
           print(f"import OK on CPython {sys.version.split()[0]} (gil_enabled={gil}): {mm_core.core_version()}")
           PY
 
@@ -1002,8 +1014,18 @@ jobs:
           PY
 
       - name: Import the stable-ABI artifact for this flavour
+        env:
+          # The cell's claim is "THIS flavour of CPython loads THIS artifact".
+          # An abi3t binary loads on BOTH 3.15 builds, so a free-threaded cell
+          # that silently received a GIL interpreter would import just fine
+          # and its load-table column would stay unproven. Assert the flavour
+          # instead of only printing it — the build jobs' dual-flavour smokes
+          # already do exactly that.
+          # template-injection hardening (zizmor): matrix value via env binding.
+          EXPECT_FREE_THREADED: ${{ matrix.freethreaded }}
         run: |
           PYTHONPATH=native-bin/${{ matrix.tag }} python - <<'PY'
+          import os
           import sys
           import mm_core
 
@@ -1014,6 +1036,8 @@ jobs:
               for n in ("webp_decode", "webp_decode_animation", "webp_encode", "webp_encode_animation")
           )
           gil = sys._is_gil_enabled() if hasattr(sys, "_is_gil_enabled") else True
+          expect_ft = os.environ["EXPECT_FREE_THREADED"] == "true"
+          assert (not gil) == expect_ft, f"cell wants free-threaded={expect_ft}, interpreter has gil_enabled={gil}"
           print(f"import OK on CPython {sys.version.split()[0]} (gil_enabled={gil}): {mm_core.core_version()}")
           PY
 
@@ -1207,6 +1231,18 @@ jobs:
           set -euo pipefail
           cd native/native-bin
           shopt -s nullglob dotglob
+          case "${{ matrix.tag }}" in
+            windows-x86_64 | windows-x86_64t | windows-arm64 | windows-arm64t) need="mm_core.pyd" ;;
+            *t) need="mm_core.abi3t.so" ;;
+            *) need="mm_core.abi3.so" ;;
+          esac
+          # The cell must test what THIS run built. On main/PR checkouts the
+          # tag directory ALREADY holds the committed binary of the previous
+          # release, which would satisfy the presence check below even if this
+          # run's artifact never carried the cell's flavour. Drop the checkout's
+          # copy first: a staging shortfall is then a red job, never a green run
+          # against stale bytes.
+          rm -f "${{ matrix.tag }}/$need"
           for entry in _staging/*; do
             if [ -d "$entry" ]; then
               tag="$(basename "$entry")"
@@ -1218,11 +1254,6 @@ jobs:
             fi
           done
           rm -rf _staging
-          case "${{ matrix.tag }}" in
-            windows-x86_64 | windows-x86_64t | windows-arm64 | windows-arm64t) need="mm_core.pyd" ;;
-            *t) need="mm_core.abi3t.so" ;;
-            *) need="mm_core.abi3.so" ;;
-          esac
           [ -f "${{ matrix.tag }}/$need" ] || { echo "staging failed: ${{ matrix.tag }}/$need missing"; exit 1; }
           ls -l "${{ matrix.tag }}"
 
