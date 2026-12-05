@@ -3,8 +3,8 @@
 #   native-test    cargo fmt / clippy -D warnings / tests on the three OSes
 #                  (Linux links with rustc's bundled rust-lld — the default
 #                  since Rust 1.90; no apt toolchain is installed any more;
-#                  the ARM64 Windows runner additionally gates the ARM64
-#                  host triple)
+#                  the ARM64 Windows cell runs the same gates on the
+#                  aarch64-pc-windows-msvc host toolchain)
 #   native-build-* the stable-ABI artifacts for every platform tag in BOTH
 #                  flavours: abi3 (GIL builds, floor
 #                  abi3-py312) and abi3t (<tag>t, PEP 803 — free-threaded
@@ -47,8 +47,8 @@
 # prebuilt C core) was retired in the prebuilt distribution together with third_party/; the
 # committed evidence stays under scripts/bench/results/ (golden_*.json).
 # Artifacts are verification only on PR/dev runs; on `main` the
-# publish-native-bin job commits the ten platform binaries (5 abi3 + 5
-# abi3t) back into `native/native-bin/` (the prebuilt distribution: a
+# publish-bin job commits the ten platform binaries (5 abi3 + 5
+# abi3t) back into `native/bin/` (the prebuilt distribution: a
 # fresh clone must work with no compiler, no pip and no network - the prebuilt distribution).
 name: native
 
@@ -65,7 +65,7 @@ on:
   workflow_dispatch:
 
 # Least privilege for every job (zizmor excessive-permissions / CodeQL
-# actions/missing-workflow-permissions). The ONLY writer is publish-native-bin,
+# actions/missing-workflow-permissions). The ONLY writer is publish-bin,
 # which elevates itself with a job-level `permissions: contents: write`.
 permissions:
   contents: read
@@ -320,7 +320,7 @@ jobs:
           # UV_MALWARE_CHECK trial EXPANDED from ci.yml (2026-10-31): the
           # ci.yml observation slot ran 24 days clean since 2026-10-07,
           # satisfying the two-week expansion condition (Agent/MEMO.md
-          # §11). Asks OSV for known MAL (malicious-package) advisories
+          # OSV policy). Asks OSV for known MAL (malicious-package) advisories
           # during uv operations, blocking quarantined PyPI distributions
           # before they execute. Same rollback rule as ci.yml: ANY failure
           # or stall attributable to this env removes it in the same
@@ -393,7 +393,7 @@ jobs:
 
       - name: Verify the glibc floor (max referenced GLIBC <= 2.28)
         run: |
-          for f in native/native-bin/linux-x86_64/mm_core.abi3.so native/native-bin/linux-aarch64/mm_core.abi3.so; do
+          for f in native/bin/linux-x86_64/mm_core.abi3.so native/bin/linux-aarch64/mm_core.abi3.so; do
             max=$(readelf -V "$f" | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
             echo "$f -> ${max:-none}"
             highest=$(printf '%s\nGLIBC_2.28\n' "${max:-GLIBC_2.0}" | sort -Vu | tail -1)
@@ -404,11 +404,11 @@ jobs:
 
       - name: Import smoke (linux-x86_64 artifact, CPython 3.12)
         run: |
-          PYTHONPATH=native/native-bin/linux-x86_64 python -c "import mm_core; print('abi3 import OK:', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/linux-x86_64 python -c "import mm_core; print('abi3 import OK:', mm_core.api_version(), mm_core.core_version())"
 
       # The verify job (ci.yml) runs the same suite WITHOUT a built artifact,
       # where the handshake test skips; here it runs against the real
-      # zigbuild binary — the loader's auto path (platform tag -> native-bin
+      # zigbuild binary — the loader's auto path (platform tag -> bin
       # -> import -> api_version handshake) is covered end to end.
       - name: Loader regression tests against the built artifact
         env:
@@ -442,7 +442,7 @@ jobs:
 
       - name: Verify the glibc floor (abi3t artifacts, max referenced GLIBC <= 2.28)
         run: |
-          for f in native/native-bin/linux-x86_64t/mm_core.abi3t.so native/native-bin/linux-aarch64t/mm_core.abi3t.so; do
+          for f in native/bin/linux-x86_64t/mm_core.abi3t.so native/bin/linux-aarch64t/mm_core.abi3t.so; do
             max=$(readelf -V "$f" | grep -oE 'GLIBC_2\.[0-9]+' | sort -Vu | tail -1)
             echo "$f -> ${max:-none}"
             highest=$(printf '%s\nGLIBC_2.28\n' "${max:-GLIBC_2.0}" | sort -Vu | tail -1)
@@ -459,8 +459,8 @@ jobs:
           set -euo pipefail
           for tag in linux-x86_64 linux-aarch64 linux-x86_64t linux-aarch64t; do
             case "$tag" in
-              *t) f="native/native-bin/$tag/mm_core.abi3t.so" ;;
-              *) f="native/native-bin/$tag/mm_core.abi3.so" ;;
+              *t) f="native/bin/$tag/mm_core.abi3t.so" ;;
+              *) f="native/bin/$tag/mm_core.abi3.so" ;;
             esac
             python scripts/verify_native_binary.py "$tag" "$f"
           done
@@ -480,22 +480,22 @@ jobs:
           PY315: ${{ steps.py315.outputs.python-path }}
           PY315T: ${{ steps.py315t.outputs.python-path }}
         run: |
-          PYTHONPATH=native/native-bin/linux-x86_64t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15):', mm_core.api_version(), mm_core.core_version())"
-          PYTHONPATH=native/native-bin/linux-x86_64t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/linux-x86_64t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/linux-x86_64t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t):', mm_core.api_version(), mm_core.core_version())"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-bin-linux
+          name: bin-linux
           # Verification-only: on `main` the publish job commits the ten
-          # binaries into native/native-bin/, and the downstream jobs of THIS
+          # binaries into native/bin/, and the downstream jobs of THIS
           # run consume them within minutes. The 90-day default had accumulated
           # 396 live artifacts / 0.80 GiB (measured 2026-10-03, ~120 MiB/day).
           retention-days: 7
           path: |
-            native/native-bin/linux-x86_64/mm_core.abi3.so
-            native/native-bin/linux-aarch64/mm_core.abi3.so
-            native/native-bin/linux-x86_64t/mm_core.abi3t.so
-            native/native-bin/linux-aarch64t/mm_core.abi3t.so
+            native/bin/linux-x86_64/mm_core.abi3.so
+            native/bin/linux-aarch64/mm_core.abi3.so
+            native/bin/linux-x86_64t/mm_core.abi3t.so
+            native/bin/linux-aarch64t/mm_core.abi3t.so
 
   native-build-macos:
     # Ghost-run guard — see native-test.
@@ -569,12 +569,12 @@ jobs:
       # single-architecture binary.
       - name: Verify universal2 fat binary (both slices present)
         run: |
-          lipo -info native/native-bin/macos-universal2/mm_core.abi3.so
-          python scripts/verify_native_binary.py macos-universal2 native/native-bin/macos-universal2/mm_core.abi3.so
+          lipo -info native/bin/macos-universal2/mm_core.abi3.so
+          python scripts/verify_native_binary.py macos-universal2 native/bin/macos-universal2/mm_core.abi3.so
 
       - name: Import smoke (CPython 3.12 arm64)
         run: |
-          PYTHONPATH=native/native-bin/macos-universal2 python -c "import mm_core; print('abi3 import OK:', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/macos-universal2 python -c "import mm_core; print('abi3 import OK:', mm_core.api_version(), mm_core.core_version())"
 
       # abi3t universal2 (non-PGO like the macOS GIL side). Host
       # 3.15 final. The wheel naming check is done by build-native.sh's
@@ -590,8 +590,8 @@ jobs:
 
       - name: Verify universal2t fat binary (both slices present)
         run: |
-          lipo -info native/native-bin/macos-universal2t/mm_core.abi3t.so
-          python scripts/verify_native_binary.py macos-universal2t native/native-bin/macos-universal2t/mm_core.abi3t.so
+          lipo -info native/bin/macos-universal2t/mm_core.abi3t.so
+          python scripts/verify_native_binary.py macos-universal2t native/bin/macos-universal2t/mm_core.abi3t.so
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py315t
@@ -605,20 +605,20 @@ jobs:
           PY315: ${{ steps.py315.outputs.python-path }}
           PY315T: ${{ steps.py315t.outputs.python-path }}
         run: |
-          PYTHONPATH=native/native-bin/macos-universal2t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15 arm64):', mm_core.api_version(), mm_core.core_version())"
-          PYTHONPATH=native/native-bin/macos-universal2t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t arm64):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/macos-universal2t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15 arm64):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/macos-universal2t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t arm64):', mm_core.api_version(), mm_core.core_version())"
 
       # Two tag directories (not a bare file) so the download-artifact LCA
       # keeps the tag segments — the windows/macos shapes must stay
       # distinguishable for the size-budget and publish staging.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-bin-macos
-          # Verification-only, 7 days — see the native-bin-linux upload.
+          name: bin-macos
+          # Verification-only, 7 days — see the bin-linux upload.
           retention-days: 7
           path: |
-            native/native-bin/macos-universal2/mm_core.abi3.so
-            native/native-bin/macos-universal2t/mm_core.abi3t.so
+            native/bin/macos-universal2/mm_core.abi3.so
+            native/bin/macos-universal2t/mm_core.abi3t.so
 
   native-build-windows:
     # Ghost-run guard — see native-test.
@@ -676,11 +676,11 @@ jobs:
         run: ./scripts/build-native.sh --target windows-x86_64 --size-gate --pgo-train
 
       - name: Verify the windows-x86_64 PE machine (0x8664) and stable-ABI forwarder
-        run: python scripts/verify_native_binary.py windows-x86_64 native/native-bin/windows-x86_64/mm_core.pyd
+        run: python scripts/verify_native_binary.py windows-x86_64 native/bin/windows-x86_64/mm_core.pyd
 
       - name: Import smoke (CPython 3.12)
         run: |
-          PYTHONPATH=native/native-bin/windows-x86_64 python -c "import mm_core; print('abi3 import OK:', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/windows-x86_64 python -c "import mm_core; print('abi3 import OK:', mm_core.api_version(), mm_core.core_version())"
 
       # abi3t (non-PGO; the GIL side keeps maturin --pgo above). Host
       # 3.15 final. PEP 803 keeps the plain .pyd name on Windows, so the
@@ -696,7 +696,7 @@ jobs:
         run: ./scripts/build-native.sh --target windows-x86_64t --size-gate
 
       - name: Verify the windows-x86_64t PE machine (0x8664)
-        run: python scripts/verify_native_binary.py windows-x86_64t native/native-bin/windows-x86_64t/mm_core.pyd
+        run: python scripts/verify_native_binary.py windows-x86_64t native/bin/windows-x86_64t/mm_core.pyd
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py315t
@@ -710,17 +710,17 @@ jobs:
           PY315: ${{ steps.py315.outputs.python-path }}
           PY315T: ${{ steps.py315t.outputs.python-path }}
         run: |
-          PYTHONPATH=native/native-bin/windows-x86_64t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15):', mm_core.api_version(), mm_core.core_version())"
-          PYTHONPATH=native/native-bin/windows-x86_64t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/windows-x86_64t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/windows-x86_64t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t):', mm_core.api_version(), mm_core.core_version())"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-bin-windows
-          # Verification-only, 7 days — see the native-bin-linux upload.
+          name: bin-windows
+          # Verification-only, 7 days — see the bin-linux upload.
           retention-days: 7
           path: |
-            native/native-bin/windows-x86_64/mm_core.pyd
-            native/native-bin/windows-x86_64t/mm_core.pyd
+            native/bin/windows-x86_64/mm_core.pyd
+            native/bin/windows-x86_64t/mm_core.pyd
 
   native-build-windows-arm64:
     # Native aarch64 MSVC build on a REAL ARM64 Windows host
@@ -776,7 +776,7 @@ jobs:
         run: ./scripts/build-native.sh --target windows-arm64 --size-gate
 
       - name: Verify the windows-arm64 PE machine (0xaa64) and stable-ABI forwarder
-        run: python scripts/verify_native_binary.py windows-arm64 native/native-bin/windows-arm64/mm_core.pyd
+        run: python scripts/verify_native_binary.py windows-arm64 native/bin/windows-arm64/mm_core.pyd
 
       - name: Import smoke (CPython 3.12, ARM64 host)
         run: |
@@ -818,7 +818,7 @@ jobs:
           if machine not in ("arm64", "aarch64"):
               sys.exit(f"BUG: expected an ARM64 host, got {machine!r}")
           PY
-          PYTHONPATH=native/native-bin/windows-arm64 python -c "import mm_core; print('abi3 import OK (windows-arm64):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/windows-arm64 python -c "import mm_core; print('abi3 import OK (windows-arm64):', mm_core.api_version(), mm_core.core_version())"
 
       # abi3t (non-PGO). Host 3.15 final (GIL build — the abi3t flavour is
       # selected by the `ft` Cargo feature; PyO3 only requires host >= target).
@@ -834,7 +834,7 @@ jobs:
         run: ./scripts/build-native.sh --target windows-arm64t --size-gate
 
       - name: Verify the windows-arm64t PE machine (0xaa64)
-        run: python scripts/verify_native_binary.py windows-arm64t native/native-bin/windows-arm64t/mm_core.pyd
+        run: python scripts/verify_native_binary.py windows-arm64t native/bin/windows-arm64t/mm_core.pyd
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: py315t
@@ -849,17 +849,17 @@ jobs:
           PY315: ${{ steps.py315.outputs.python-path }}
           PY315T: ${{ steps.py315t.outputs.python-path }}
         run: |
-          PYTHONPATH=native/native-bin/windows-arm64t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15):', mm_core.api_version(), mm_core.core_version())"
-          PYTHONPATH=native/native-bin/windows-arm64t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/windows-arm64t "$PY315" -c "import mm_core; print('abi3t import OK (GIL 3.15):', mm_core.api_version(), mm_core.core_version())"
+          PYTHONPATH=native/bin/windows-arm64t "$PY315T" -c "import sys, mm_core; assert not sys._is_gil_enabled(); print('abi3t import OK (3.15t):', mm_core.api_version(), mm_core.core_version())"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-bin-windows-arm64
-          # Verification-only, 7 days — see the native-bin-linux upload.
+          name: bin-windows-arm64
+          # Verification-only, 7 days — see the bin-linux upload.
           retention-days: 7
           path: |
-            native/native-bin/windows-arm64/mm_core.pyd
-            native/native-bin/windows-arm64t/mm_core.pyd
+            native/bin/windows-arm64/mm_core.pyd
+            native/bin/windows-arm64t/mm_core.pyd
 
   abi3-import:
     timeout-minutes: 60
@@ -900,12 +900,22 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: native-bin-linux
-          path: native-bin
+          name: bin-linux
+          path: bin
 
       - name: Import the stable-ABI artifact for this flavour
+        env:
+          # The cell's claim is "THIS flavour of CPython loads THIS artifact".
+          # An abi3t binary loads on BOTH 3.15 builds, so a free-threaded cell
+          # that silently received a GIL interpreter would import just fine
+          # and its load-table column would stay unproven. Assert the flavour
+          # instead of only printing it — the build jobs' dual-flavour smokes
+          # already do exactly that.
+          # template-injection hardening (zizmor): matrix value via env binding.
+          EXPECT_FREE_THREADED: ${{ matrix.freethreaded }}
         run: |
-          PYTHONPATH=native-bin/${{ matrix.tag }} python - <<'PY'
+          PYTHONPATH=bin/${{ matrix.tag }} python - <<'PY'
+          import os
           import sys
           import mm_core
 
@@ -916,6 +926,8 @@ jobs:
               for n in ("webp_decode", "webp_decode_animation", "webp_encode", "webp_encode_animation")
           )
           gil = sys._is_gil_enabled() if hasattr(sys, "_is_gil_enabled") else True
+          expect_ft = os.environ["EXPECT_FREE_THREADED"] == "true"
+          assert (not gil) == expect_ft, f"cell wants free-threaded={expect_ft}, interpreter has gil_enabled={gil}"
           print(f"import OK on CPython {sys.version.split()[0]} (gil_enabled={gil}): {mm_core.core_version()}")
           PY
 
@@ -956,8 +968,8 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: native-bin-windows-arm64
-          path: native-bin
+          name: bin-windows-arm64
+          path: bin
 
       - name: Assert the interpreter is native ARM64 (never x64 emulation)
         shell: bash
@@ -1002,8 +1014,18 @@ jobs:
           PY
 
       - name: Import the stable-ABI artifact for this flavour
+        env:
+          # The cell's claim is "THIS flavour of CPython loads THIS artifact".
+          # An abi3t binary loads on BOTH 3.15 builds, so a free-threaded cell
+          # that silently received a GIL interpreter would import just fine
+          # and its load-table column would stay unproven. Assert the flavour
+          # instead of only printing it — the build jobs' dual-flavour smokes
+          # already do exactly that.
+          # template-injection hardening (zizmor): matrix value via env binding.
+          EXPECT_FREE_THREADED: ${{ matrix.freethreaded }}
         run: |
-          PYTHONPATH=native-bin/${{ matrix.tag }} python - <<'PY'
+          PYTHONPATH=bin/${{ matrix.tag }} python - <<'PY'
+          import os
           import sys
           import mm_core
 
@@ -1014,6 +1036,8 @@ jobs:
               for n in ("webp_decode", "webp_decode_animation", "webp_encode", "webp_encode_animation")
           )
           gil = sys._is_gil_enabled() if hasattr(sys, "_is_gil_enabled") else True
+          expect_ft = os.environ["EXPECT_FREE_THREADED"] == "true"
+          assert (not gil) == expect_ft, f"cell wants free-threaded={expect_ft}, interpreter has gil_enabled={gil}"
           print(f"import OK on CPython {sys.version.split()[0]} (gil_enabled={gil}): {mm_core.core_version()}")
           PY
 
@@ -1036,19 +1060,22 @@ jobs:
     # green. The measured total is recorded in the job summary on EVERY run
     # (the trend is tracked as a follow-up). The old 20 MB hard total is physically
     # unreachable with 8 binaries (the 4 abi3 ones alone measured 18.1 MB).
-    # CURRENT REALITY (measured, run 46445656066): the ten binaries total
-    # 43,761,800 B, i.e. the 40 MB guideline is exceeded by 1,818,760 B (~4 %).
-    # The ARM64 pair added 6,932,480 B. The guideline stays advisory and the
-    # per-binary 5 MB gate (all ten pass) remains the enforced limit; this note
-    # exists so the overage is never silently ignored (user decision
-    # 2026-10-03 keeps it non-blocking, docs state the measured value).
+    # CURRENT REALITY (the main publish set 602ad96, measured with git ls-tree):
+    # the ten binaries total 43,775,112 B, i.e. the 40 MB guideline is exceeded
+    # by 1,832,072 B (~4 %). The ARM64 pair contributes ~6.93 MB of it. The
+    # total drifts by up to a few kB per rebuild (the commit stamp ships inside
+    # core_version; run 46445656066 measured 43,761,800 B — MEMO). The
+    # guideline stays advisory and the per-binary 5 MB gate (all ten pass)
+    # remains the enforced limit; this note exists so the overage is never
+    # silently ignored (user decision 2026-10-03 keeps it non-blocking, docs
+    # state the measured value).
     runs-on: ubuntu-latest
     needs:
       [native-build-linux, native-build-macos, native-build-windows, native-build-windows-arm64]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: native-bin-*
+          pattern: bin-*
           path: artifacts
           merge-multiple: true
 
@@ -1058,6 +1085,7 @@ jobs:
           found=0
           while IFS= read -r f; do
             size=$(stat -c %s "$f")
+            if [ "$size" -eq 0 ]; then echo "EMPTY ARTIFACT: $f"; exit 1; fi
             budget=5242880
             magic=$(od -An -tx1 -N4 "$f" | tr -d ' ')
             case "$magic" in
@@ -1087,14 +1115,14 @@ jobs:
             if [ "$hits" -ne 1 ]; then echo "expected exactly one $tag/$name, found $hits"; exit 1; fi
           done
           {
-            echo "## native-bin size report"
+            echo "## bin size report"
             echo ""
             echo "binaries: **$found** (shape contract: 10) — total: **$total bytes** (guideline: <= 40 MB)"
           } >> "$GITHUB_STEP_SUMMARY"
           guideline=41943040
           if [ "$total" -gt "$guideline" ]; then
             over=$(( (total - guideline) * 100 / guideline ))
-            echo "::warning::native-bin total ${total} B exceeds the 40 MB guideline by ${over}% (advisory, non-blocking)"
+            echo "::warning::bin total ${total} B exceeds the 40 MB guideline by ${over}% (advisory, non-blocking)"
             echo "**OVER GUIDELINE** (> 40 MB by ${over}%) — advisory only; the per-binary budgets above are the hard gates." >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -1119,33 +1147,33 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            artifact: native-bin-linux
+            artifact: bin-linux
             tag: linux-x86_64
             python-version: "3.12"
           - os: windows-latest
-            artifact: native-bin-windows
+            artifact: bin-windows
             tag: windows-x86_64
             python-version: "3.12"
           - os: windows-11-vs2026-arm
-            artifact: native-bin-windows-arm64
+            artifact: bin-windows-arm64
             tag: windows-arm64
             python-version: "3.12"
             arch: arm64
           # The free-threaded soak on ARM64: the FULL suite under 3.15t
           # against the windows-arm64t abi3t artifact.
           - os: windows-11-vs2026-arm
-            artifact: native-bin-windows-arm64
+            artifact: bin-windows-arm64
             tag: windows-arm64t
             python-version: "3.15"
             freethreaded: true
             arch: arm64
           - os: macos-latest
-            artifact: native-bin-macos
+            artifact: bin-macos
             tag: macos-universal2
             python-version: "3.12"
           # The free-threaded soak cell: the FULL pytest
           # suite under 3.15t against the abi3t artifact. The native pipeline
-          # tests load native-bin/linux-x86_64t through the REAL loader (the
+          # tests load bin/linux-x86_64t through the REAL loader (the
           # loader's flavour detection routes 3.15t to the <tag>t directory),
           # so this cell is the mechanical proof of mm_core's no-GIL
           # concurrency posture. ubuntu-only in v1: the torch/official interoperability gate/
@@ -1154,7 +1182,7 @@ jobs:
           # smokes + the abi3t cells of abi3-import. The 3.15 stable decision settled 2026-10-13:
           # the 3.15 final is in the runner manifest.
           - os: ubuntu-latest
-            artifact: native-bin-linux
+            artifact: bin-linux
             tag: linux-x86_64t
             python-version: "3.15"
             freethreaded: true
@@ -1188,15 +1216,15 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.artifact }}
-          path: native/native-bin/_staging
+          path: native/bin/_staging
 
       # upload-artifact stores files relative to the least-common ancestor of
       # the uploaded paths: the linux artifact (two tag dirs) keeps its <tag>/
       # nesting, while the single-file windows/macos artifacts land BARE. The
-      # loader only accepts native-bin/<tag>/mm_core.*, so normalize both
-      # shapes here — the publish-native-bin job solves the same LCA problem
+      # loader only accepts bin/<tag>/mm_core.*, so normalize both
+      # shapes here — the publish-bin job solves the same LCA problem
       # by classifying content instead. On main/PR runs the checkout may
-      # ALREADY carry committed <tag>/ binaries (publish-native-bin), so merge
+      # ALREADY carry committed <tag>/ binaries (publish-bin), so merge
       # FILES into the tag dirs and let the fresh artifact win (this cell must
       # test what THIS run built, exactly like on dev): moving whole
       # directories fails against the non-empty committed ones (run #98:
@@ -1205,8 +1233,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd native/native-bin
+          cd native/bin
           shopt -s nullglob dotglob
+          case "${{ matrix.tag }}" in
+            windows-x86_64 | windows-x86_64t | windows-arm64 | windows-arm64t) need="mm_core.pyd" ;;
+            *t) need="mm_core.abi3t.so" ;;
+            *) need="mm_core.abi3.so" ;;
+          esac
+          # The cell must test what THIS run built. On main/PR checkouts the
+          # tag directory ALREADY holds the committed binary of the previous
+          # release, which would satisfy the presence check below even if this
+          # run's artifact never carried the cell's flavour. Drop the checkout's
+          # copy first: a staging shortfall is then a red job, never a green run
+          # against stale bytes.
+          rm -f "${{ matrix.tag }}/$need"
           for entry in _staging/*; do
             if [ -d "$entry" ]; then
               tag="$(basename "$entry")"
@@ -1218,12 +1258,7 @@ jobs:
             fi
           done
           rm -rf _staging
-          case "${{ matrix.tag }}" in
-            windows-x86_64 | windows-x86_64t | windows-arm64 | windows-arm64t) need="mm_core.pyd" ;;
-            *t) need="mm_core.abi3t.so" ;;
-            *) need="mm_core.abi3.so" ;;
-          esac
-          [ -f "${{ matrix.tag }}/$need" ] || { echo "staging failed: ${{ matrix.tag }}/$need missing"; exit 1; }
+          [ -s "${{ matrix.tag }}/$need" ] || { echo "staging failed: ${{ matrix.tag }}/$need missing or empty"; exit 1; }
           ls -l "${{ matrix.tag }}"
 
       # Loud guard: an integration cell must NEVER run without a loadable
@@ -1233,7 +1268,7 @@ jobs:
       - name: Import smoke (the staged artifact must load in this cell)
         shell: bash
         run: |
-          PYTHONPATH="native/native-bin/${{ matrix.tag }}" \
+          PYTHONPATH="native/bin/${{ matrix.tag }}" \
             python -c "import mm_core; print('integration import OK:', mm_core.api_version(), mm_core.core_version())"
 
       # The ARM64 cells claim "the aarch64 artifacts run on a real ARM64
@@ -1339,10 +1374,36 @@ jobs:
           npm init -y >/dev/null
           npm install --no-audit --no-fund --silent typescript@6.0.3 >/dev/null
           cd "$GITHUB_WORKSPACE"
+          # The report path is an env binding so the fail-closed assertion
+          # below provably reads the SAME file the bench wrote (and so the
+          # workflow-contract test can execute the assertion portably).
+          export CROSSCHECK_JSON=/tmp/front_render_crosscheck.json
           MMNEO_TSC=/tmp/mmneo-tsc/node_modules/typescript/bin/tsc \
             node scripts/bench/front/render-bench.mjs --cross-check \
             --models 1500 --keystrokes 40 --moe-layers 12 --moe-experts 8 \
-            --json-out /tmp/front_render_crosscheck.json
+            --json-out "$CROSSCHECK_JSON"
+          # Fail-closed against SILENT SKIPS: render-bench treats a cross-check
+          # that did NOT run as a non-failure (gates.rustJsTreeIdentical = null;
+          # "a skip is never a failure" is the documented semantics for local
+          # machines without a native binary), so a skip or a crash inside
+          # cross_check.py used to pass this leg while the gate never ran —
+          # the same silent-disable family the `if:` bindings guard against.
+          # THIS cell always carries the staged artifact (the staging step and
+          # the import smoke above proved it loads), so here the cross-check
+          # MUST have run and reported identical payloads.
+          python3 - <<'PY'
+          import json, os
+
+          with open(os.environ["CROSSCHECK_JSON"]) as fh:
+              report = json.load(fh)
+          identical = report["gates"]["rustJsTreeIdentical"]
+          if identical is not True:
+              raise SystemExit(
+                  "BUG: the Rust<->TS tensor-tree cross-check did not run or did not pass: "
+                  f"{report['tensorTree']['crossCheck']}"
+              )
+          print("tensor-tree cross-check: ran, payloads identical")
+          PY
 
       # Official interoperability gate: Neo(Rust) compress → official decompress, official
       # compress → Neo decompress, and per-tensor blob parity — against the
@@ -1451,7 +1512,7 @@ jobs:
     #               not block unrelated pushes). The verdict statistic was
     #               min until run #108: min-of-N compares whichever unlucky
     #               round each side drew and flipped PASS (#107) -> NOT MET
-    #               (#108) on an unchanged steady-state reality — BENCH §13.6.
+    #               (#108) on an unchanged steady-state reality — BENCH
     # Triggers: workflow_dispatch, or a push whose HEAD commit message carries
     # the [pgo-measure] marker — the marker exists because the session PAT
     # cannot dispatch (403 — insufficient Actions permission); it gives the same
@@ -1550,10 +1611,10 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/ab/baseline" "$RUNNER_TEMP/ab/pgo"
           ./scripts/build-native.sh --target linux-x86_64 --size-gate
-          cp native/native-bin/linux-x86_64/mm_core.abi3.so "$RUNNER_TEMP/ab/baseline/"
+          cp native/bin/linux-x86_64/mm_core.abi3.so "$RUNNER_TEMP/ab/baseline/"
           ./scripts/build-native.sh --target linux-x86_64 --size-gate \
             --pgo "$RUNNER_TEMP/pgo-prof/merged.profdata" 2>&1 | tee "$RUNNER_TEMP/pgo-build.log"
-          cp native/native-bin/linux-x86_64/mm_core.abi3.so "$RUNNER_TEMP/ab/pgo/"
+          cp native/bin/linux-x86_64/mm_core.abi3.so "$RUNNER_TEMP/ab/pgo/"
 
       # 5/6 — profile-check (hard): the profile must actually have been applied.
       # RECALIBRATED on run #106 evidence: under the shipping
@@ -1611,7 +1672,7 @@ jobs:
           # larger than the effect. Run #108 added the second half of the
           # lesson: the per-round table is also what EXONERATES a bad min
           # ratio (compress min x0.7575 came from one noise-degraded round
-          # on each side, not from a regression) — BENCH §13.6.
+          # on each side, not from a regression) — BENCH
           names = list(wl)
           hdr = "| round | side | " + " | ".join(names) + " |"
           sep = "| --- | --- | " + " | ".join("---" for _ in names) + " |"
@@ -1641,7 +1702,7 @@ jobs:
           # PGO rounds still lost to the faster half of the baseline rounds.
           slow = {k: v["ratioMed"] for k, v in wl.items() if v["ratioMed"] is not None and v["ratioMed"] < 0.95}
           if slow:
-              print(f"\n**REGRESSION WATCH**: slower under PGO (median): {slow} — check the train weighting; see BENCH §13")
+              print(f"\n**REGRESSION WATCH**: slower under PGO (median): {slow} — check the train weighting; see BENCH")
           print(f"\nenv: {data['env']}")
           PY
           base_size=$(stat -c %s "$RUNNER_TEMP/ab/baseline/mm_core.abi3.so")
@@ -1661,10 +1722,10 @@ jobs:
             ${{ runner.temp }}/pgo-build.log
           if-no-files-found: error
 
-  publish-native-bin:
+  publish-bin:
     # the prebuilt distribution (the prebuilt distribution): on `main` pushes, commit the
     # ten freshly built platform binaries (5 abi3 + 5 abi3t) back into
-    # native/native-bin/ so a fresh clone runs the ZipNN
+    # native/bin/ so a fresh clone runs the ZipNN
     # engine with NO compiler, NO pip and NO network. dev/PR runs never
     # publish (their artifacts are verification only); release tags ship
     # whatever main already carries. The push uses the default GITHUB_TOKEN
@@ -1672,8 +1733,17 @@ jobs:
     # token-created commits, so this cannot loop.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Do not write to main until the same run's artifact checks have passed.
+    # The build jobs alone cannot prove the downloaded set or its integration.
     needs:
-      [native-build-linux, native-build-macos, native-build-windows, native-build-windows-arm64]
+      - native-build-linux
+      - native-build-macos
+      - native-build-windows
+      - native-build-windows-arm64
+      - size-budget
+      - integration
+      - abi3-import
+      - abi3-import-windows-arm64
     permissions:
       contents: write
     timeout-minutes: 30
@@ -1682,7 +1752,7 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: native-bin-*
+          pattern: bin-*
           path: artifacts
           merge-multiple: true
 
@@ -1698,7 +1768,7 @@ jobs:
       # directory tag can tell them apart (a mis-staged pair would ship the
       # abi3 binary to free-threaded users, whose interpreters reject it at
       # load).
-      - name: Stage the ten platform binaries into native/native-bin/
+      - name: Stage the ten platform binaries into native/bin/
         run: |
           python3 - <<'PY'
           import pathlib, shutil, sys
@@ -1750,7 +1820,7 @@ jobs:
           if missing:
               sys.exit(f"missing platform binaries: {missing}")
           for tag, name in targets.items():
-              out = pathlib.Path("native/native-bin") / tag
+              out = pathlib.Path("native/bin") / tag
               out.mkdir(parents=True, exist_ok=True)
               shutil.copyfile(found[tag], out / name)
               print(f"staged {found[tag]} -> {out / name} ({(out / name).stat().st_size} bytes)")
@@ -1759,16 +1829,16 @@ jobs:
       - name: Verify all ten platform binaries are staged in the worktree
         run: |
           set -euo pipefail
-          for f in native/native-bin/linux-x86_64/mm_core.abi3.so \
-                   native/native-bin/linux-aarch64/mm_core.abi3.so \
-                   native/native-bin/macos-universal2/mm_core.abi3.so \
-                   native/native-bin/windows-x86_64/mm_core.pyd \
-                   native/native-bin/windows-arm64/mm_core.pyd \
-                   native/native-bin/linux-x86_64t/mm_core.abi3t.so \
-                   native/native-bin/linux-aarch64t/mm_core.abi3t.so \
-                   native/native-bin/macos-universal2t/mm_core.abi3t.so \
-                   native/native-bin/windows-x86_64t/mm_core.pyd \
-                   native/native-bin/windows-arm64t/mm_core.pyd; do
+          for f in native/bin/linux-x86_64/mm_core.abi3.so \
+                   native/bin/linux-aarch64/mm_core.abi3.so \
+                   native/bin/macos-universal2/mm_core.abi3.so \
+                   native/bin/windows-x86_64/mm_core.pyd \
+                   native/bin/windows-arm64/mm_core.pyd \
+                   native/bin/linux-x86_64t/mm_core.abi3t.so \
+                   native/bin/linux-aarch64t/mm_core.abi3t.so \
+                   native/bin/macos-universal2t/mm_core.abi3t.so \
+                   native/bin/windows-x86_64t/mm_core.pyd \
+                   native/bin/windows-arm64t/mm_core.pyd; do
             test -s "$f" || { echo "BUG: $f is missing or empty"; exit 1; }
           done
 
@@ -1780,13 +1850,13 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f native/native-bin
+          git add -f native/bin
           if git diff --cached --quiet; then
-            echo "native-bin is byte-identical to HEAD - nothing to commit"
+            echo "bin is byte-identical to HEAD - nothing to commit"
           else
-            git commit -m "chore(native-bin): rebuild the prebuilt mm_core artifacts from ${GITHUB_SHA::7}
+            git commit -m "chore(bin): rebuild the prebuilt mm_core artifacts from ${GITHUB_SHA::7}
 
-          Generated by the publish-native-bin job (the prebuilt distribution):
+          Generated by the publish-bin job (the prebuilt distribution):
           the ten platform binaries (linux x86_64/aarch64 glibc>=2.28,
           macos universal2, windows x86_64 + arm64 — each as abi3 AND, for
           free-threaded CPython 3.15+, abi3t) that a

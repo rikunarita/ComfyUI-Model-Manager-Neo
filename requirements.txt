@@ -6,7 +6,7 @@
 # equality mechanically.
 #
 # The ZipNN engine needs no pip package: it is the prebuilt Rust core under
-# native/native-bin/ (the prebuilt distribution - no compiler, no pip, no network).
+# native/bin/ (the prebuilt distribution - no compiler, no pip, no network).
 markdownify>=0.14.0
 huggingface_hub>=1.32.0
 hf_xet>=1.5.2,<2.0.0

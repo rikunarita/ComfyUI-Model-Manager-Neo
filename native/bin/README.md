@@ -1,4 +1,4 @@
-# `native-bin/` — 配布用プリビルド ネイティブコア（唯一の供給経路）
+# `bin/` — 配布用プリビルド ネイティブコア（唯一の供給経路）
 
 `py/native.py` が **sys.path に追加して import するだけ** のプリビルド
 `mm_core` 拡張モジュールを置くディレクトリです（コンパイル不要・pip 不要・
@@ -11,7 +11,7 @@ ZipNN 系は明確なエラー、読み取り系は Python フォールバック
 ## レイアウトと命名
 
 ```
-native-bin/
+bin/
 ├─ linux-x86_64/mm_core.abi3.so        # glibc >= 2.28（Debian 10 / Ubuntu 20.04+）
 ├─ linux-aarch64/mm_core.abi3.so       # glibc >= 2.28
 ├─ macos-universal2/mm_core.abi3.so    # x86_64 + arm64（lipo 済み fat binary）
@@ -59,25 +59,29 @@ native-bin/
 - サイズ予算: **1 バイナリ ≤ 5 MB = ハード上限**（macOS universal2 は
   per‑arch スライス判定・fat ファイルは ≤ 10 MB）、**10 本合計 ≤ 40 MB =
   目安**（超過は warning のみで run はブロックしない）。現行の出荷構成は
-  **43,761,800 B（約 41.7 MiB）で目安を約 1.82 MB 超過**しています
-  （内訳は native.yml `size-budget` の job summary。最大の要因は macOS
-  universal2 fat 2 本 = 各 6,763,312 / 6,763,536 B。ハード上限は全て緑）。
+  **43,775,112 B（約 41.7 MiB）で目安を約 1.83 MB 超過**しています
+  （main の publish 集合 `602ad96` = PR #141 マージ後の再ビルドを
+  `git ls-tree` で実測。合計は再ビルド毎に数 kB 動きます — commit 刻印が
+  core_version に埋め込まれるため（Agent/MEMO.md）。内訳は native.yml
+  `size-budget` の job summary。最大の要因は macOS universal2 fat 2 本 =
+  各 6,763,312 / 6,763,536 B。ハード上限は全て緑）。
   CI の `size-budget` ジョブが毎 run でゲートし、10 本すべての存在
   （5 abi3 + 5 abi3t の形状契約）も検査します（FAT_MAGIC を content 判定
   するためディレクトリ断片が失われても堅牢）。
 - `.gitignore` は `*.so` を無視したままです（**dev/PR ワークツリーでローカルの
-  debug ビルドを誤コミットしないため**）。main では `publish-native-bin` ジョブが
+  debug ビルドを誤コミットしないため**）。main では `publish-bin` ジョブが
   release 成果物を `git add -f` で強制追加します — 一度追跡されれば clone に
   含まれるため、「新規 clone がコンパイラ・pip・ネットワークなしで動作する」要件は
   gitignore と両立します。
 
 ## バイナリの生成と更新（CI）
 
-`native.yml` の `publish-native-bin` ジョブが **main への push 時のみ**、
+`native.yml` の `publish-bin` ジョブが **main への push 時のみ**、
 4 ビルドジョブ（linux = zigbuild glibc 2.28 床 / macOS = maturin universal2 +
 lipo / windows = MSVC x86_64 / windows-arm64 = MSVC ARM64（windows-11-vs2026-arm）。
-各ジョブが GIL/フリースレッド両 flavour を生成）の成果物 10 本をこの
-ディレクトリへステージし、差分があるときだけコミット＆プッシュします
+各ジョブが GIL/フリースレッド両 flavour を生成）の成果物 10 本を、
+同じ run の `size-budget`、`integration`、両 ABI import 行列が成功した後に
+このディレクトリへステージし、差分があるときだけコミット＆プッシュします
 （GITHUB_TOKEN・contents: write。トークン由来のコミットは Actions を
 再トリガーしないためループしません）。ステージングは
 **ディレクトリタグ優先**（upload は `<tag>/` 構造を保持）、content 分類
@@ -114,5 +118,5 @@ bench cross-check が release と同一結果）:
 
 ```bash
 cd native && CARGO_BUILD_JOBS=1 cargo build -p mm-core
-cp target/debug/libmm_core.so native-bin/linux-x86_64/mm_core.abi3.so
+cp target/debug/libmm_core.so bin/linux-x86_64/mm_core.abi3.so
 ```

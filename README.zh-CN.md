@@ -56,7 +56,7 @@
 
 [English](README.md) · [日本語](README.ja.md) · **简体中文** · [繁體中文](README.zh-TW.md)
 
-![概览动画](demo-assets/hero.webm)
+![概览动画](assets/demo/hero.webm)
 
 </div>
 
@@ -115,7 +115,7 @@
 
 **2. 刷新与增强**
 
-- <img src="https://api.iconify.design/lucide/layers.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **玻璃拟态 UI** —— 半透明、带模糊与层次感的界面，自动跟随 ComfyUI 自身的
+- <img src="https://api.iconify.design/lucide/layers.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Liquid Glass UI** —— 在半透明表面上叠加极薄的折射边缘、分层高光与克制的动效，自动跟随 ComfyUI 自身的
   浅色/深色配色。
 - <img src="https://api.iconify.design/lucide/puzzle.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Reka-UI 全面刷新** —— PrimeVue 依赖已替换为轻量、无样式的 **[reka-ui]**
   原语、**Tailwind CSS v4** 与 **[Lucide]** 图标：一套读得懂、改得动的
@@ -140,14 +140,14 @@
 
 ### 1. 平铺「模型」视图 —— 搜索、排序与网格大小调整
 
-![平铺模型网格](demo-assets/view-flat.avif)
+![平铺模型网格](assets/demo/view-flat.avif)
 
 **平铺**布局下的管理器窗口：玻璃质感模型卡片组成的网格（带预览、类型与
 大小标签）、搜索栏，以及类型 / 排序 / 卡片尺寸选择器。
 
 ### 2. 文件夹（资源管理器）视图 —— 浏览目录树
 
-![文件夹资源管理器视图](demo-assets/view-folders.avif)
+![文件夹资源管理器视图](assets/demo/view-folders.avif)
 
 **文件夹**布局的第一层，带面包屑路径，以及悬停时会轻轻浮起的淡绿松石
 玻璃文件夹卡片。
@@ -156,22 +156,22 @@
 
 |                                                                   |                                                                           |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| ![模型信息](demo-assets/model-info.avif)                          | ![编辑模式](demo-assets/model-edit.avif)                                  |
+| ![模型信息](assets/demo/model-info.avif)                          | ![编辑模式](assets/demo/model-edit.avif)                                  |
 | _模型信息：预览、基础信息表、Description 与 Information 标签页。_ | _编辑模式：类型下拉框、文件夹选择按钮、接受 `folder/name` 前缀的文件名。_ |
 
 |                                                                  |                                                                               |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| ![Hugging Face 上传](demo-assets/hf-upload.avif)                 | ![日语界面](demo-assets/ja-model-info.avif)                                   |
+| ![Hugging Face 上传](assets/demo/hf-upload.avif)                 | ![日语界面](assets/demo/ja-model-info.avif)                                   |
 | _上传到 Hugging Face 的第 3 步：仓库 ID、创建时私有、目标路径。_ | _同一窗口的**日语**界面 —— 内置完整的 English / 中文（简繁）/ 日本語语言包。_ |
 
 ### 4. 模型名搜索与 safetensors 张量树
 
 |                                                                                                |                                                                                          |
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| ![多平台搜索](demo-assets/search-columns.avif)                                                 | ![张量树](demo-assets/tensor-tree.avif)                                                  |
+| ![多平台搜索](assets/demo/search-columns.avif)                                                 | ![张量树](assets/demo/tensor-tree.avif)                                                  |
 | _一次查询、三个 hub：Hugging Face / ModelScope / Civitai 三列结果，带头像、下载数与深度链接。_ | _Information 标签页以可折叠的文件夹树渲染 safetensors 头部（Hugging Face 查看器风格）。_ |
 
-10 秒导览见 [`demo-assets/hero.webm`](demo-assets/hero.webm)。
+10 秒导览见 [`assets/demo/hero.webm`](assets/demo/hero.webm)。
 
 ---
 
@@ -209,7 +209,7 @@ comfy node install comfyui-model-manager-neo
 然后**重启 ComfyUI**。Python 依赖（`huggingface_hub`、`hf_xet`、
 `modelscope_hub`、`markdownify`）会在首次启动时自动安装。Web 打包产物
 预构建于 [`web/`](web)，Rust 核心预构建于
-[`native/native-bin/`](native/native-bin)，因此_运行_本扩展既不需要
+[`native/bin/`](native/bin)，因此_运行_本扩展既不需要
 Node.js 也不需要编译器 —— 一次普通的 `import` 即可加载核心（平台覆盖
 见[引擎表](#the-engine-a-prebuilt-pure-rust-core)）。
 
@@ -528,16 +528,16 @@ Stable ABI 风味一个，仅靠 `import` 加载：
 
 | 平台                            | 产物                                            | 要求                                                |
 | ------------------------------- | ----------------------------------------------- | --------------------------------------------------- |
-| Linux x86_64                    | `native-bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）           |
-| Linux aarch64                   | `native-bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                        |
-| macOS（Intel 与 Apple Silicon） | `native-bin/macos-universal2/mm_core.abi3.so`   | 单个 fat 二进制 —— Intel 10.12+ / Apple Silicon 11+ |
-| Windows x86_64                  | `native-bin/windows-x86_64/mm_core.pyd`         | MSVC 构建                                           |
-| Windows ARM64                   | `native-bin/windows-arm64/mm_core.pyd`          | MSVC 构建（ARM64）                                  |
-| Linux x86_64（自由线程）        | `native-bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28，自由线程 CPython 3.15+                |
-| Linux aarch64（自由线程）       | `native-bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28，自由线程 CPython 3.15+                |
-| macOS（自由线程）               | `native-bin/macos-universal2t/mm_core.abi3t.so` | 单个 fat 二进制，自由线程 CPython 3.15+             |
-| Windows x86_64（自由线程）      | `native-bin/windows-x86_64t/mm_core.pyd`        | MSVC 构建，自由线程 CPython 3.15+                   |
-| Windows ARM64（自由线程）       | `native-bin/windows-arm64t/mm_core.pyd`         | MSVC 构建（ARM64），自由线程 CPython 3.15+          |
+| Linux x86_64                    | `native/bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）           |
+| Linux aarch64                   | `native/bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                        |
+| macOS（Intel 与 Apple Silicon） | `native/bin/macos-universal2/mm_core.abi3.so`   | 单个 fat 二进制 —— Intel 10.12+ / Apple Silicon 11+ |
+| Windows x86_64                  | `native/bin/windows-x86_64/mm_core.pyd`         | MSVC 构建                                           |
+| Windows ARM64                   | `native/bin/windows-arm64/mm_core.pyd`          | MSVC 构建（ARM64）                                  |
+| Linux x86_64（自由线程）        | `native/bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28，自由线程 CPython 3.15+                |
+| Linux aarch64（自由线程）       | `native/bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28，自由线程 CPython 3.15+                |
+| macOS（自由线程）               | `native/bin/macos-universal2t/mm_core.abi3t.so` | 单个 fat 二进制，自由线程 CPython 3.15+             |
+| Windows x86_64（自由线程）      | `native/bin/windows-x86_64t/mm_core.pyd`        | MSVC 构建，自由线程 CPython 3.15+                   |
+| Windows ARM64（自由线程）       | `native/bin/windows-arm64t/mm_core.pyd`         | MSVC 构建（ARM64），自由线程 CPython 3.15+          |
 
 每个平台的一个二进制即可覆盖 **CPython 3.12 及以上**所有版本（Stable
 ABI、`abi3-py312` —— 已在 CI 中针对 3.12 与 3.14 实证）；自由线程构建则由
@@ -591,7 +591,7 @@ WebP 编解码使用 zenwebp（AGPL-3.0）—— 全文见
 本节按 GPL-3.0 许可证的要求明示 fork 的差异。比较基准为
 [`hayden-cn/ComfyUI-Model-Manager`](https://github.com/hayden-cn/ComfyUI-Model-Manager)
 **v2.8.5**。功能被保留并扩展；被_移除_的共有三样：PrimeVue 依赖本身、
-批量扫描功能，以及复制节点按钮 —— 见[被移除的功能](#removed-features)。
+批量扫描功能，、复制节点按钮和 UI 性能标记 —— 见[被移除的功能](#removed-features)。
 
 ### <img src="https://api.iconify.design/lucide/palette.svg?color=%23d946ef" width="26" height="26" align="middle" alt=""> 界面
 
@@ -600,7 +600,7 @@ WebP 编解码使用 zenwebp（AGPL-3.0）—— 全文见
 | 组件库         | PrimeVue 4                                                | **reka-ui**（无样式）+ shadcn-vue 风格封装                                                                                                                                                                           |
 | 样式           | Tailwind CSS v3 + PrimeVue 主题                           | 带作用域 `--mm-*` 设计令牌的 **Tailwind CSS v4**                                                                                                                                                                     |
 | 图标           | PrimeIcons                                                | 通过图标映射使用 **Lucide**（`@lucide/vue`）                                                                                                                                                                         |
-| 观感           | 标准 PrimeVue 表面                                        | **玻璃拟态**（模糊、层次、微交互），自动深色模式                                                                                                                                                                     |
+| 观感           | 标准 PrimeVue 表面                                        | **Liquid Glass**（模糊、层次、微交互），自动深色模式                                                                                                                                                                 |
 | 对话框         | PrimeVue `Dialog`/`ContextMenu`                           | reka-ui 对话框，逐对话框尺寸/位置、拖拽移动、带锚点的右键菜单                                                                                                                                                        |
 | 模型详情标签页 | Description + Metadata（原始 safetensors `__metadata__`） | Description + **Information**：解析笔记 YAML front-matter 的只读表格（作者、基础模型、哈希、格式与精度、模型平台、模型页链接、所有预览 URL，未知键原样列出），回退为原始 `__metadata__`，外加 safetensors **张量树** |
 | 语言           | English、中文                                             | English、中文（简体＋**繁體**）、**日本語**（完整语言包）                                                                                                                                                            |
@@ -696,6 +696,24 @@ flat config** + **Prettier** + **Stylelint 17**，Python 后端 **Ruff** +
 
 <a id="removed-feature"></a>
 
+### 按版本重新下载
+
+模型详情顶部栏的**刷新＋下载**组合按钮提供两种操作：
+
+- **重新下载最新版本**：获取仓库默认修订版本，保留当前类型、目录和文件名，
+  通过普通下载任务替换。
+- **检查版本 / 下载新版本**：Hugging Face / ModelScope 需要输入**完整的
+  40 位提交哈希**；CivitAI 则显示版本名称列表供选择。
+
+只有新文件下载并通过完整性检查后，才会移走现有模型、预览和说明。替换是
+原子的，失败时恢复原文件；任务创建后文件若被修改，则拒绝覆盖。进度显示在
+下载列表中。
+
+### UI 性能标记
+
+“记录 UI 性能标记”设置及其脚本已移除。开发者仍可运行无界面渲染基准，
+但不会在用户浏览器中记录标记。
+
 ### <img src="https://api.iconify.design/lucide/scan-search.svg?color=%23ef4444" width="26" height="26" align="middle" alt=""> 批量扫描
 
 **「批量扫描模型信息」** 功能已被移除，因为它是冗余的：模型详情窗口
@@ -785,7 +803,7 @@ Python 开发/测试环境（pytest、ruff、mypy、hub SDK、torch-CPU）由
 
 ```bash
 cd native && cargo build -p mm-core
-cp target/debug/libmm_core.so native-bin/linux-x86_64/mm_core.abi3.so   # 本平台的 tag
+cp target/debug/libmm_core.so native/bin/linux-x86_64/mm_core.abi3.so   # 本平台的 tag
 ```
 
 `scripts/build-native.sh --target <tag> --size-gate` 可复现随附的 release
@@ -874,7 +892,7 @@ Actions 配置本身）、**OSV-Scanner**（全部四个依赖面；PR 以新引
 ├─ native/                # Rust 工作区（GPL-3.0；归属见 native/NOTICE）
 │  ├─ crates/znn-codec/   #   ZipNN 格式核心 + scan/hash/header/webp（+ fuzz/）
 │  ├─ crates/mm-core/     #   PyO3 abi3 绑定（mm_core 模块）
-│  └─ native-bin/         #   按平台 tag 存放的预构建二进制（提交于 main）
+│  └─ bin/         #   按平台 tag 存放的预构建二进制（提交于 main）
 ├─ src/                   # Vue 3 前端
 │  ├─ components/         #   应用组件 + ui/（reka-ui 封装）
 │  ├─ hooks/              #   store、models、download、zipnn、upload、config 等

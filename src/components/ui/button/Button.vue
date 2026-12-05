@@ -11,7 +11,7 @@ export const buttonVariants = cva(
   // is NOT a valid Tailwind v4 utility (bare scale values are percentages) and
   // would silently compile to nothing, killing the press animation.
   // eslint-disable-next-line tailwindcss/no-unnecessary-arbitrary-value
-  "mm-transition inline-flex shrink-0 items-center justify-center gap-2 rounded-mm-ctl text-sm font-medium whitespace-nowrap focus-visible:ring-2 focus-visible:ring-mm-ring focus-visible:outline-none active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "mm-transition mm-liquid-control inline-flex shrink-0 items-center justify-center gap-2 rounded-mm-ctl text-sm font-medium whitespace-nowrap hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-mm-ring focus-visible:outline-none active:translate-y-0 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {

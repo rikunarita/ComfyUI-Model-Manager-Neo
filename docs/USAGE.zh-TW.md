@@ -54,7 +54,7 @@ comfy node install comfyui-model-manager-neo
 
 然後**重啟 ComfyUI**。Python 相依（`huggingface_hub`、`hf_xet`、
 `modelscope_hub`、`markdownify`）會在首次啟動時自動安裝。Web 打包產物已預建置並附帶在 `web/`，
-Rust 核心已預建置並附帶在 `native/native-bin/`，因此**執行本擴充套件既不需要
+Rust 核心已預建置並附帶在 `native/bin/`，因此**執行本擴充套件既不需要
 Node.js 也不需要編譯器** —— 覆蓋的平台見[引擎](#the-engine)一節。
 
 ## 2. 開啟管理器
@@ -93,7 +93,7 @@ Node.js 也不需要編譯器** —— 覆蓋的平台見[引擎](#the-engine)�
 - **卡片尺寸** —— Extra Large / Large / Medium / Small，或**自定義尺寸**
   （頻寬/高滑桿的對話方塊，持久化儲存在 ComfyUI 設定中）。
 
-![平鋪佈局](../demo-assets/view-flat.avif)
+![平鋪佈局](../assets/demo/view-flat.avif)
 
 ### 資料夾佈局
 
@@ -102,7 +102,7 @@ Node.js 也不需要編譯器** —— 覆蓋的平台見[引擎](#the-engine)�
 右鍵模型彈出上下文選單（**開啟**）。視窗變窄時，中間層級先省略號化，
 工具列改為縱向堆疊 —— 與平鋪檢視相同的響應式規則 —— 控制元件永遠不會被裁掉。
 
-![資料夾佈局](../demo-assets/view-folders.avif)
+![資料夾佈局](../assets/demo/view-folders.avif)
 
 搜尋框旁邊的一行提供**新增資料夾**（資料夾加號圖示）：輸入任意名稱，
 資料夾就會建立在你正在瀏覽的目錄內（以 `_ZNN` / `_DeltaZNN` 結尾的名稱
@@ -148,11 +148,11 @@ Node.js 也不需要編譯器** —— 覆蓋的平台見[引擎](#the-engine)�
 
 衛生掃描把結果集中到一個對話方塊中，每個條目都經慣常的 Danger 確認後刪除：
 
-![衛生掃描](../demo-assets/hygiene-scan.avif)
+![衛生掃描](../assets/demo/hygiene-scan.avif)
 
 ## 5. 模型詳細與編輯
 
-![模型詳細](../demo-assets/model-info.avif)
+![模型詳細](../assets/demo/model-info.avif)
 
 視窗顯示預覽（有多個預覽時為輪播）、基本資訊表和兩個標籤頁。
 
@@ -191,7 +191,7 @@ Node.js 也不需要編譯器** —— 覆蓋的平台見[引擎](#the-engine)�
   超大資料夾會對葉子分頁，並提供明確的_全部顯示_操作。樹由 Rust 核心預先分組，
   因此即便數萬張量的 MoE 頭部也能立即開啟。
 
-  ![張量樹](../demo-assets/tensor-tree.avif)
+  ![張量樹](../assets/demo/tensor-tree.avif)
 
 - **開啟模型頁** —— 操作行中的按鈕（與卡片懸停列中的按鈕相同），
   只要筆記記錄了平台，就以來源站（Civitai、Hugging Face 或 ModelScope）的
@@ -207,17 +207,30 @@ Node.js 也不需要編譯器** —— 覆蓋的平台見[引擎](#the-engine)�
 未命中則報告找不到匹配的模型版本。查詢按檔案、按需進行 —— 永遠不會執行
 全庫掃描或雜湊。
 
+### 重新下載與版本選擇
+
+使用模型詳細頂部欄的**重新整理＋下載**組合按鈕：
+
+1. 選擇**重新下載最新版本**取得預設修訂版本，或選擇**檢查版本 / 下載新版本**
+   下載指定版本。
+2. Hugging Face / ModelScope 會顯示提交雜湊欄。必須輸入**完整的 40 位十六進位
+   字元**才能繼續；CivitAI 則顯示版本名稱清單。
+3. 確認替換後，下載清單會開啟並顯示進度。本機類型、目錄和檔名保持不變。
+
+只有新檔案下載成功後才會刪除舊模型。預覽和說明也會更新；失敗時復原
+原檔案。任務建立後被編輯過的檔案不會被覆寫。
+
 ### 編輯
 
 按**鉛筆**進入編輯模式（視窗變成表單）：
 
-![編輯模式](../demo-assets/model-edit.avif)
+![編輯模式](../assets/demo/model-edit.avif)
 
 - **Model Type** —— 下拉框只列出你的 ComfyUI 實際擁有資料夾的類型。
 - **Directory** —— 只讀欄位加**資料夾按鈕**，後者開啟一個巢狀的資料夾選擇
   對話方塊，包含每個基礎路徑與子資料夾的樹：
 
-  ![資料夾選擇器](../demo-assets/folder-picker.avif)
+  ![資料夾選擇器](../assets/demo/folder-picker.avif)
 
 - **檔名** —— 接受**資料夾字首**。輸入 `subfolder/my-model`，儲存時模型
   會被歸檔到 `…/models/unet/subfolder/`（缺失的資料夾會被建立）。
@@ -251,7 +264,7 @@ Node.js 也不需要編譯器** —— 覆蓋的平台見[引擎](#the-engine)�
 3. Civitai/HF 頁面會解析出一個或多個**版本**與**檔案**；在工具列選版本，
    在編輯器裡選檔案。
 
-   ![解析結果](../demo-assets/download-resolved.avif)
+   ![解析結果](../assets/demo/download-resolved.avif)
 
    版本行下方的編輯器**左側放預覽、右側放圖集條**，其下依次是檔案選擇 +
    下載、中繼資料編輯器和描述/資訊標籤頁，因此視窗較窄時也不會有內容
@@ -280,7 +293,7 @@ Enter 會（重新）執行名稱搜尋而不是解析過期的行。搜尋進�
 **設定 → Model Manager Neo → 搜尋**中隱藏平台、選擇各平台的**排序方式**
 （預設為 Hugging Face 趨勢、ModelScope 點贊、Civitai 評分最高）。
 
-![多平台搜尋](../demo-assets/search-columns.avif)
+![多平台搜尋](../assets/demo/search-columns.avif)
 
 ### 下載計劃與安全檢查
 
@@ -325,7 +338,7 @@ Enter 會（重新）執行名稱搜尋而不是解析過期的行。搜尋進�
 3. **選擇模型** —— 該類型的網格；選取後目標路徑會預填模型的相對路徑。
 4. **上傳**：
 
-   ![HF 上傳表單](../demo-assets/hf-upload.avif)
+   ![HF 上傳表單](../assets/demo/hf-upload.avif)
 
    - **儲存庫 ID** —— `username/repo-name`。
    - **儲存庫不存在時建立為私有** —— _僅在建立時_生效；已存在的儲存庫保持
@@ -345,7 +358,7 @@ Enter 會（重新）執行名稱搜尋而不是解析過期的行。搜尋進�
 | `雜湊中…` | 在原生核心中計算本地 SHA256（數 GB 的模型可能需要幾分鐘）；**尚未發出任何位元組** |
 | `上傳中…` | 實際傳輸，帶實時百分比                                                            |
 
-![HF 上傳進度](../demo-assets/hf-upload-progress.avif)
+![HF 上傳進度](../assets/demo/hf-upload-progress.avif)
 
 ### 完成時可能出現的提示
 
@@ -395,7 +408,7 @@ Enter 會（重新）執行名稱搜尋而不是解析過期的行。搜尋進�
 資料夾的左上角顯示圓形核取方塊；點選卡片變為勾選而不是開啟。選取任意一項後，
 視窗底部立即出現批次操作欄：
 
-![選擇模式](../demo-assets/selection-mode.avif)
+![選擇模式](../assets/demo/selection-mode.avif)
 
 - **加入工作流** —— 為每個選取的模型建立一個載入器節點；選取_資料夾_時，
   其內部的每個模型（遞迴）都會成為對象；
@@ -430,7 +443,7 @@ ZipNN 打包資料夾（`*_DeltaZNN`、舊式 `*_ZNN`）與普通資料夾永遠
 **壓縮後大小** / **佔原始大小百分比**三行（壓縮前大小在壓縮時已記錄進檔案
 中繼資料）。
 
-![已壓縮模型詳細](../demo-assets/compressed-model.avif)
+![已壓縮模型詳細](../assets/demo/compressed-model.avif)
 
 壓縮檔案遵循官方 ZipNN 佈局（`znn_compressed_vectors` 中繼資料、Huffman 壓縮
 張量 —— Rust 核心覆蓋**所有** safetensors dtype，見下文_dtype 覆蓋與互操作_），
@@ -461,21 +474,21 @@ Rust 核心壓縮 **safetensors 0.8 定義的每個 dtype**（全部 22 種）�
 <a id="the-engine"></a>
 
 **沒有安裝步驟。** 引擎是 Neo 自己的**純 Rust 核心**，以預建置二進位的形式
-附帶在儲存庫內（`native/native-bin/`），透過一次普通 `import` 載入 ——
+附帶在儲存庫內（`native/bin/`），透過一次普通 `import` 載入 ——
 在每個受支援的平台上都**無需 `pip install`、無需 C 編譯器、無需聯網**：
 
 | 平台                            | 產物                                            | 要求                                                      |
 | ------------------------------- | ----------------------------------------------- | --------------------------------------------------------- |
-| Linux x86_64                    | `native-bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）                 |
-| Linux aarch64                   | `native-bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                              |
-| macOS（Intel 與 Apple Silicon） | `native-bin/macos-universal2/mm_core.abi3.so`   | 單個 fat 二進位 —— Intel macOS 10.12+ / Apple Silicon 11+ |
-| Windows x86_64                  | `native-bin/windows-x86_64/mm_core.pyd`         | MSVC 建置                                                 |
-| Windows ARM64                   | `native-bin/windows-arm64/mm_core.pyd`          | MSVC 建置（ARM64）                                        |
-| Linux x86_64（自由執行緒）      | `native-bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28，自由執行緒 CPython 3.15+                    |
-| Linux aarch64（自由執行緒）     | `native-bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28，自由執行緒 CPython 3.15+                    |
-| macOS（自由執行緒）             | `native-bin/macos-universal2t/mm_core.abi3t.so` | 單個 fat 二進位，自由執行緒 CPython 3.15+                 |
-| Windows x86_64（自由執行緒）    | `native-bin/windows-x86_64t/mm_core.pyd`        | MSVC 建置，自由執行緒 CPython 3.15+                       |
-| Windows ARM64（自由執行緒）     | `native-bin/windows-arm64t/mm_core.pyd`         | MSVC 建置（ARM64），自由執行緒 CPython 3.15+              |
+| Linux x86_64                    | `native/bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）                 |
+| Linux aarch64                   | `native/bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                              |
+| macOS（Intel 與 Apple Silicon） | `native/bin/macos-universal2/mm_core.abi3.so`   | 單個 fat 二進位 —— Intel macOS 10.12+ / Apple Silicon 11+ |
+| Windows x86_64                  | `native/bin/windows-x86_64/mm_core.pyd`         | MSVC 建置                                                 |
+| Windows ARM64                   | `native/bin/windows-arm64/mm_core.pyd`          | MSVC 建置（ARM64）                                        |
+| Linux x86_64（自由執行緒）      | `native/bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28，自由執行緒 CPython 3.15+                    |
+| Linux aarch64（自由執行緒）     | `native/bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28，自由執行緒 CPython 3.15+                    |
+| macOS（自由執行緒）             | `native/bin/macos-universal2t/mm_core.abi3t.so` | 單個 fat 二進位，自由執行緒 CPython 3.15+                 |
+| Windows x86_64（自由執行緒）    | `native/bin/windows-x86_64t/mm_core.pyd`        | MSVC 建置，自由執行緒 CPython 3.15+                       |
+| Windows ARM64（自由執行緒）     | `native/bin/windows-arm64t/mm_core.pyd`         | MSVC 建置（ARM64），自由執行緒 CPython 3.15+              |
 
 每個平台一個二進位即支援 **CPython 3.12 及更新版本**（Python Stable ABI）；
 自由執行緒建置由 `<tag>t` 的 **abi3t** 二進位支援（CPython 3.15+、PEP 803），
@@ -514,7 +527,7 @@ CPython 透過 x64 模擬執行，使用 x86_64 二進位。
 基礎模型仍然存在，且增量檔案記錄了微調模型自己的 SHA-256，因此還原全程
 可驗證。
 
-![ZipNN 增量對話方塊](../demo-assets/zipnn-delta-dialog.avif)
+![ZipNN 增量對話方塊](../assets/demo/zipnn-delta-dialog.avif)
 
 ## 11. 設定
 
@@ -579,7 +592,7 @@ UI 跟隨 ComfyUI 的區域設定（**設定 → ComfyUI → Locale**），並�
 （`ja-JP` 等）按其基礎語言處理，Hant 文字系統標籤（`zh-Hant`、`zh-Hant-TW`
 等）選擇繁體中文包；其餘情況回退到 English。
 
-![日本語 UI](../demo-assets/ja-model-info.avif)
+![日本語 UI](../assets/demo/ja-model-info.avif)
 
 ## 13. 疑難排解
 
@@ -592,14 +605,14 @@ UI 跟隨 ComfyUI 的區域設定（**設定 → ComfyUI → Locale**），並�
 | 「Failed to update model: PathIndex …」     | 所選類型在這臺機器上沒有資料夾 —— 從下拉框中另選類型                                                                                                                                                              |
 | UI 沒有樣式 / 灰色方塊                      | 你看到的是過期的 `web/` 打包產物；用 `pnpm build` 重新建置（僅開發時需要）                                                                                                                                        |
 | 預覽顯示 NO PREVIEW                         | 模型沒有預覽檔案；在編輯模式中設定一張                                                                                                                                                                            |
-| ZipNN 報告「原生核心不可用: …」             | 訊息中帶有載入器給出的確切原因：平台不在[引擎表](#the-engine)之內，或 `native/native-bin/<tag>` 二進位缺失/損壞（重新克隆儲存庫）。瀏覽與下載不受影響，仍可正常使用                                               |
+| ZipNN 報告「原生核心不可用: …」             | 訊息中帶有載入器給出的確切原因：平台不在[引擎表](#the-engine)之內，或 `native/bin/<tag>` 二進位缺失/損壞（重新克隆儲存庫）。瀏覽與下載不受影響，仍可正常使用                                                      |
 | 自由執行緒 Python 3.13/3.14 上 ZipNN 不可用 | abi3t（自由執行緒 Stable ABI，PEP 803）僅從 CPython 3.15 起存在 —— 通知會準確顯示這一原因。請改用 GIL 建置（3.12+）或自由執行緒 3.15+；瀏覽與下載不受影響                                                         |
 | 動畫預覽失去了動畫                          | Rust 核心之前的版本儲存的預覽被凍結在第一幀；重新儲存預覽（編輯模式）會將其重編碼為動畫 WebP                                                                                                                      |
 
 ## Screenshots（截圖）
 
-本指南中的圖片以 AVIF 靜態圖形式位於 [`demo-assets/`](../demo-assets/)。
-README 頂部的導覽是 [`hero.webm`](../demo-assets/hero.webm)（幾乎無損的
+本指南中的圖片以 AVIF 靜態圖形式位於 [`assets/demo/`](../assets/demo/)。
+README 頂部的導覽是 [`hero.webm`](../assets/demo/hero.webm)（幾乎無損的
 錄影）。
 
 ---

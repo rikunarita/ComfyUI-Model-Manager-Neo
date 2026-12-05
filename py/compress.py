@@ -17,7 +17,7 @@ within the compatibility band.
 
 The prebuilt distribution removed the transition-era dual path: there is no vendored C core, no
 source build, no pip cascade and no ``MM_NATIVE`` switch any more. The prebuilt
-``mm_core`` under ``native/native-bin/<platform tag>/`` is the single engine;
+``mm_core`` under ``native/bin/<platform tag>/`` is the single engine;
 when it cannot load (an unsupported platform, a broken installation) the ZipNN
 routes fail with the loader's ``reason()`` — a clear, actionable message.
 """

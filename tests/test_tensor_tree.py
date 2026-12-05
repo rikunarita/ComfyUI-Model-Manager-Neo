@@ -47,7 +47,7 @@ def _reset_native_loader():
 def _require_native():
     native = _reset_native_loader()
     tag = native.platform_tag()
-    if tag is None or not (REPO_ROOT / "native" / "native-bin" / tag).is_dir():
+    if tag is None or not (REPO_ROOT / "native" / "bin" / tag).is_dir():
         pytest.skip("native binary not built (scripts/build-native.sh)")
     if not native.load():
         pytest.skip(f"native core unavailable: {native.reason()}")

@@ -58,7 +58,7 @@ extract it into `ComfyUI/custom_nodes/` and make sure the folder is named
 Then **restart ComfyUI**. The Python dependencies (`huggingface_hub`, `hf_xet`,
 `modelscope_hub`, `markdownify`) are installed automatically on first launch.
 The web bundle ships prebuilt in `web/` and the Rust core ships prebuilt in
-`native/native-bin/`, so **neither Node.js nor a compiler is required to run
+`native/bin/`, so **neither Node.js nor a compiler is required to run
 the extension** — see [The engine](#the-engine) for the covered platforms.
 
 ## 2. Opening the manager
@@ -101,7 +101,7 @@ A single grid of every model of every type, with a toolbar:
 - **Card size** — Extra Large / Large / Medium / Small, or **Custom Size**
   (a dialog with width/height sliders, persisted in ComfyUI settings).
 
-![flat layout](../demo-assets/view-flat.avif)
+![flat layout](../assets/demo/view-flat.avif)
 
 ### Folder layout
 
@@ -113,7 +113,7 @@ window narrows, intermediate crumbs are ellipsised first and the toolbar stacks
 vertically — the same responsive rule as the flat view — so controls are never
 clipped.
 
-![folder layout](../demo-assets/view-folders.avif)
+![folder layout](../assets/demo/view-folders.avif)
 
 The row next to the search box offers **Add Folder** (folder-plus icon): type
 any name and the folder is created inside the directory you are browsing
@@ -171,11 +171,11 @@ folders whose name starts with `.`).
 The hygiene scan collects its findings in a single dialog, each entry removable
 through the usual Danger confirmation:
 
-![hygiene scan](../demo-assets/hygiene-scan.avif)
+![hygiene scan](../assets/demo/hygiene-scan.avif)
 
 ## 5. Model detail & editing
 
-![model detail](../demo-assets/model-info.avif)
+![model detail](../assets/demo/model-info.avif)
 
 The window shows the preview (with a carousel when several previews exist), a
 base-info table, and two tabs.
@@ -225,7 +225,7 @@ base-info table, and two tabs.
   explicit _show all_ action. The tree is pre-grouped by the Rust core, so even
   MoE headers with tens of thousands of tensors open instantly.
 
-  ![tensor tree](../demo-assets/tensor-tree.avif)
+  ![tensor tree](../assets/demo/tensor-tree.avif)
 
 - **Open model page** — the button in the action row (and its counterpart in
   the card hover column) shows the logo of the source hub (Civitai, Hugging
@@ -244,17 +244,35 @@ download` command the official CLI prints on a hit (copyable with one click); a
 miss reports that no matching model version was found. The lookup is per-file
 and on demand — no library-wide scan or hashing ever runs.
 
+### Re-downloading and version selection
+
+Use the combined **refresh + download** button in the model-detail top bar:
+
+1. Choose **Re-download latest version** to resolve the hub's current default
+   revision, or **Check versions / download a version** for a pinned release.
+2. Hugging Face and ModelScope show a commit-hash field. Paste the full
+   **40 hexadecimal characters**; the action stays disabled until it is valid.
+   CivitAI shows a version-name list instead.
+3. Confirm the replacement. The task appears immediately in the Download List,
+   which opens for live progress. The local type, folder and file name do not
+   change.
+
+The old model is not deleted before the new transfer has completed successfully.
+Its previews and notes are replaced with the newly resolved sidecars. If the
+install fails, the previous set is restored; a file edited after task creation
+is never overwritten.
+
 ### Editing
 
 Press the **pencil** to enter edit mode (the window turns into a form):
 
-![edit mode](../demo-assets/model-edit.avif)
+![edit mode](../assets/demo/model-edit.avif)
 
 - **Model Type** — dropdown of the types your ComfyUI actually has folders for.
 - **Directory** — read-only field plus the **folder button**, which opens a
   nested folder-picker dialog with a tree of every base path and sub-folder:
 
-  ![folder picker](../demo-assets/folder-picker.avif)
+  ![folder picker](../assets/demo/folder-picker.avif)
 
 - **File name** — accepts a **folder prefix**. Typing `subfolder/my-model`
   files the model into `…/models/unet/subfolder/` on save (missing folders are
@@ -296,7 +314,7 @@ Open **Download List** from the header, then:
 3. Civitai/HF pages resolve to one or more **versions** and **files**; pick the
    version in the toolbar and the file in the editor.
 
-   ![resolved result](../demo-assets/download-resolved.avif)
+   ![resolved result](../assets/demo/download-resolved.avif)
 
    The editor below the version row places the **preview on the left and the
    gallery strip on the right**, with file pick + download, metadata editor and
@@ -335,7 +353,7 @@ hidden and each platform's **sort order** set in **Settings → Model
 Manager Neo → Search** (the defaults are Hugging Face trending, ModelScope
 likes and Civitai highest rated).
 
-![multi-platform search columns](../demo-assets/search-columns.avif)
+![multi-platform search columns](../assets/demo/search-columns.avif)
 
 ### Download plan & safety checks
 
@@ -387,7 +405,7 @@ Open **Upload to Hugging Face / ModelScope** from the header:
    destination path with the model's relative path.
 4. **Upload**:
 
-   ![hf upload form](../demo-assets/hf-upload.avif)
+   ![hf upload form](../assets/demo/hf-upload.avif)
 
    - **Repository ID** — `username/repo-name`.
    - **Create as private if the repository does not exist** — applies _only on
@@ -410,7 +428,7 @@ the current phase:
 | `Hashing…`   | the local SHA256 is computed in the native core (a multi-GB model can take minutes); **no bytes leave your machine yet** |
 | `Uploading…` | the real transfer, with live percentages                                                                                 |
 
-![hf upload progress](../demo-assets/hf-upload-progress.avif)
+![hf upload progress](../assets/demo/hf-upload-progress.avif)
 
 ### Messages you may see on completion
 
@@ -465,7 +483,7 @@ While it is on, every card and folder shows a round checkbox at its top-left;
 clicking a card ticks it instead of opening it. As soon as one item is selected
 a bulk bar appears at the bottom of the window:
 
-![selection mode](../demo-assets/selection-mode.avif)
+![selection mode](../assets/demo/selection-mode.avif)
 
 - **Add to workflow** — creates one loader node per selected model; selected
   _folders_ contribute every model inside them (recursively);
@@ -506,7 +524,7 @@ For a compressed model the info table also swaps its single _File Size_ row for
 **Original File Size** / **Compressed File Size** / **% of Original Size** (the
 pre-compression size is recorded in the file's metadata at compression time).
 
-![compressed model detail](../demo-assets/compressed-model.avif)
+![compressed model detail](../assets/demo/compressed-model.avif)
 
 Compressed files follow the official ZipNN layout (`znn_compressed_vectors`
 metadata, Huffman-compressed tensors — the Rust core covers **every**
@@ -544,22 +562,22 @@ across the whole tensor).
 <a id="the-engine"></a>
 
 **No installation step.** The engine is Neo's own **pure-Rust core**, shipped
-as prebuilt binaries inside the repository (`native/native-bin/`) and loaded by
+as prebuilt binaries inside the repository (`native/bin/`) and loaded by
 a plain `import` — **no `pip install`, no C compiler and no network access**,
 on every covered platform:
 
 | Platform                       | Artifact                                        | Requirements                                           |
 | ------------------------------ | ----------------------------------------------- | ------------------------------------------------------ |
-| Linux x86_64                   | `native-bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28 (Debian 10 / Ubuntu 20.04+)               |
-| Linux aarch64                  | `native-bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                           |
-| macOS (Intel & Apple Silicon)  | `native-bin/macos-universal2/mm_core.abi3.so`   | one fat binary — Intel macOS 10.12+, Apple Silicon 11+ |
-| Windows x86_64                 | `native-bin/windows-x86_64/mm_core.pyd`         | MSVC-built                                             |
-| Windows ARM64                  | `native-bin/windows-arm64/mm_core.pyd`          | MSVC-built (ARM64)                                     |
-| Linux x86_64 (free-threaded)   | `native-bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28 · free-threaded CPython 3.15+             |
-| Linux aarch64 (free-threaded)  | `native-bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28 · free-threaded CPython 3.15+             |
-| macOS (free-threaded)          | `native-bin/macos-universal2t/mm_core.abi3t.so` | one fat binary · free-threaded CPython 3.15+           |
-| Windows x86_64 (free-threaded) | `native-bin/windows-x86_64t/mm_core.pyd`        | MSVC-built · free-threaded CPython 3.15+               |
-| Windows ARM64 (free-threaded)  | `native-bin/windows-arm64t/mm_core.pyd`         | MSVC-built (ARM64) · free-threaded CPython 3.15+       |
+| Linux x86_64                   | `native/bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28 (Debian 10 / Ubuntu 20.04+)               |
+| Linux aarch64                  | `native/bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                           |
+| macOS (Intel & Apple Silicon)  | `native/bin/macos-universal2/mm_core.abi3.so`   | one fat binary — Intel macOS 10.12+, Apple Silicon 11+ |
+| Windows x86_64                 | `native/bin/windows-x86_64/mm_core.pyd`         | MSVC-built                                             |
+| Windows ARM64                  | `native/bin/windows-arm64/mm_core.pyd`          | MSVC-built (ARM64)                                     |
+| Linux x86_64 (free-threaded)   | `native/bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28 · free-threaded CPython 3.15+             |
+| Linux aarch64 (free-threaded)  | `native/bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28 · free-threaded CPython 3.15+             |
+| macOS (free-threaded)          | `native/bin/macos-universal2t/mm_core.abi3t.so` | one fat binary · free-threaded CPython 3.15+           |
+| Windows x86_64 (free-threaded) | `native/bin/windows-x86_64t/mm_core.pyd`        | MSVC-built · free-threaded CPython 3.15+               |
+| Windows ARM64 (free-threaded)  | `native/bin/windows-arm64t/mm_core.pyd`         | MSVC-built (ARM64) · free-threaded CPython 3.15+       |
 
 One binary per platform serves **CPython 3.12 and newer** (the Python Stable
 ABI); free-threaded builds are served by the `<tag>t` **abi3t** binaries
@@ -611,7 +629,7 @@ to the base and deletes the delta folder once it empties. Restoring requires
 the base model to still be present, and the delta records the fine-tune's own
 SHA-256 so the restore is verified end to end.
 
-![ZipNN delta dialog](../demo-assets/zipnn-delta-dialog.avif)
+![ZipNN delta dialog](../assets/demo/zipnn-delta-dialog.avif)
 
 ## 11. Settings
 
@@ -689,7 +707,7 @@ complete bundles for **English**, **中文** (Simplified & Traditional) and
 Hant script tags (`zh-Hant`, `zh-Hant-TW`, …) select the Traditional
 bundle; anything else falls back to English.
 
-![Japanese UI](../demo-assets/ja-model-info.avif)
+![Japanese UI](../assets/demo/ja-model-info.avif)
 
 ## 13. Troubleshooting
 
@@ -702,15 +720,15 @@ bundle; anything else falls back to English.
 | “Failed to update model: PathIndex …”                  | the selected type has no folder on this machine — pick a type from the dropdown                                                                                                                                                                                           |
 | The UI looks unstyled / grey boxes                     | you are looking at a stale `web/` bundle; rebuild with `pnpm build` (only needed when developing)                                                                                                                                                                         |
 | Preview shows NO PREVIEW                               | the model has no preview file; set one in edit mode                                                                                                                                                                                                                       |
-| ZipNN reports “the native core is unavailable: …”      | the message carries the loader's exact reason: a platform outside the [engine table](#the-engine), or a missing/corrupt `native/native-bin/<tag>` binary (re-clone the repository). Browsing and downloading keep working                                                 |
+| ZipNN reports “the native core is unavailable: …”      | the message carries the loader's exact reason: a platform outside the [engine table](#the-engine), or a missing/corrupt `native/bin/<tag>` binary (re-clone the repository). Browsing and downloading keep working                                                        |
 | ZipNN is unavailable on free-threaded Python 3.13/3.14 | abi3t (the free-threaded Stable ABI, PEP 803) exists only from CPython 3.15 — the toast carries exactly this reason. Run a GIL build (3.12+) or free-threaded 3.15+; browsing and downloading keep working                                                                |
 | An animated preview lost its animation                 | previews saved by versions before the Rust core were frozen to their first frame; re-saving the preview (edit mode) re-encodes it as an animated WebP                                                                                                                     |
 
 ## Screenshots
 
-The images in this guide live in [`demo-assets/`](../demo-assets/) as AVIF
+The images in this guide live in [`assets/demo/`](../assets/demo/) as AVIF
 stills; the tour at the top of the README is
-[`hero.webm`](../demo-assets/hero.webm), a near-lossless recording.
+[`hero.webm`](../assets/demo/hero.webm), a near-lossless recording.
 
 ---
 

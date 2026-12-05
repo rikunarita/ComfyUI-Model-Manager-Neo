@@ -1,6 +1,6 @@
 """The safetensors pipeline (integration corpus): the native pipeline through ``mm_core``.
 
-Drives the REAL Rust artifact (``native/native-bin/<tag>/mm_core.abi3.so``,
+Drives the REAL Rust artifact (``native/bin/<tag>/mm_core.abi3.so``,
 built by ``scripts/build-native.sh`` / CI) via the production loader
 (``py/native.py``): job submission, atomic-progress polling, cancellation,
 the integrity pipeline (``znn_neo_src_sha256`` recording, default-ON

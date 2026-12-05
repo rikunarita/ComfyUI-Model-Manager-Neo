@@ -36,7 +36,7 @@ from harness import REPO_ROOT, import_ext
 
 
 def _reset_native_loader():
-    """Point py.native at the repo's native-bin and clear its attempt state so
+    """Point py.native at the repo's bin and clear its attempt state so
     ``core_if_enabled()`` re-probes (the built artifact, when present)."""
     config = import_ext("config")
     config.extension_uri = str(REPO_ROOT)

@@ -57,7 +57,7 @@ def _compress_mod():
 
 
 def _reset_native_loader() -> object:
-    """py/native with pristine attempt state + the repo's native-bin dir."""
+    """py/native with pristine attempt state + the repo's bin dir."""
     config = import_ext("config")
     config.extension_uri = str(REPO_ROOT)
     native = import_ext("native")
@@ -72,7 +72,7 @@ def _native_binary_present() -> bool:
     tag = native.platform_tag()
     if tag is None:
         return False
-    binary = REPO_ROOT / "native" / "native-bin" / tag
+    binary = REPO_ROOT / "native" / "bin" / tag
     if not binary.is_dir():
         return False
     suffixes = (".so", ".pyd")
@@ -277,7 +277,7 @@ async def test_missing_core_fails_the_task_with_the_loader_reason(prompt_server,
     native = import_ext("native")
     saved_state = (native._module, native._reason, native._attempted)
     try:
-        config.extension_uri = str(tmp_path)  # no native-bin under here
+        config.extension_uri = str(tmp_path)  # no bin under here
         native._module, native._reason, native._attempted = None, None, False
         sys.modules.pop("mm_core", None)
         _make_model(model_lib, "req-missing")
@@ -295,7 +295,7 @@ async def test_missing_core_fails_the_task_with_the_loader_reason(prompt_server,
         complete = [e for e in _events(prompt_server) if e[0] == "zipnn_complete"][-1][1]
         assert complete["ok"] is False
         assert "the native core is unavailable" in complete["error"]
-        assert "native-bin directory missing" in complete["error"]
+        assert "bin directory missing" in complete["error"]
         # the source is untouched
         assert (model_lib / "checkpoints" / "req-missing.safetensors").exists()
 

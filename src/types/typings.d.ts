@@ -80,6 +80,12 @@ export interface VersionModel extends BaseModel {
   downloadUrl: string
   hashes?: Record<string, string>
   files?: VersionModelFile[]
+  revision?: string | null
+  msRepoId?: string | null
+  msFilePath?: string | null
+  /** Replace the existing model atomically after the new transfer is verified. */
+  replaceExisting?: boolean
+  requireCommit?: boolean
 }
 
 /**

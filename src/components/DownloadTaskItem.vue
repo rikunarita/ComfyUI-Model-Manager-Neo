@@ -1,5 +1,5 @@
 <template>
-  <li class="mm-transition rounded-mm-card border border-mm-border p-4 hover:shadow-mm-1">
+  <li class="mm-liquid-hover mm-transition rounded-mm-card border border-mm-border bg-mm-fg/3 p-4">
     <div class="flex gap-4 overflow-hidden whitespace-nowrap">
       <div class="preview-aspect h-18">
         <div v-if="isVideoUrl(item.preview)" class="size-full">

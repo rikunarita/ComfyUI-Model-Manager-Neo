@@ -3,7 +3,7 @@ licence inheritance, no third_party residue.
 
 The prebuilt distribution completes the migration: the vendored C core (``third_party/``) and
 the ``MM_NATIVE`` switch are gone, the prebuilt ``mm_core`` under
-``native/native-bin/`` is the single engine, and the release is PREPARED by
+``native/bin/`` is the single engine, and the release is PREPARED by
 synchronising the version across pyproject / package.json / web/version.yaml
 (the publish itself — GitHub Release, tag, registry, the dev→main merge — is
 the user's job). These tests pin the invariants that can silently
@@ -19,7 +19,7 @@ regress:
 * ``native/NOTICE`` inherits the ZipNN (MIT) and FiniteStateEntropy (BSD-2)
   licence texts verbatim and attributes zenwebp (AGPL-3.0) — the inheritance
   the third_party removal was conditioned on;
-* ``.gitignore`` re-includes the shipped native-bin binaries (without the
+* ``.gitignore`` re-includes the shipped bin binaries (without the
   negation the publish job's commit would silently contain nothing) and the
   publish job stays main-only.
 """
@@ -116,21 +116,22 @@ def test_binary_ignores_stay_and_the_publisher_force_adds():
     to `git add -A`."""
     ignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "!third_party" not in ignore, "the third_party negations must be gone"
-    assert "!native/native-bin" not in ignore, "native-bin must stay ignored in dev worktrees"
+    assert "!native/bin" not in ignore, "bin must stay ignored in dev worktrees"
     workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8")
-    assert "git add -f native/native-bin" in workflow
+    assert "git add -f native/bin" in workflow
 
 
 def test_publish_job_is_main_only():
-    """The native-bin publisher runs ONLY on main pushes (dev/PR runs are
+    """The bin publisher runs ONLY on main pushes (dev/PR runs are
     verification-only; a tag checkout is detached and must never be pushed
     to) — pinned as text so a trigger edit cannot quietly widen it."""
     workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8")
-    assert "publish-native-bin:" in workflow
+    assert "publish-bin:" in workflow
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in workflow
     # the binaries it ships are content-classified (the download-artifact
-    # layout is not guaranteed to carry the <tag> segment) and all four
-    # platforms are verified present before the commit
+    # layout is not guaranteed to carry the <tag> segment) and all five
+    # platforms x two flavours (ten binaries) are verified present before the
+    # commit
     assert "cannot classify artifact" in workflow
     assert "is missing or empty" in workflow
 
@@ -246,14 +247,16 @@ def test_every_shipped_binary_name_is_gitignored():
     import subprocess
 
     names = [
-        "native/native-bin/linux-x86_64/mm_core.abi3.so",
-        "native/native-bin/linux-aarch64t/mm_core.abi3t.so",
-        "native/native-bin/macos-universal2/mm_core.abi3.so",
-        "native/native-bin/macos-universal2t/mm_core.abi3t.so",
-        "native/native-bin/windows-x86_64/mm_core.pyd",
-        "native/native-bin/windows-arm64/mm_core.pyd",
-        "native/native-bin/windows-x86_64t/mm_core.pyd",
-        "native/native-bin/windows-arm64t/mm_core.pyd",
+        "native/bin/linux-x86_64/mm_core.abi3.so",
+        "native/bin/linux-aarch64/mm_core.abi3.so",
+        "native/bin/linux-x86_64t/mm_core.abi3t.so",
+        "native/bin/linux-aarch64t/mm_core.abi3t.so",
+        "native/bin/macos-universal2/mm_core.abi3.so",
+        "native/bin/macos-universal2t/mm_core.abi3t.so",
+        "native/bin/windows-x86_64/mm_core.pyd",
+        "native/bin/windows-arm64/mm_core.pyd",
+        "native/bin/windows-x86_64t/mm_core.pyd",
+        "native/bin/windows-arm64t/mm_core.pyd",
     ]
     ignored = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "check-ignore", "--stdin"],
@@ -274,7 +277,7 @@ def test_every_shipped_binary_name_is_gitignored():
     # committed, so only the untracked ones can be judged. Compare against the
     # union of "ignored" and "tracked", and require every name to be in it.
     tracked = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "ls-files", "--", "native/native-bin"],
+        ["git", "-C", str(REPO_ROOT), "ls-files", "--", "native/bin"],
         capture_output=True,
         text=True,
         timeout=60,
@@ -282,3 +285,159 @@ def test_every_shipped_binary_name_is_gitignored():
     covered = set(ignored.stdout.decode().split()) | set(tracked)
     missing = [name for name in names if name not in covered]
     assert not missing, f"these shipped binary names are neither ignored nor tracked: {missing}"
+
+
+# ---------------------------------------------------------------------------
+# The ARM64 interpreter assertions, EXECUTED.
+#
+# The text pin above proves the three jobs mention the right signals; it
+# cannot tell an assertion that fires from one whose condition was widened
+# (accepting `win-amd64` next to `win-arm64` keeps every substring in place
+# and turns the guard back into the near-tautology it replaced). The heredoc
+# bodies are therefore extracted from native.yml and run against a faked
+# signal set — the same "execute the only writer" treatment the publish
+# staging and the size-budget script get.
+# ---------------------------------------------------------------------------
+_ARM64_ASSERTION_STEPS = {
+    "native-build-windows-arm64": "Import smoke (CPython 3.12, ARM64 host)",
+    "abi3-import-windows-arm64": "Assert the interpreter is native ARM64 (never x64 emulation)",
+    "integration": "Assert the ARM64 cells run on an ARM64 interpreter",
+}
+
+
+def _heredoc_body(run: str) -> str:
+    """The ``python - <<'PY' … PY`` body of a step, de-indented by the parser."""
+    marker = "python - <<'PY'\n"
+    assert marker in run, run[:200]
+    body = run.split(marker, 1)[1]
+    end = body.index("\nPY\n") if "\nPY\n" in body else len(body.rstrip("\n"))
+    return body[:end]
+
+
+def _workflow() -> dict:
+    import yaml
+
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8"))
+
+
+def _step(job: str, name: str) -> dict:
+    steps = _workflow()["jobs"][job]["steps"]
+    matches = [s for s in steps if s.get("name") == name]
+    assert len(matches) == 1, f"expected exactly one {name!r} step in {job}, found {len(matches)}"
+    return matches[0]
+
+
+@pytest.mark.parametrize("job", sorted(_ARM64_ASSERTION_STEPS))
+@pytest.mark.parametrize(
+    ("process_arch", "build_platform", "machine", "expected_ok"),
+    [
+        # the real ARM64 cell
+        ("ARM64", "win-arm64", "ARM64", True),
+        # x64 interpreter under emulation on ARM64 hardware — the configuration
+        # `platform.machine()` alone cannot see (it reports the native CPU)
+        ("AMD64", "win-amd64", "ARM64", False),
+        # the runner image stopped being ARM64 hardware
+        ("ARM64", "win-arm64", "AMD64", False),
+        # stripped environment: sysconfig is the deciding signal
+        (None, "win-arm64", "ARM64", True),
+        # stripped environment AND an x64 interpreter: still a hard fail
+        (None, "win-amd64", "ARM64", False),
+        # The two signals DISAGREE: the environment claims an x64 process while
+        # the interpreter build says arm64. The loader routes on the environment
+        # FIRST, so this must fail on that signal alone — a guard that only
+        # looked at sysconfig would wave it through.
+        ("AMD64", "win-arm64", "ARM64", False),
+        # blank variable + lowercase hardware name
+        ("", "win-arm64", "arm64", True),
+    ],
+    ids=["native-arm64", "x64-emulated", "x64-hardware", "no-env", "no-env-x64", "signals-disagree", "blank-env"],
+)
+def test_the_arm64_interpreter_assertions_reject_an_x64_interpreter(
+    tmp_path, job, process_arch, build_platform, machine, expected_ok
+):
+    import subprocess
+    import sys
+
+    body = _heredoc_body(_step(job, _ARM64_ASSERTION_STEPS[job])["run"])
+    # Patch PROCESSOR_ARCHITECTURE inside the child Python process rather than
+    # via `subprocess.run(..., env=...)`: on Windows on ARM64, the OS loader
+    # (CreateProcess) overwrites PROCESSOR_ARCHITECTURE in the child's
+    # environment block to match the child PE image (`ARM64` for arm64
+    # python.exe), ignoring caller-supplied `AMD64`, `""` or unset values.
+    # Setting os.environ in-process mirrors the sysconfig/platform patches and
+    # keeps `no-env`, `no-env-x64`, `signals-disagree` and `blank-env` testing
+    # the intended signal on every host (Linux, macOS, Windows x64 and ARM64).
+    env_patch = (
+        'os.environ.pop("PROCESSOR_ARCHITECTURE", None)\n'
+        if process_arch is None
+        else f'os.environ["PROCESSOR_ARCHITECTURE"] = {process_arch!r}\n'
+    )
+    driver = (
+        "import os, platform, sysconfig\n"
+        + env_patch
+        + f"sysconfig.get_platform = lambda: {build_platform!r}\n"
+        + f"platform.machine = lambda: {machine!r}\n"
+        + body
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", driver],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    expected_pa = (process_arch or "").strip().lower() or "(unset)"
+    assert f"process arch: {expected_pa};" in proc.stdout, (proc.stdout, proc.stderr)
+    assert (proc.returncode == 0) is expected_ok, (job, process_arch, build_platform, machine, proc.stderr)
+    if not expected_ok:
+        assert "BUG:" in proc.stderr, proc.stderr
+
+
+@pytest.mark.parametrize("job", ["abi3-import", "abi3-import-windows-arm64"])
+@pytest.mark.parametrize("matches_host", [True, False], ids=["matching-flavour", "wrong-flavour"])
+def test_the_abi3_import_cells_assert_the_interpreter_flavour(tmp_path, job, matches_host):
+    """An abi3t cell must prove it really ran a FREE-THREADED interpreter.
+
+    The abi3t artifacts load on BOTH 3.15 builds (that is the point of PEP
+    803), so an import only proves "some 3.15 loaded it": a free-threaded cell
+    that silently received a GIL interpreter would pass and the load table's
+    free-threaded column would be unproven. The step therefore asserts the
+    flavour against the matrix, exactly like the build jobs' dual smokes.
+
+    Executed against a stub ``mm_core`` so the assertion — not the presence of
+    a binary — is what the test measures. The expectation is derived from the
+    REAL host flavour, so the test holds on the GIL and the 3.15t CI cells
+    alike.
+    """
+    import os
+    import subprocess
+    import sys
+    import sysconfig
+
+    step = _step(job, "Import the stable-ABI artifact for this flavour")
+    assert step["env"]["EXPECT_FREE_THREADED"] == "${{ matrix.freethreaded }}", step["env"]
+    body = _heredoc_body(step["run"])
+
+    (tmp_path / "mm_core.py").write_text(
+        "def api_version():\n    return 6\n\n"
+        "def core_version():\n    return '0.0.0+test'\n\n"
+        "def webp_decode(*a):\n    pass\n\n"
+        "def webp_decode_animation(*a):\n    pass\n\n"
+        "def webp_encode(*a):\n    pass\n\n"
+        "def webp_encode_animation(*a):\n    pass\n",
+        encoding="utf-8",
+    )
+    host_ft = sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or "t" in getattr(sys, "abiflags", "")
+    claimed_ft = host_ft if matches_host else not host_ft
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "EXPECT_FREE_THREADED": str(claimed_ft).lower()}
+    proc = subprocess.run(
+        [sys.executable, "-c", body],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    assert (proc.returncode == 0) is matches_host, (job, claimed_ft, proc.stdout, proc.stderr)
+    if not matches_host:
+        assert "cell wants free-threaded=" in proc.stderr, proc.stderr

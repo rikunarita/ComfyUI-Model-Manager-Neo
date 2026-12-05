@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import threading
 import time
@@ -86,6 +87,8 @@ class TaskContent:
     subFolder: str | None = None
     msRepoId: str | None = None
     msFilePath: str | None = None
+    replace_existing: bool = False
+    replace_signature: str | None = None
 
     def __init__(self, **kwargs: Any):
         self.type = kwargs.get("type") or ""
@@ -101,6 +104,8 @@ class TaskContent:
         self.subFolder = kwargs.get("subFolder")
         self.msRepoId = kwargs.get("msRepoId")
         self.msFilePath = kwargs.get("msFilePath")
+        self.replace_existing = str(kwargs.get("replaceExisting", "")).lower() in ("1", "true", "yes")
+        self.replace_signature = kwargs.get("replaceSignature") or None
         # The client submits multipart FormData, so nested objects arrive as
         # JSON *strings*; normalise `hashes` back to a dict once, here, so
         # every consumer (ModelScope sha verification, ...) can rely on it.
@@ -129,6 +134,8 @@ class TaskContent:
             "subFolder": self.subFolder,
             "msRepoId": self.msRepoId,
             "msFilePath": self.msFilePath,
+            "replaceExisting": self.replace_existing,
+            "replaceSignature": self.replace_signature,
         }
 
 
@@ -178,6 +185,95 @@ def _sha256_of(path: str) -> str | None:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _model_signature(path: str) -> str:
+    """Identity used to avoid overwriting a file changed after task creation."""
+    stat = os.stat(path)
+    return f"{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def _replace_model(model_path: str, staged: str, description: str, expected_signature: str | None) -> None:
+    """Replace a model and ALL sidecars, restoring the old set on any failure.
+
+    The new bytes have been downloaded successfully; provider-published hashes
+    have been checked where available. They are
+    installed with ``os.replace`` on the same filesystem before the backup is
+    removed. A concurrent edit since task creation aborts without touching it.
+    """
+    actual_signature = _model_signature(model_path) if os.path.isfile(model_path) else None
+    if actual_signature != expected_signature:
+        raise RuntimeError(f"Model changed after the download started; left untouched: {model_path}")
+    directory = os.path.dirname(model_path)
+    backup = f"{model_path}.mm-redownload-{uuid.uuid4().hex}.bak"
+    sidecars = set(utils.get_model_all_previews(model_path)) | set(utils.get_model_all_descriptions(model_path))
+    moved: list[tuple[str, str]] = []
+    install_source = staged
+    copied_stage: str | None = None
+    description_stage: str | None = None
+    installed_previews: list[str] = []
+    copied_previews: list[str] = []
+    # Downloads and model libraries may live on different volumes. Stage a
+    # copy beside the destination first so the actual install is still atomic.
+    if os.stat(staged).st_dev != os.stat(directory).st_dev:
+        copied_stage = os.path.join(directory, f".mm-redownload-{uuid.uuid4().hex}.download")
+        shutil.copy2(staged, copied_stage)
+        install_source = copied_stage
+    description_target = os.path.join(directory, utils.get_model_description_name(model_path))
+    os.makedirs(backup, exist_ok=False)
+    try:
+        os.replace(model_path, os.path.join(backup, "model"))
+        moved.append((os.path.join(backup, "model"), model_path))
+        for name in sidecars:
+            source = utils.join_path(directory, name)
+            if os.path.isfile(source):
+                target = os.path.join(backup, name)
+                os.replace(source, target)
+                moved.append((target, source))
+        os.replace(install_source, model_path)
+        model_stem = os.path.splitext(os.path.basename(model_path))[0]
+        staged_stem = os.path.splitext(os.path.basename(staged))[0]
+        for preview in utils.get_model_all_previews(staged):
+            source = os.path.join(os.path.dirname(staged), preview)
+            if not os.path.isfile(source):
+                continue
+            extension = os.path.splitext(preview)[1]
+            preview_stem = preview[: -len(extension)] if extension else preview
+            suffix = preview_stem[len(staged_stem) :] if preview_stem.startswith(staged_stem) else ""
+            if suffix not in utils._PREVIEW_SUFFIXES:
+                suffix = ".preview"
+            target = os.path.join(directory, f"{model_stem}{suffix}{extension}")
+            if os.stat(source).st_dev != os.stat(directory).st_dev:
+                shutil.copy2(source, target)
+                copied_previews.append(source)
+            else:
+                os.replace(source, target)
+            installed_previews.append(target)
+        description_stage = f"{description_target}.{uuid.uuid4().hex}.tmp"
+        shutil.copy2(description, description_stage)
+        os.replace(description_stage, description_target)
+    except Exception:
+        if os.path.exists(model_path):
+            os.remove(model_path)
+        for target in installed_previews:
+            if os.path.exists(target):
+                os.remove(target)
+        for source, target in reversed(moved):
+            if os.path.exists(source):
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                os.replace(source, target)
+        for temporary in (copied_stage, description_stage):
+            if temporary and os.path.exists(temporary):
+                os.remove(temporary)
+        shutil.rmtree(backup, ignore_errors=True)
+        raise
+    else:
+        if copied_stage and os.path.exists(staged):
+            os.remove(staged)
+        for source in copied_previews:
+            if os.path.exists(source):
+                os.remove(source)
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 def _is_task_id(task_id: str) -> bool:
@@ -368,8 +464,15 @@ class ModelDownload:
             task_data["fullname"] = fullname
 
         model_path = utils.get_full_path(model_type, path_index, fullname)
+        replace_existing = str(task_data.get("replaceExisting", "")).lower() in ("1", "true", "yes")
         if os.path.exists(model_path):
-            raise RuntimeError(f"File already exists: {model_path}")
+            if not replace_existing or not os.path.isfile(model_path):
+                raise RuntimeError(f"File already exists: {model_path}")
+            task_data["replaceExisting"] = True
+            task_data["replaceSignature"] = _model_signature(model_path)
+        else:
+            task_data["replaceExisting"] = False
+            task_data.pop("replaceSignature", None)
         # Pre-download free-space guard: refuse a task whose announced size
         # cannot possibly fit on the target volume (the frontend also warns,
         # but the backend is the ground truth).
@@ -403,6 +506,13 @@ class ModelDownload:
         if os.path.exists(task_path):
             raise RuntimeError(f"Task {task_id} already exists")
         download_platform = task_data.get("downloadPlatform")
+        revision = task_data.get("revision")
+        if (
+            task_data.get("requireCommit")
+            and download_platform in ("huggingface", "modelscope")
+            and (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", revision))
+        ):
+            raise RuntimeError("Hugging Face / ModelScope revisions must be full 40-character commit hashes")
 
         try:
             # The gallery arrives as previewFile / previewFile2 / ... in order.
@@ -594,7 +704,10 @@ class ModelDownload:
                     "check the source."
                 )
 
-        utils.rename_model(download_tmp_file, model_path)
+        if task_content.replace_existing:
+            _replace_model(model_path, download_tmp_file, description_file, task_content.replace_signature)
+        else:
+            utils.rename_model(download_tmp_file, model_path)
 
         await asyncio.sleep(1)
         task_file = utils.join_path(download_path, f"{task_id}.task")
@@ -959,13 +1072,15 @@ class ModelDownload:
         name = path_parts[1]
         repo_id = f"{space}/{name}"
 
+        # A task-level revision is authoritative (including a pinned commit).
         revision = getattr(task_content, "revision", None) or "main"
         filename = ""
 
         try:
             resolve_idx = path_parts.index("resolve")
             if resolve_idx + 1 < len(path_parts):
-                revision = path_parts[resolve_idx + 1]
+                if not getattr(task_content, "revision", None):
+                    revision = path_parts[resolve_idx + 1]
                 if resolve_idx + 2 < len(path_parts):
                     filename = "/".join(path_parts[resolve_idx + 2 :])
         except (ValueError, IndexError):
@@ -1140,6 +1255,7 @@ class ModelDownload:
                 file_path,
                 local_dir=pathlib.Path(tmp_dir),
                 expected_sha256=sha,
+                revision=getattr(task_content, "revision", None) or None,
                 progress_callbacks=[_Cb],
             )
             return path, lambda: shutil.rmtree(tmp_dir, ignore_errors=True)

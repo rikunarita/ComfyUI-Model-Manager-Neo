@@ -395,5 +395,19 @@
   "discardChanges": "放弃修改",
   "discardChangesConfirm": "未保存的修改将被全部放弃，确定吗？",
   "hfEndpointOfficial": "huggingface.co（官方）",
-  "hfEndpointMirror": "hf-mirror.com（镜像）"
+  "hfEndpointMirror": "hf-mirror.com（镜像）",
+  "versionActions": "重新下载 / 指定版本",
+  "redownloadLatest": "重新下载最新版本",
+  "redownloadLatestHint": "保留当前保存位置，验证成功后替换",
+  "downloadVersion": "检查版本 / 下载新版本",
+  "downloadVersionHint": "指定提交或选择 CivitAI 版本",
+  "redownloadHint": "只有新文件下载并验证成功后，才会替换“{name}”。旧预览和说明也会一并删除。",
+  "redownloadLatestDescription": "获取仓库当前的默认修订版本，然后替换现有文件及其附属文件。",
+  "commitHash": "提交哈希",
+  "commitHashPlaceholder": "40 位十六进制提交哈希",
+  "commitHashHint": "请输入完整的 40 位提交哈希，不接受短哈希或分支名。",
+  "selectVersion": "模型版本",
+  "redownloadStart": "替换并下载",
+  "redownloadNoFile": "在此仓库或版本中找不到匹配的模型文件。",
+  "redownloadStarted": "已开始重新下载。验证成功前会保留现有模型。"
 }

@@ -87,19 +87,20 @@ def runner() -> tuple[str, str] | None:
     bash = _bash_executable()
     if bash is None:
         return None
-    # The script is GNU-flavoured: probe stat/od on a scratch file rather than
-    # keying on sys.platform (GitHub's Windows runners carry Git's GNU
-    # coreutils on PATH, BSD macOS does not — and a missing binary must SKIP,
-    # not error). Python's own tempfile keeps the probe tool-free.
+    # Probe the tools through the SAME Bash that runs the step. Git for
+    # Windows can make GNU stat/od available inside Bash even when Python's
+    # Windows PATH cannot resolve either command directly.
     with tempfile.TemporaryDirectory() as tmp:
-        probe = Path(tmp) / "probe.bin"
-        probe.write_bytes(b"x")
-        for argv in (["stat", "-c", "%s", str(probe)], ["od", "-An", "-tx1", "-N4", str(probe)]):
-            try:
-                if subprocess.run(argv, capture_output=True, timeout=30).returncode != 0:
-                    return None
-            except OSError:
-                return None
+        scratch = Path(tmp)
+        (scratch / "probe.bin").write_bytes(b"x")
+        proc = subprocess.run(
+            [bash, "--noprofile", "--norc", "-e", "-c", "stat -c %s probe.bin; od -An -tx1 -N4 probe.bin"],
+            cwd=tmp,
+            capture_output=True,
+            timeout=30,
+        )
+    if proc.returncode != 0:
+        return None
     return bash, _step_script()
 
 
@@ -151,14 +152,17 @@ def _run(tmp_path: Path, runner_, layout: dict[str, bytes], *, sizes: dict[str, 
             prefix = data[: min(len(data), size)]
             target.write_bytes(prefix + b"\x00" * (size - len(prefix)))
     script_path = tmp_path / "size_budget.sh"
-    script_path.write_text(script, encoding="utf-8")
+    script_path.write_text(script, encoding="utf-8", newline="\n")
     summary = tmp_path / "summary.md"
-    # GitHub runs `run: |` under `bash -e -o pipefail {0}` (no -u: the step
-    # text carries no `set -euo pipefail` of its own) and always provides
-    # $GITHUB_STEP_SUMMARY — an unset one would make the summary append fail
-    # for a reason unrelated to what is under test.
+    # GitHub runs a `run: |` step with NO `shell:` key under `bash -e {0}`
+    # (workflow-syntax reference: the explicit `shell: bash` form is the one
+    # that adds `--noprofile --norc -o pipefail`). This step does not set a
+    # shell, so the faithful invocation is `-e` alone — the earlier harness
+    # added pipefail and claimed that was GitHub's default, which it is not.
+    # `$GITHUB_STEP_SUMMARY` is always provided; an unset one would make the
+    # summary append fail for a reason unrelated to what is under test.
     proc = subprocess.run(
-        [bash, "-e", "-o", "pipefail", str(script_path)],
+        [bash, "--noprofile", "--norc", "-e", str(script_path)],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
@@ -281,3 +285,40 @@ def test_non_binary_files_do_not_count(tmp_path, runner):
     code, output = _run(tmp_path, runner, layout)
     assert code == 0, output
     assert "binaries: 10, total:" in output
+
+
+def test_the_total_guideline_is_advisory_not_a_gate(tmp_path, runner):
+    """The 40 MB total is a GUIDELINE: an overage warns, it never fails.
+
+    User decision (Agent/MEMO.md): the per-binary 5 MiB budget is the
+    hard gate, the total is advisory and the shipped set already exceeds it
+    (~41.7 MiB). Nothing exercised this branch — making it ``exit 1`` left the
+    whole suite green (measured), which would turn every future release run
+    red for a documented, accepted overage.
+
+    The fixture stays inside every per-binary budget (8 x 4 MiB single-arch +
+    2 x 6 MiB FAT) so ONLY the total branch can fire: 44 MiB = 10 % over.
+    """
+    if runner is None:
+        pytest.skip("bash with GNU stat/od is required for the size-budget script")
+    layout = _layout()
+    sizes = {rel: (6 * 1024 * 1024 if rel.startswith("macos-") else 4 * 1024 * 1024) for rel in layout}
+    code, output = _run(tmp_path, runner, layout, sizes=sizes)
+    assert code == 0, output
+    assert "OVER BUDGET" not in output
+    assert "::warning::" in output
+    assert "exceeds the 40 MB guideline by 10%" in output
+    assert "advisory, non-blocking" in output
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "**OVER GUIDELINE** (> 40 MB by 10%)" in summary
+    assert "total: **46137344 bytes**" in summary
+
+
+def test_an_empty_artifact_does_not_count_as_a_binary(tmp_path, runner):
+    if runner is None:
+        pytest.skip("bash with GNU stat/od is required for the size-budget script")
+    layout = _layout()
+    layout["windows-arm64t/mm_core.pyd"] = b""
+    code, output = _run(tmp_path, runner, layout)
+    assert code == 1, output
+    assert "EMPTY ARTIFACT: artifacts/windows-arm64t/mm_core.pyd" in output

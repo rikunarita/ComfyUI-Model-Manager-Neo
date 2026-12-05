@@ -437,7 +437,7 @@ def test_torch_saved_dtypes_roundtrip(mm, tmp_path):
         assert torch.equal(got, want), k
 
 
-def test_repo_native_loader_pins_api_5():
+def test_repo_native_loader_pins_api_6():
     """The scan/index work ADDED the scan / hygiene / header / hash surface (api 4),
     the display tensor tree + watcher were added in api 5, and the WebP codec in
     api 6, so the loader's exact-range handshake is [6, 6] (an older binary lacks
@@ -445,7 +445,7 @@ def test_repo_native_loader_pins_api_5():
     fail with an AttributeError mid-request)."""
     native = import_ext("native")
     assert (native.MIN_API_VERSION, native.MAX_API_VERSION) == (6, 6)
-    if not (REPO_ROOT / "native" / "native-bin").exists():
+    if not (REPO_ROOT / "native" / "bin").exists():
         return
     sys.modules.pop("mm_core", None)
     if native.load():

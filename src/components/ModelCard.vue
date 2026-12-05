@@ -2,7 +2,7 @@
   <div
     ref="container"
     :data-dragging="isDragging ? 'true' : 'false'"
-    class="mm-transition relative h-full rounded-mm-card select-none hover:-translate-y-0.5 hover:bg-mm-fg/6 hover:shadow-mm-2"
+    class="mm-liquid-hover mm-transition relative h-full rounded-mm-card select-none hover:bg-mm-fg/6"
     @mouseenter="folderIcon?.enter()"
     @mouseleave="folderIcon?.leave()"
   >

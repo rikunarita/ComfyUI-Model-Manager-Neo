@@ -132,7 +132,7 @@ native/
 │  ├─ znn-codec/              # 純 Rust ZipNN コーデック（Python 非依存。
 │  │                          #   src/ インライン単体 + tests/ 統合 + fuzz/ ASan）
 │  └─ mm-core/                # PyO3 拡張モジュール `mm_core`（abi3-py312）
-└─ native-bin/                # 配布用プリビルド成果物（native-bin/README.md 参照）
+└─ bin/                # 配布用プリビルド成果物（bin/README.md 参照）
 ```
 
 ## 方針
@@ -159,7 +159,7 @@ native/
   `--no-default-features --features extension-module,ft`（zigbuild 経路）または
   `--no-default-features --features ft`（maturin 経路 — tool.maturin の features が
   `pyo3/extension-module` を常に付与するため）。
-- **ローダーのプラットフォーム判定**: `native-bin/<tag>` の選択は Linux/macOS が
+- **ローダーのプラットフォーム判定**: `bin/<tag>` の選択は Linux/macOS が
   OS + `platform.machine()`（Rosetta / マルチアーキでもプロセスを表す）、
   **Windows だけはプロセスのアーキテクチャ**です。Windows の
   `platform.machine()` は WMI（`Win32_Processor.Architecture`）経由で**物理 CPU** を
@@ -248,7 +248,7 @@ cargo test --workspace --exclude mm-core
 cargo test -p mm-core --no-default-features   # Python 開発ヘッダ/共有ライブラリが必要
 ```
 
-## 配布成果物のビルド（native-bin/）
+## 配布成果物のビルド（bin/）
 
 ```bash
 scripts/build-native.sh --target linux-x86_64 --size-gate

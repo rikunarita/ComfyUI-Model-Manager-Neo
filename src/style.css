@@ -155,6 +155,9 @@
 
   /* Motion */
   --mm-ease: cubic-bezier(0.2, 0, 0, 1);
+  --mm-liquid-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mm-liquid-shine: color-mix(in oklab, white 52%, transparent);
+  --mm-liquid-edge: color-mix(in oklab, var(--mm-fg) 16%, transparent);
 
   /* -------------------------------------------------------------------------
    * STACKING SCALE — the single source of truth for every z-index this
@@ -196,6 +199,8 @@
   --mm-fb-border-strong: oklch(55% 0.01 260deg);
   --mm-fb-accent: oklch(74% 0.12 225deg);
   --mm-fb-accent-fg: oklch(18% 0.02 230deg);
+  --mm-liquid-shine: color-mix(in oklab, white 20%, transparent);
+  --mm-liquid-edge: color-mix(in oklab, white 22%, transparent);
 
   /* Dark-mode elevation: deeper, near-black shadows (glass + dialog levels) */
   --mm-shadow-1: 0 1px 2px 0 rgb(0 0 0 / 35%), 0 2px 8px -2px rgb(0 0 0 / 30%);
@@ -383,23 +388,65 @@
   }
 
   /* Glassmorphism — strong (dialogs, sheets) */
+
+  /* Liquid glass: a thin refractive rim, two inset highlights and a soft
+     transmitted body. No opaque fill and no thick decorative border. */
   .mm-glass {
-    background: color-mix(in oklab, var(--mm-bg) 82%, transparent);
-    backdrop-filter: blur(16px) saturate(1.4);
-    -webkit-backdrop-filter: blur(16px) saturate(1.4);
+    background:
+      linear-gradient(145deg, color-mix(in oklab, var(--mm-fg) 7%, transparent), transparent 42%),
+      color-mix(in oklab, var(--mm-bg) 68%, transparent);
+    backdrop-filter: blur(28px) saturate(1.75);
+    -webkit-backdrop-filter: blur(28px) saturate(1.75);
     box-shadow:
       var(--mm-shadow-3),
-      inset 0 1px 0 color-mix(in oklab, var(--mm-fg) 7%, transparent);
+      inset 0 0.5px 0 var(--mm-liquid-shine),
+      inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 8%, transparent),
+      inset 0.5px 0 0 color-mix(in oklab, white 12%, transparent);
   }
 
   /* Glassmorphism — light (tooltips, selects, dropdowns) */
   .mm-glass-light {
-    background: color-mix(in oklab, var(--mm-bg) 88%, transparent);
-    backdrop-filter: blur(12px) saturate(1.3);
-    -webkit-backdrop-filter: blur(12px) saturate(1.3);
+    background:
+      linear-gradient(145deg, color-mix(in oklab, var(--mm-fg) 6%, transparent), transparent 55%),
+      color-mix(in oklab, var(--mm-bg) 72%, transparent);
+    backdrop-filter: blur(20px) saturate(1.65);
+    -webkit-backdrop-filter: blur(20px) saturate(1.65);
     box-shadow:
       var(--mm-shadow-2),
-      inset 0 1px 0 color-mix(in oklab, var(--mm-fg) 6%, transparent);
+      inset 0 0.5px 0 var(--mm-liquid-shine),
+      inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 7%, transparent);
+  }
+
+  /* Shared optical lift for small glass controls. Keeping motion on the
+     transform/box-shadow compositor avoids layout work on long card grids. */
+  .mm-liquid-control {
+    background: linear-gradient(145deg, var(--mm-liquid-shine), transparent 52%);
+    box-shadow:
+      inset 0 0.5px 0 var(--mm-liquid-shine),
+      inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 7%, transparent);
+  }
+
+  .mm-version-button {
+    position: relative;
+  }
+
+  @media (hover: hover) {
+    .mm-liquid-hover {
+      transition:
+        transform 280ms var(--mm-liquid-ease),
+        box-shadow 280ms var(--mm-liquid-ease),
+        background-color 280ms var(--mm-liquid-ease),
+        border-color 280ms var(--mm-liquid-ease);
+    }
+
+    .mm-liquid-hover:hover {
+      transform: translateY(-2px);
+      border-color: var(--mm-liquid-edge);
+      box-shadow:
+        var(--mm-shadow-2),
+        inset 0 0.5px 0 var(--mm-liquid-shine),
+        0 8px 24px -14px color-mix(in oklab, var(--mm-accent) 45%, transparent);
+    }
   }
 
   /* -------------------------------------------------------------------------
@@ -802,8 +849,11 @@
 
 /* Accessibility: kill motion for users who prefer reduced motion */
 @media (prefers-reduced-motion: reduce) {
+  .mm-scope *,
   #comfyui-model-manager *,
+  .mm-scope *::before,
   #comfyui-model-manager *::before,
+  .mm-scope *::after,
   #comfyui-model-manager *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
@@ -818,5 +868,16 @@
 
   100% {
     transform: translateX(400%);
+  }
+}
+
+@layer mm-components {
+  .mm-version-download {
+    position: absolute;
+    right: 5px;
+    bottom: 5px;
+    padding: 1px;
+    border-radius: 999px;
+    background: var(--mm-bg);
   }
 }

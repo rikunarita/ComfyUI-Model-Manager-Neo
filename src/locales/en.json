@@ -395,5 +395,19 @@
   "discardChanges": "Discard changes",
   "discardChangesConfirm": "Unsaved changes will be discarded. Continue?",
   "hfEndpointOfficial": "huggingface.co (official)",
-  "hfEndpointMirror": "hf-mirror.com (mirror)"
+  "hfEndpointMirror": "hf-mirror.com (mirror)",
+  "versionActions": "Re-download / download version",
+  "redownloadLatest": "Re-download latest version",
+  "redownloadLatestHint": "Keep the current destination and replace it after verification",
+  "downloadVersion": "Check versions / download a version",
+  "downloadVersionHint": "Pin a commit or choose a CivitAI version",
+  "redownloadHint": "“{name}” will be replaced only after the new file downloads and passes verification. Its old previews and notes are removed together.",
+  "redownloadLatestDescription": "Resolve the hub’s current default revision, then replace the existing file and its sidecars.",
+  "commitHash": "Commit hash",
+  "commitHashPlaceholder": "40-character hexadecimal commit hash",
+  "commitHashHint": "Enter the full 40-character commit hash. Short hashes and branch names are not accepted.",
+  "selectVersion": "Model version",
+  "redownloadStart": "Replace and download",
+  "redownloadNoFile": "The matching model file was not found in this repository/version.",
+  "redownloadStarted": "Re-download task started. The existing model stays intact until verification succeeds."
 }

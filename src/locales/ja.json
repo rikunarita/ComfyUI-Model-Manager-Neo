@@ -395,5 +395,19 @@
   "discardChanges": "変更を破棄",
   "discardChangesConfirm": "未保存の変更はすべて破棄されますが、よろしいですか？",
   "hfEndpointOfficial": "huggingface.co（公式）",
-  "hfEndpointMirror": "hf-mirror.com（ミラー）"
+  "hfEndpointMirror": "hf-mirror.com（ミラー）",
+  "versionActions": "再ダウンロード / バージョンを指定",
+  "redownloadLatest": "最新バージョンを再ダウンロード",
+  "redownloadLatestHint": "現在の保存先を維持し、検証後に置き換えます",
+  "downloadVersion": "バージョンを確認・新規ダウンロード",
+  "downloadVersionHint": "コミットを指定するか CivitAI の版本を選択します",
+  "redownloadHint": "「{name}」は、新しいファイルのダウンロードと検証が成功してから置き換えられます。古いプレビューと説明も一緒に削除されます。",
+  "redownloadLatestDescription": "ハブの現在の既定リビジョンを取得し、既存ファイルと関連ファイルを置き換えます。",
+  "commitHash": "コミットハッシュ",
+  "commitHashPlaceholder": "40 桁の 16 進数コミットハッシュ",
+  "commitHashHint": "40 桁のコミットハッシュを入力してください。短縮ハッシュやブランチ名は使用できません。",
+  "selectVersion": "モデルのバージョン",
+  "redownloadStart": "置き換えてダウンロード",
+  "redownloadNoFile": "このリポジトリ／バージョンに一致するモデルファイルが見つかりませんでした。",
+  "redownloadStarted": "再ダウンロードタスクを開始しました。検証が成功するまで既存モデルは保持されます。"
 }

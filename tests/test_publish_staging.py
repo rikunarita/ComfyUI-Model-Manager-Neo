@@ -1,7 +1,7 @@
-"""Contract tests for the ``publish-native-bin`` staging program in native.yml.
+"""Contract tests for the ``publish-bin`` staging program in native.yml.
 
 That step is the ONLY authorised writer of the ten shipped binaries (it runs on
-``main`` pushes and commits ``native/native-bin/``), and it is the one place
+``main`` pushes and commits ``native/bin/``), and it is the one place
 where a mistake reaches every user of the prebuilt distribution:
 
 * GIL and free-threaded Windows artifacts share the file name ``mm_core.pyd``
@@ -19,16 +19,41 @@ moves, ``_staging_program()`` fails loudly instead of quietly testing nothing.
 
 from __future__ import annotations
 
+import os
 import pathlib
+import re
+import shutil
 import struct
 import subprocess
 import sys
 import textwrap
 
+import pytest
+import yaml
 from harness import REPO_ROOT
 
+
+def _bash_executable() -> str:
+    """Find real Bash, never Windows System32's WSL launcher."""
+    candidates = [shutil.which("bash")]
+    if os.name == "nt":
+        for variable in ("ProgramFiles", "ProgramFiles(x86)", "LocalAppData"):
+            root = os.environ.get(variable)
+            if root:
+                candidates.extend(
+                    [
+                        os.path.join(root, "Git", "bin", "bash.exe"),
+                        os.path.join(root, "Programs", "Git", "bin", "bash.exe"),
+                    ]
+                )
+    for path in candidates:
+        if path and os.path.isfile(path) and "system32" not in path.lower().replace("/", os.sep).split(os.sep):
+            return path
+    pytest.skip("bash is required to execute the verification step")
+
+
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "native.yml"
-STEP_NAME = "Stage the ten platform binaries into native/native-bin/"
+STEP_NAME = "Stage the ten platform binaries into native/bin/"
 
 # The shipped shape: 5 platforms x 2 Stable-ABI flavours.
 TARGETS = {
@@ -83,7 +108,7 @@ def _run(tmp_path: pathlib.Path, layout: dict[str, bytes]) -> tuple[int, str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     (artifacts).mkdir(exist_ok=True)
-    (tmp_path / "native" / "native-bin").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "native" / "bin").mkdir(parents=True, exist_ok=True)
     script = tmp_path / "stage_native_bin.py"
     script.write_text(_staging_program(), encoding="utf-8")
     proc = subprocess.run(
@@ -110,7 +135,7 @@ def test_the_directory_layout_stages_all_ten_binaries(tmp_path):
     layout = _directory_tag_layout()
     code, output = _run(tmp_path, layout)
     assert code == 0, output
-    staged = tmp_path / "native" / "native-bin"
+    staged = tmp_path / "native" / "bin"
     for tag, name in TARGETS.items():
         assert (staged / tag / name).read_bytes() == f"BYTES-{tag}".encode(), tag
     assert len([p for p in staged.rglob("*") if p.is_file()]) == 10
@@ -124,7 +149,7 @@ def test_one_flavour_missing_fails_instead_of_publishing_a_stale_binary(tmp_path
     assert "missing platform binaries" in output
     assert "windows-arm64t" in output
     # nothing is written when the set is incomplete
-    assert not any((tmp_path / "native" / "native-bin").rglob("*.pyd"))
+    assert not any((tmp_path / "native" / "bin").rglob("*.pyd"))
 
 
 def test_duplicate_tag_is_rejected(tmp_path):
@@ -177,14 +202,126 @@ def test_lca_stripped_layout_is_classified_by_content(tmp_path):
     assert "mm_core.pyd" in output
 
 
+VERIFY_STEP_NAME = "Verify all ten platform binaries are staged in the worktree"
+
+
+def _verify_step_script() -> str:
+    """The post-staging verification step, parsed out of native.yml by name."""
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["publish-bin"]["steps"]
+    matches = [s for s in steps if s.get("name") == VERIFY_STEP_NAME]
+    assert len(matches) == 1, f"expected exactly one {VERIFY_STEP_NAME!r} step, found {len(matches)}"
+    script = matches[0]["run"]
+    assert "is missing or empty" in script, "the presence/emptiness gate left the verification step"
+    return script
+
+
 def test_the_step_still_verifies_all_ten_paths_after_staging():
-    """The follow-up verification step must still list every tag.
+    """The follow-up verification step must list EXACTLY the ten shipped paths.
 
     It is the guard that turns a silent staging shortfall into a red job, so it
-    has to move together with ``TARGETS`` (this is a text pin on purpose: the
-    list is shell, and the point is that it covers the same ten paths).
+    has to move together with ``TARGETS``. The old assertion only asked whether
+    each path string appeared *anywhere* in native.yml — the build jobs' upload
+    and verifier steps mention all ten, so replacing one entry of THIS list
+    with a duplicate of another left the test green (measured). Parse the
+    step's own ``for f in ...`` list instead, and require set AND count.
     """
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    assert "Verify all ten platform binaries are staged in the worktree" in workflow
+    script = _verify_step_script()
+    match = re.search(r"for f in (.*?); do", script, re.DOTALL)
+    assert match, f"the verification step no longer iterates a path list: {script!r}"
+    listed = match.group(1).replace("\\\n", " ").split()
+    expected = [f"native/bin/{tag}/{name}" for tag, name in TARGETS.items()]
+    assert len(listed) == len(expected), f"duplicate/extra entries in the verification list: {listed}"
+    assert sorted(listed) == sorted(expected), (listed, expected)
+
+
+@pytest.mark.parametrize("defect", ["missing", "empty"])
+def test_the_verification_step_rejects_a_missing_or_empty_binary(tmp_path, defect):
+    """The list is only half the contract — the ``test -s`` gate must fire.
+
+    ``test -s`` covers both a file the staging forgot and a zero-byte one (a
+    truncated artifact download); a presence-only ``test -f`` would let the
+    latter through to the commit.
+    """
+    bash = _bash_executable()
+    staged = tmp_path / "native" / "bin"
     for tag, name in TARGETS.items():
-        assert f"native/native-bin/{tag}/{name}" in workflow, tag
+        path = staged / tag / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"payload")
+    victim = staged / "windows-arm64t" / "mm_core.pyd"
+    if defect == "missing":
+        victim.unlink()
+    else:
+        victim.write_bytes(b"")
+    script = tmp_path / "verify_staged.sh"
+    script.write_text(_verify_step_script(), encoding="utf-8", newline="\n")
+    proc = subprocess.run([bash, str(script)], cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+    assert "is missing or empty" in proc.stdout + proc.stderr
+    assert "windows-arm64t/mm_core.pyd" in proc.stdout + proc.stderr
+
+
+def test_the_verification_step_accepts_the_complete_set(tmp_path):
+    """The positive control: ten non-empty files pass (the gate is not stuck)."""
+    bash = _bash_executable()
+    staged = tmp_path / "native" / "bin"
+    for tag, name in TARGETS.items():
+        path = staged / tag / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"payload")
+    script = tmp_path / "verify_staged.sh"
+    script.write_text(_verify_step_script(), encoding="utf-8", newline="\n")
+    proc = subprocess.run([bash, str(script)], cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_the_content_fallback_maps_each_container_to_its_own_platform(tmp_path):
+    """The LCA-stripped fallback must classify by CONTENT correctly, not just fail.
+
+    ``test_lca_stripped_layout_is_classified_by_content`` stops at the bare
+    ``.pyd`` (which is unclassifiable by design), so the ELF ``e_machine`` map
+    and the FAT-magic branch were never asserted: swapping
+    ``{0x3E: linux-x86_64, 0xB7: linux-aarch64}`` left the suite green
+    (measured). Here the six POSIX payloads arrive WITHOUT a tag directory
+    (the real LCA hazard) while the four Windows ones keep theirs — the only
+    shape in which the fallback is both reachable and complete — so every
+    staged byte can be attributed to the tag it must land in.
+    """
+    payloads = {
+        "linux-x86_64": _elf(EM_X86_64) + b"X64",
+        "linux-aarch64": _elf(EM_AARCH64) + b"AARCH64",
+        "macos-universal2": _fat() + b"FAT",
+        "linux-x86_64t": _elf(EM_X86_64) + b"X64T",
+        "linux-aarch64t": _elf(EM_AARCH64) + b"AARCH64T",
+        "macos-universal2t": _fat() + b"FATT",
+    }
+    layout = {
+        "mm_core.abi3.so": payloads["linux-x86_64"],
+        "aarch64.abi3.so": payloads["linux-aarch64"],
+        "fat.abi3.so": payloads["macos-universal2"],
+        "mm_core.abi3t.so": payloads["linux-x86_64t"],
+        "aarch64t.abi3t.so": payloads["linux-aarch64t"],
+        "fatt.abi3t.so": payloads["macos-universal2t"],
+    }
+    for tag in ("windows-x86_64", "windows-x86_64t", "windows-arm64", "windows-arm64t"):
+        layout[f"{tag}/mm_core.pyd"] = f"BYTES-{tag}".encode()
+    code, output = _run(tmp_path, layout)
+    assert code == 0, output
+    staged = tmp_path / "native" / "bin"
+    for tag, payload in payloads.items():
+        assert (staged / tag / TARGETS[tag]).read_bytes() == payload, tag
+    for tag in ("windows-x86_64", "windows-x86_64t", "windows-arm64", "windows-arm64t"):
+        assert (staged / tag / "mm_core.pyd").read_bytes() == f"BYTES-{tag}".encode(), tag
+    assert len([p for p in staged.rglob("*") if p.is_file()]) == 10
+
+
+def test_an_unknown_elf_machine_is_not_classified(tmp_path):
+    """A container of an architecture nobody ships must fail closed, not guess."""
+    layout = _directory_tag_layout()
+    del layout["linux-x86_64/mm_core.abi3.so"]
+    # e_machine 0xF3 = RISC-V: a real ELF, but no prebuilt tag exists for it.
+    layout["riscv.abi3.so"] = _elf(0xF3)
+    code, output = _run(tmp_path, layout)
+    assert code != 0
+    assert "cannot classify artifact" in output

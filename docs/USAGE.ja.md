@@ -57,7 +57,7 @@ comfy node install comfyui-model-manager-neo
 
 その後 **ComfyUI を再起動**してください。Python 依存（`huggingface_hub`・
 `hf_xet`・`modelscope_hub`・`markdownify`）は初回起動時に自動インストール
-されます。Web バンドルは `web/` に、Rust コアは `native/native-bin/` に
+されます。Web バンドルは `web/` に、Rust コアは `native/bin/` に
 ビルド済みで同梱されているため、**拡張機能の実行に Node.js も C コンパイラも
 不要です** — 対応プラットフォームは[エンジン](#the-engine)の表を参照してください。
 
@@ -101,7 +101,7 @@ comfy node install comfyui-model-manager-neo
 - **カードサイズ** — Extra Large / Large / Medium / Small、または
   **カスタムサイズ**（幅/高さスライダーのダイアログ。ComfyUI 設定に永続化）。
 
-![フラット表示](../demo-assets/view-flat.avif)
+![フラット表示](../assets/demo/view-flat.avif)
 
 ### フォルダ表示
 
@@ -113,7 +113,7 @@ comfy node install comfyui-model-manager-neo
 フラットビューと同じレスポンシブ規則で、コントロールが切り捨てられることは
 ありません。
 
-![フォルダ表示](../demo-assets/view-folders.avif)
+![フォルダ表示](../assets/demo/view-folders.avif)
 
 検索ボックスの隣の行に **フォルダを追加**（フォルダプラスアイコン）があります:
 名前を入力すると、閲覧中のディレクトリ内にフォルダが作成されます
@@ -169,11 +169,11 @@ comfy node install comfyui-model-manager-neo
 衛生スキャンの結果は 1 つのダイアログにまとめて表示され、各エントリはいつもの
 Danger 確認を経て削除できます:
 
-![衛生スキャン](../demo-assets/hygiene-scan.avif)
+![衛生スキャン](../assets/demo/hygiene-scan.avif)
 
 ## 5. モデル詳細と編集
 
-![モデル詳細](../demo-assets/model-info.avif)
+![モデル詳細](../assets/demo/model-info.avif)
 
 ウィンドウにはプレビュー（複数プレビューがあればカルーセル）、基本情報
 テーブル、2 つのタブが表示されます。
@@ -223,7 +223,7 @@ Danger 確認を経て削除できます:
   操作を備えます。ツリーは Rust コアが事前グループ化するため、数万テンソルの
   MoE ヘッダでも即座に開きます。
 
-  ![テンソルツリー](../demo-assets/tensor-tree.avif)
+  ![テンソルツリー](../assets/demo/tensor-tree.avif)
 
 - **モデルページを開く** — アクション行のボタンは（カードのホバー列のボタンと
   同様に）、ノートにプラットフォームが記録されていればソースハブ（Civitai・
@@ -242,18 +242,33 @@ Civitai カタログに問い合わせます: ノートの front-matter に記�
 報告されます。問い合わせはファイル単位・オンデマンドです —
 ライブラリ全体のスキャンやハッシュ計算は一切走りません。
 
+### 再ダウンロードとバージョン選択
+
+モデル詳細の上部バーにある**更新＋ダウンロード**ボタンを使います:
+
+1. **最新バージョンを再ダウンロード**で既定リビジョンを取得するか、
+   **バージョンを確認・新規ダウンロード**で特定の版本を選びます。
+2. Hugging Face / ModelScope はコミットハッシュ欄を表示します。**40 桁の
+   16 進数**を入力するまで実行できません。CivitAI はバージョン名一覧を表示します。
+3. 置き換えを確認すると、ダウンロード一覧が開いて進捗を表示します。ローカルの
+   種別・フォルダ・ファイル名は変わりません。
+
+新しいファイルの取得が成功するまで古いモデルは削除しません。プレビューと
+説明も新しいものに置き換え、失敗時は元の一式を復旧します。タスク作成後に編集
+されたファイルは上書きしません。
+
 ### 編集
 
 **鉛筆**を押すと編集モードに入ります（ウィンドウがフォームになります）:
 
-![編集モード](../demo-assets/model-edit.avif)
+![編集モード](../assets/demo/model-edit.avif)
 
 - **Model Type** — この ComfyUI に実際にフォルダがある種別だけのドロップダウン。
 - **Directory** — 読み取り専用フィールド + **フォルダボタン**。すべての
   ベースパスとサブフォルダのツリーを持つ、入れ子のフォルダ選択ダイアログを
   開きます:
 
-  ![フォルダピッカー](../demo-assets/folder-picker.avif)
+  ![フォルダピッカー](../assets/demo/folder-picker.avif)
 
 - **ファイル名** — **フォルダ接頭辞**を受け付けます。`subfolder/my-model` と
   入力すると、保存時にモデルは `…/models/unet/subfolder/` へ格納されます
@@ -295,7 +310,7 @@ Civitai カタログに問い合わせます: ノートの front-matter に記�
 3. Civitai/HF のページは 1 つ以上の**バージョン**と**ファイル**へ解決されます。
    ツールバーでバージョン、エディタでファイルを選びます。
 
-   ![解決済みエディタ](../demo-assets/download-resolved.avif)
+   ![解決済みエディタ](../assets/demo/download-resolved.avif)
 
    バージョン行の下のエディタは**左にプレビュー・右にギャラリーストリップ**を
    配置し、ファイル選択 + ダウンロード、メタデータエディタ、
@@ -333,7 +348,7 @@ Civitai カタログに問い合わせます: ノートの front-matter に記�
 **設定 → Model Manager Neo → 検索** で選べます（既定は Hugging Face
 トレンド・ModelScope いいね・Civitai 高評価順）。
 
-![マルチプラットフォーム検索](../demo-assets/search-columns.avif)
+![マルチプラットフォーム検索](../assets/demo/search-columns.avif)
 
 ### ダウンロード計画と安全チェック
 
@@ -388,7 +403,7 @@ Hugging Face API キー**（または `HF_TOKEN` をエクスポート）。Mode
    相対パスが事前入力されます。
 4. **アップロード**:
 
-   ![HF アップロードフォーム](../demo-assets/hf-upload.avif)
+   ![HF アップロードフォーム](../assets/demo/hf-upload.avif)
 
    - **リポジトリ ID** — `username/repo-name`。
    - **リポジトリが存在しない場合プライベートで作成** — _作成時のみ_適用。
@@ -411,7 +426,7 @@ Hugging Face API キー**（または `HF_TOKEN` をエクスポート）。Mode
 | `ハッシュ中…`     | ローカル SHA256 をネイティブコアで計算（数 GB のモデルでは数分かかり得ます）。**まだ 1 バイトも送信されません** |
 | `アップロード中…` | 実際の転送。ライブのパーセント表示                                                                              |
 
-![HF アップロード進捗](../demo-assets/hf-upload-progress.avif)
+![HF アップロード進捗](../assets/demo/hf-upload-progress.avif)
 
 ### 完了時に出るメッセージ
 
@@ -467,7 +482,7 @@ Hugging Face API キー**（または `HF_TOKEN` をエクスポート）。Mode
 表示し、カードのクリックは開くのではなくチェックします。1 つ選択すると
 すぐにウィンドウ下部に一括アクションバーが現れます:
 
-![選択モード](../demo-assets/selection-mode.avif)
+![選択モード](../assets/demo/selection-mode.avif)
 
 - **ワークフローに追加** — 選択したモデルごとに 1 つのローダーノードを生成。
   _フォルダ_を選択した場合は内部の全モデル（再帰的）が対象になります。
@@ -507,7 +522,7 @@ Rust コアの 1 つのバックグラウンドジョブとして実行されま
 **元のファイルサイズ** / **圧縮後ファイルサイズ** / **元サイズ比**の 3 行に
 置き換わります（圧縮前のサイズは圧縮時にファイルのメタデータへ記録されます）。
 
-![圧縮済みモデルの詳細](../demo-assets/compressed-model.avif)
+![圧縮済みモデルの詳細](../assets/demo/compressed-model.avif)
 
 圧縮ファイルは公式 ZipNN レイアウト（`znn_compressed_vectors` メタデータ、
 Huffman 圧縮されたテンソル — Rust コアは**すべての** safetensors dtype を
@@ -543,22 +558,22 @@ Information タブは**Neo Extended** バッジ（相互運用を説明するツ
 <a id="the-engine"></a>
 
 **インストール工程はありません。** エンジンは Neo 独自の**純 Rust コア**で、
-リポジトリ内にプリビルドバイナリとして同梱され（`native/native-bin/`）、
+リポジトリ内にプリビルドバイナリとして同梱され（`native/bin/`）、
 素の `import` でロードされます — 対応するすべてのプラットフォームで、
 **`pip install` も C コンパイラもネットワークも不要**です:
 
 | プラットフォーム                 | 成果物                                          | 要件                                                       |
 | -------------------------------- | ----------------------------------------------- | ---------------------------------------------------------- |
-| Linux x86_64                     | `native-bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）                  |
-| Linux aarch64                    | `native-bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                               |
-| macOS（Intel & Apple Silicon）   | `native-bin/macos-universal2/mm_core.abi3.so`   | 1 本の fat binary — Intel macOS 10.12+ / Apple Silicon 11+ |
-| Windows x86_64                   | `native-bin/windows-x86_64/mm_core.pyd`         | MSVC ビルド                                                |
-| Windows ARM64                    | `native-bin/windows-arm64/mm_core.pyd`          | MSVC ビルド（ARM64）                                       |
-| Linux x86_64（フリースレッド）   | `native-bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28・フリースレッド CPython 3.15+                 |
-| Linux aarch64（フリースレッド）  | `native-bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28・フリースレッド CPython 3.15+                 |
-| macOS（フリースレッド）          | `native-bin/macos-universal2t/mm_core.abi3t.so` | 1 本の fat binary・フリースレッド CPython 3.15+            |
-| Windows x86_64（フリースレッド） | `native-bin/windows-x86_64t/mm_core.pyd`        | MSVC ビルド・フリースレッド CPython 3.15+                  |
-| Windows ARM64（フリースレッド）  | `native-bin/windows-arm64t/mm_core.pyd`         | MSVC ビルド（ARM64）・フリースレッド CPython 3.15+         |
+| Linux x86_64                     | `native/bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）                  |
+| Linux aarch64                    | `native/bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                               |
+| macOS（Intel & Apple Silicon）   | `native/bin/macos-universal2/mm_core.abi3.so`   | 1 本の fat binary — Intel macOS 10.12+ / Apple Silicon 11+ |
+| Windows x86_64                   | `native/bin/windows-x86_64/mm_core.pyd`         | MSVC ビルド                                                |
+| Windows ARM64                    | `native/bin/windows-arm64/mm_core.pyd`          | MSVC ビルド（ARM64）                                       |
+| Linux x86_64（フリースレッド）   | `native/bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28・フリースレッド CPython 3.15+                 |
+| Linux aarch64（フリースレッド）  | `native/bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28・フリースレッド CPython 3.15+                 |
+| macOS（フリースレッド）          | `native/bin/macos-universal2t/mm_core.abi3t.so` | 1 本の fat binary・フリースレッド CPython 3.15+            |
+| Windows x86_64（フリースレッド） | `native/bin/windows-x86_64t/mm_core.pyd`        | MSVC ビルド・フリースレッド CPython 3.15+                  |
+| Windows ARM64（フリースレッド）  | `native/bin/windows-arm64t/mm_core.pyd`         | MSVC ビルド（ARM64）・フリースレッド CPython 3.15+         |
 
 プラットフォーム毎の 1 バイナリが **CPython 3.12 以降**すべてに対応します
 （Python Stable ABI）。フリースレッド build は `<tag>t` の **abi3t** バイナリ
@@ -609,7 +624,7 @@ ComfyUI のフォルダマッピングの外側になってしまうためです
 必要があり、デルタにはファインチューン自身の SHA-256 が記録されるため、
 復元はエンドツーエンドで検証されます。
 
-![ZipNN デルタダイアログ](../demo-assets/zipnn-delta-dialog.avif)
+![ZipNN デルタダイアログ](../assets/demo/zipnn-delta-dialog.avif)
 
 ## 11. 設定
 
@@ -686,7 +701,7 @@ UI は ComfyUI のロケール（**設定 → ComfyUI → Locale**）に追従�
 タグ（`zh-Hant`・`zh-Hant-TW` 等）は繁體中文バンドルを選択します。それ
 以外は English へフォールバックします。
 
-![日本語 UI](../demo-assets/ja-model-info.avif)
+![日本語 UI](../assets/demo/ja-model-info.avif)
 
 ## 13. トラブルシューティング
 
@@ -699,14 +714,14 @@ UI は ComfyUI のロケール（**設定 → ComfyUI → Locale**）に追従�
 | 「Failed to update model: PathIndex …」                 | 選択した種別のフォルダがこのマシンに存在しません — ドロップダウンから種別を選び直してください                                                                                                                                                                                          |
 | UI にスタイルが当たらない / 灰色のボックス              | 古い `web/` バンドルを見ています — `pnpm build` で再ビルドしてください（開発時のみ必要）                                                                                                                                                                                               |
 | プレビューが NO PREVIEW                                 | モデルにプレビューファイルがありません — 編集モードで設定してください                                                                                                                                                                                                                  |
-| ZipNN が「ネイティブコアが利用不可: …」と報告する       | メッセージにローダーの正確な理由が含まれます: [エンジンの表](#the-engine)外のプラットフォーム、または `native/native-bin/<tag>` バイナリの欠損/破損（リポジトリを再クローンしてください）。閲覧とダウンロードは動き続けます                                                            |
+| ZipNN が「ネイティブコアが利用不可: …」と報告する       | メッセージにローダーの正確な理由が含まれます: [エンジンの表](#the-engine)外のプラットフォーム、または `native/bin/<tag>` バイナリの欠損/破損（リポジトリを再クローンしてください）。閲覧とダウンロードは動き続けます                                                                   |
 | フリースレッド Python 3.13/3.14 で ZipNN が利用できない | abi3t（フリースレッド Stable ABI・PEP 803）は CPython 3.15 以降にのみ存在します — トーストにはこの理由が表示されます。GIL build（3.12+）またはフリースレッド 3.15+ をご利用ください。閲覧とダウンロードは動き続けます                                                                  |
 | アニメーションプレビューが静止画になった                | Rust コア以前のバージョンが保存したプレビューは 1 フレーム目に固定化されています。プレビューを保存し直す（編集モード）とアニメ WebP として再エンコードされます                                                                                                                         |
 
 ## スクリーンショット
 
-本書の画像は [`demo-assets/`](../demo-assets/) に AVIF 静止画としてあります。
-README 冒頭のツアーは [`hero.webm`](../demo-assets/hero.webm)（ほぼ無劣化の
+本書の画像は [`assets/demo/`](../assets/demo/) に AVIF 静止画としてあります。
+README 冒頭のツアーは [`hero.webm`](../assets/demo/hero.webm)（ほぼ無劣化の
 録画）です。
 
 ---

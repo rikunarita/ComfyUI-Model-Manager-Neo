@@ -1,7 +1,7 @@
 # Security gates (added 2026-10-07) — SCA, Actions-config and secrets.
 #
 # Three tools, one workflow, all DB-less and cache-free (the 10 GB/repo Actions
-# cache stays untouched — see Agent/MEMO §4.1 for why that matters here):
+# cache stays untouched — see Agent/MEMO.md for why that matters here):
 #
 #   osv-pr / osv-full  OSV-Scanner (google reusable workflows). Scans the four
 #                      dependency surfaces — pnpm-lock.yaml, uv.lock,
@@ -27,7 +27,7 @@
 #
 # Trigger note: CodeQL default setup covers main pushes / PRs-to-main / weekly.
 # This workflow additionally covers DEV pushes, so the working branch gets the
-# same SCA/Actions/secret eyes on every push (Agent/MEMO.md §11).
+# same SCA/Actions/secret eyes on every push (Agent/MEMO.md).
 #
 # Schedule: Monday 03:00 UTC — deliberately clear of the Sunday 03:40 UTC
 # cache sweep and the Sunday 18:00 UTC fuzz-long budget.
@@ -126,5 +126,5 @@ jobs:
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           # The runner does NOT export GITHUB_TOKEN into step environments on
-          # its own (Agent/MEMO §4.1 — cache-cleanup run #1 failed on this).
+          # its own (Agent/MEMO.md — cache-cleanup run #1 failed on this).
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
