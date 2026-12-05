@@ -75,9 +75,13 @@ HF / ModelScope README、ハブの 40 桁コミット検証を確認した。別
 環境変数への直接代入は見つからなかった。SDK が参照する環境変数（HF_HOME、HF_HUB_OFFLINE、
 Xet 関連設定など）を ComfyUI 外で設定している場合は、そちらが SDK の動作を左右する。
 
-## 4. 残る確認事項
+## 4. GitHub Actions
 
-- GitHub Actions の実実行結果（`dev` push 後）。
+コミット `954c674` の `dev` push に対して、CI・native・Security の 3 ワークフローが
+すべて成功した。native はビルド、5 OS/ABI のテスト、fuzz-smoke、サイズ予算、
+統合テスト、ARM64 フリースレッド import を含む。`pgo-measure` は設計どおりスキップ。
+
+## 5. 残る確認事項
 - 実ブラウザでのキーボード操作、ダーク／ライト表示、モバイル幅での Liquid Glass 表示。
 - プライベートリポジトリでの HF / ModelScope ピン留めコミットの実ダウンロード。
   ローカルテストはネットワークをモックし、認証・転送そのものはモックしない。
