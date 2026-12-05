@@ -187,6 +187,31 @@
   --mm-z-confirm: 2900;
   --mm-z-lightbox: 2950;
   --mm-z-toast: 3000;
+  --mm-control-image: linear-gradient(
+    155deg,
+    color-mix(in oklab, white 12%, transparent),
+    transparent 46%
+  );
+  --mm-control-fill: color-mix(in oklab, var(--mm-fg) 6%, transparent);
+  --mm-control-border: color-mix(in oklab, var(--mm-fg) 18%, transparent);
+  --mm-control-fg: var(--mm-fg);
+  --mm-control-shadow:
+    inset 0 0.5px 0 var(--mm-liquid-shine),
+    inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 12%, transparent),
+    inset 0.5px 0 0 color-mix(in oklab, var(--mm-liquid-shine) 55%, transparent),
+    inset -0.5px 0 0 color-mix(in oklab, var(--mm-liquid-shine) 30%, transparent),
+    0 1px 2px color-mix(in oklab, var(--mm-fg) 10%, transparent),
+    0 4px 12px -8px color-mix(in oklab, var(--mm-fg) 34%, transparent);
+  --mm-glass-image: linear-gradient(
+    145deg,
+    color-mix(in oklab, white 14%, transparent),
+    transparent 42%
+  );
+  --mm-glass-fill: color-mix(in oklab, var(--mm-bg) 60%, transparent);
+  --mm-glass-border: color-mix(in oklab, var(--mm-fg) 14%, transparent);
+  --mm-glass-shadow:
+    inset 0 0.5px 0 var(--mm-liquid-shine),
+    inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 9%, transparent), var(--mm-shadow-3);
 }
 
 /* Dark-mode fallbacks (.dark-theme is on <html>; host vars switch on their own) */
@@ -208,6 +233,20 @@
   --mm-shadow-3: 4px 12px 24px -8px rgb(0 0 0 / 45%), 8px 24px 48px -16px rgb(0 0 0 / 40%);
   --mm-shadow-glass-1: 0 1px 2px 0 rgb(0 0 0 / 28%), 0 3px 10px -3px rgb(0 0 0 / 32%);
   --mm-shadow-glass-2: 0 2px 6px -1px rgb(0 0 0 / 32%), 0 6px 18px -6px rgb(0 0 0 / 40%);
+  --mm-control-image: linear-gradient(
+    155deg,
+    color-mix(in oklab, white 10%, transparent),
+    transparent 48%
+  );
+  --mm-control-fill: color-mix(in oklab, var(--mm-fg) 7%, transparent);
+  --mm-control-border: color-mix(in oklab, white 19%, transparent);
+  --mm-glass-image: linear-gradient(
+    145deg,
+    color-mix(in oklab, white 9%, transparent),
+    transparent 44%
+  );
+  --mm-glass-fill: color-mix(in oklab, var(--mm-bg) 68%, transparent);
+  --mm-glass-border: color-mix(in oklab, white 15%, transparent);
 }
 
 /* ---------------------------------------------------------------------------
@@ -880,4 +919,206 @@
     border-radius: 999px;
     background: var(--mm-bg);
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * HOST-ISOLATED LIQUID MATERIAL
+ *
+ * ComfyUI's own stylesheet is loaded after this extension and contains
+ * UNLAYERED element rules (`button`, `input`, `[role=dialog]`, …). Unlayered
+ * host rules beat every declaration in our cascade layers, which is how a
+ * perfectly good glass button could collapse into the browser/host's opaque
+ * grey bevelled control. These scoped material rules therefore intentionally
+ * live outside @layer and protect only the optical properties with !important.
+ * Layout utilities remain layered; variants select the material through
+ * --mm-control-* custom properties instead of fighting the host cascade.
+ * ------------------------------------------------------------------------- */
+
+#comfyui-model-manager :where(button, input, textarea, select),
+.mm-scope :where(button, input, textarea, select) {
+  border-radius: var(--mm-radius-ctl) !important;
+  background-color: var(--mm-control-fill) !important;
+  background-image: var(--mm-control-image) !important;
+  border: 0.5px solid var(--mm-control-border) !important;
+  box-shadow: var(--mm-control-shadow) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  color: var(--mm-control-fg) !important;
+  font: inherit !important;
+}
+
+#comfyui-model-manager :where(button, input, textarea, select):hover,
+.mm-scope :where(button, input, textarea, select):hover {
+  --mm-control-border: color-mix(in oklab, var(--mm-control-fg) 48%, transparent);
+}
+
+#comfyui-model-manager :where(button, input, textarea, select):focus-visible,
+.mm-scope :where(button, input, textarea, select):focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--mm-accent) 72%, transparent) !important;
+  outline-offset: 2px !important;
+}
+
+#comfyui-model-manager :where(button, input, textarea, select):disabled,
+.mm-scope :where(button, input, textarea, select):disabled {
+  opacity: 0.45 !important;
+}
+
+/* Nested fields own their outline at the composite wrapper, not twice. */
+#comfyui-model-manager :where([data-mm-bare]),
+.mm-scope :where([data-mm-bare]) {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* One material family, selected by semantic tone rather than utility order. */
+.mm-button[data-variant='default'],
+#comfyui-model-manager
+  :where(button[data-state='active'], button[data-state='checked'], [data-active='true']),
+.mm-scope :where(button[data-state='active'], button[data-state='checked'], [data-active='true']) {
+  --mm-control-fill: color-mix(in oklab, var(--mm-accent) 20%, transparent);
+  --mm-control-border: color-mix(in oklab, var(--mm-accent) 48%, transparent);
+  --mm-control-fg: var(--mm-accent);
+}
+
+.mm-button[data-variant='destructive'],
+.mm-tone-danger {
+  --mm-control-fill: color-mix(in oklab, var(--mm-danger) 17%, transparent);
+  --mm-control-border: color-mix(in oklab, var(--mm-danger) 44%, transparent);
+  --mm-control-fg: var(--mm-danger);
+}
+
+.mm-button[data-variant='secondary'] {
+  --mm-control-fill: color-mix(in oklab, var(--mm-fg) 11%, transparent);
+  --mm-control-border: color-mix(in oklab, var(--mm-fg) 22%, transparent);
+}
+
+.mm-button[data-variant='outline'] {
+  --mm-control-fill: color-mix(in oklab, var(--mm-fg) 4%, transparent);
+  --mm-control-border: color-mix(in oklab, var(--mm-fg) 28%, transparent);
+}
+
+.mm-button[data-variant='ghost'] {
+  --mm-control-fill: color-mix(in oklab, var(--mm-fg) 4%, transparent);
+  --mm-control-border: color-mix(in oklab, var(--mm-fg) 12%, transparent);
+}
+
+.mm-button[data-variant='link'] {
+  --mm-control-fill: transparent;
+  --mm-control-image: none;
+  --mm-control-border: transparent;
+  --mm-control-shadow: none;
+  --mm-control-fg: var(--mm-accent);
+
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.mm-button[data-variant='link']:hover {
+  --mm-control-border: transparent !important;
+}
+
+.mm-button[data-size='default'],
+.mm-button[data-size='lg'] {
+  padding-inline: 1rem !important;
+}
+
+.mm-button[data-size='sm'] {
+  padding-inline: 0.75rem !important;
+}
+
+.mm-button[data-size='xs'] {
+  padding-inline: 0.5rem !important;
+  font-size: 0.75rem !important;
+}
+
+.mm-button[data-size^='icon'] {
+  padding: 0 !important;
+}
+
+.mm-liquid-control {
+  background-color: var(--mm-control-fill);
+  background-image: var(--mm-control-image);
+  border-color: var(--mm-control-border);
+  box-shadow: var(--mm-control-shadow);
+  backdrop-filter: blur(16px) saturate(180%);
+  -webkit-backdrop-filter: blur(16px) saturate(180%);
+}
+
+.mm-button {
+  transition:
+    transform 220ms var(--mm-liquid-ease),
+    box-shadow 220ms var(--mm-liquid-ease),
+    background-color 220ms var(--mm-liquid-ease),
+    border-color 220ms var(--mm-liquid-ease);
+}
+
+@media (hover: hover) {
+  .mm-button[data-variant]:not([data-variant='link']):hover {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 0.5px 0 var(--mm-liquid-shine),
+      inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 12%, transparent),
+      0 2px 4px color-mix(in oklab, var(--mm-fg) 12%, transparent),
+      0 8px 18px -10px color-mix(in oklab, var(--mm-accent) 50%, transparent);
+  }
+}
+
+.mm-button[data-variant]:not([data-variant='link']):active {
+  transform: translateY(0.5px) scale(0.985);
+}
+
+.mm-glass,
+.mm-glass-light {
+  border: 1px solid var(--mm-glass-border) !important;
+  background-color: var(--mm-glass-fill) !important;
+  background-image: var(--mm-glass-image) !important;
+  box-shadow: var(--mm-glass-shadow) !important;
+}
+
+.mm-glass {
+  backdrop-filter: blur(30px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(30px) saturate(180%) !important;
+}
+
+.mm-glass-light {
+  --mm-glass-fill: color-mix(in oklab, var(--mm-bg) 54%, transparent);
+  --mm-glass-shadow:
+    inset 0 0.5px 0 var(--mm-liquid-shine),
+    inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 8%, transparent), var(--mm-shadow-2);
+
+  backdrop-filter: blur(18px) saturate(175%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(175%) !important;
+}
+
+[role='dialog'].mm-glass {
+  border-radius: var(--mm-radius-dlg) !important;
+}
+
+.mm-glass-light.mm-liquid-hover,
+.mm-glass.mm-liquid-hover {
+  transition:
+    transform 280ms var(--mm-liquid-ease),
+    box-shadow 280ms var(--mm-liquid-ease),
+    border-color 280ms var(--mm-liquid-ease);
+}
+
+@media (hover: hover) {
+  .mm-glass-light.mm-liquid-hover:hover,
+  .mm-glass.mm-liquid-hover:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in oklab, var(--mm-accent) 38%, transparent) !important;
+    box-shadow:
+      inset 0 0.5px 0 var(--mm-liquid-shine),
+      inset 0 -0.5px 0 color-mix(in oklab, var(--mm-fg) 10%, transparent),
+      var(--mm-shadow-3),
+      0 10px 30px -18px color-mix(in oklab, var(--mm-accent) 58%, transparent) !important;
+  }
+}
+
+.mm-glass-light[data-active='true'] {
+  --mm-glass-fill: color-mix(in oklab, var(--mm-accent) 17%, transparent);
+  --mm-glass-border: color-mix(in oklab, var(--mm-accent) 42%, transparent);
 }

@@ -104,7 +104,9 @@ const openSaveCollection = () => {
     bar sideways instead of clipping controls out of sight (the defect the
     unified toolbar fixes).
   -->
-  <div class="flex w-full items-center gap-4 overflow-x-auto px-4 pb-4">
+  <div
+    class="mm-glass-light flex w-full items-center gap-4 overflow-x-auto rounded-mm-card px-4 py-3"
+  >
     <template v-if="mode === 'folder'">
       <Button
         variant="ghost"

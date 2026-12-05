@@ -16,7 +16,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     v-bind="forwarded"
     :class="cn('relative flex w-full touch-none items-center select-none', props.class)"
   >
-    <SliderTrack class="relative h-1.5 w-full grow overflow-hidden rounded-full bg-mm-fg/10">
+    <SliderTrack class="mm-glass-light relative h-1.5 w-full grow overflow-hidden rounded-full">
       <SliderRange class="absolute h-full bg-mm-accent/80" />
     </SliderTrack>
     <SliderThumb
