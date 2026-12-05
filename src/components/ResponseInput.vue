@@ -1,7 +1,7 @@
 <template>
   <div
     :class="[
-      'mm-transition flex items-center gap-2 rounded-mm-ctl border px-3 py-2',
+      'mm-liquid-control mm-transition flex items-center gap-2 rounded-mm-ctl border px-3 py-2',
       'border-mm-fg/12 bg-mm-fg/6 shadow-mm-glass-1 backdrop-blur-md',
       'focus-within:border-mm-accent/60',
     ]"
@@ -27,6 +27,7 @@
     -->
     <input
       ref="inputRef"
+      data-mm-bare
       class="min-w-0 flex-1 border-none bg-transparent text-sm text-mm-fg outline-none placeholder:text-mm-muted-fg"
       type="text"
       :value="content ?? ''"
@@ -49,6 +50,7 @@
       v-if="allowClear"
       v-show="content"
       type="button"
+      data-mm-bare
       class="mm-transition size-4 border-0 bg-transparent p-0 text-mm-muted-fg hover:scale-110 hover:text-mm-fg"
       @click="clearContent"
     >

@@ -2,7 +2,8 @@
   <div
     ref="container"
     :data-dragging="isDragging ? 'true' : 'false'"
-    class="mm-liquid-hover mm-transition relative h-full rounded-mm-card select-none hover:bg-mm-fg/6"
+    :data-active="selected"
+    class="mm-glass-light mm-liquid-hover mm-transition relative h-full rounded-mm-card select-none"
     @mouseenter="folderIcon?.enter()"
     @mouseleave="folderIcon?.leave()"
   >

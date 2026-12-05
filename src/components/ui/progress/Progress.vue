@@ -65,7 +65,7 @@ const delegatedProps = reactiveOmit(props, 'class', 'mode', 'modelValue')
     <ProgressRoot
       v-bind="delegatedProps"
       :model-value="isIndeterminate ? null : numericValue"
-      :class="cn('relative h-2 w-full overflow-hidden rounded-full bg-mm-fg/10', props.class)"
+      :class="cn('mm-glass-light relative h-2 w-full overflow-hidden rounded-full', props.class)"
     >
       <ProgressIndicator
         v-if="isIndeterminate"

@@ -1,5 +1,7 @@
 <template>
-  <li class="mm-liquid-hover mm-transition rounded-mm-card border border-mm-border bg-mm-fg/3 p-4">
+  <li
+    class="mm-glass-light mm-liquid-hover mm-transition rounded-mm-card border border-mm-border p-4"
+  >
     <div class="flex gap-4 overflow-hidden whitespace-nowrap">
       <div class="preview-aspect h-18">
         <div v-if="isVideoUrl(item.preview)" class="size-full">
@@ -37,7 +39,7 @@
           </button>
           <button
             type="button"
-            class="mm-transition h-6 cursor-pointer border-0 bg-transparent p-0 hover:scale-110"
+            class="mm-tone-danger mm-transition h-6 cursor-pointer border-0 bg-transparent p-0 hover:scale-110"
             :title="$t('delete')"
             :aria-label="$t('delete')"
             @click="item.deleteTask"
@@ -45,7 +47,7 @@
             <Trash2 class="size-5 text-mm-danger hover:brightness-110" />
           </button>
         </div>
-        <div class="h-2 overflow-hidden rounded-full bg-mm-fg/10">
+        <div class="mm-glass-light h-2 overflow-hidden rounded-full">
           <div
             class="mm-transition h-full rounded-full bg-mm-accent"
             :class="{ 'animate-pulse': isLocal && item.status === 'doing' }"

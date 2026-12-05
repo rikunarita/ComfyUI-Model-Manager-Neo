@@ -17,12 +17,13 @@ const props = defineProps<Props>()
   <div
     :class="
       cn(
-        'mm-transition group flex h-7 cursor-default items-center gap-1 rounded-mm-ctl px-2 text-sm',
+        'mm-glass-light mm-transition group flex h-7 cursor-default items-center gap-1 rounded-mm-ctl px-2 text-sm',
         'hover:bg-mm-surface-hover',
         isSelected && 'bg-mm-surface-selected text-mm-accent',
         props.class,
       )
     "
+    :data-active="isSelected"
     :style="{ paddingLeft: `${level * 16 + 8}px` }"
   >
     <ChevronRight
