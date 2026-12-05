@@ -59,7 +59,7 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 
 [English](README.md) · **日本語** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-![Hero overview](demo-assets/hero.webm)
+![Hero overview](assets/demo/hero.webm)
 
 </div>
 
@@ -133,7 +133,8 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 
 **2. 刷新・強化されたポイント**
 
-- <img src="https://api.iconify.design/lucide/layers.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **グラスモフィズム UI** — 半透明・ぼかし・奥行き対応のインターフェース。
+- <img src="https://api.iconify.design/lucide/layers.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Liquid Glass UI** — 極薄の屈折リム、重なるハイライト、控えめな動きを備えた
+  半透明の表面。
   ComfyUI 自身のライト/ダークパレットに自動で追従します。
 - <img src="https://api.iconify.design/lucide/puzzle.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Reka-UI への全面刷新** — PrimeVue 依存は軽量でヘッドレスな
   **[reka-ui]** プリミティブ + **Tailwind CSS v4** + **[Lucide]** アイコンへ
@@ -161,7 +162,7 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 
 ### 1. フラット「モデル」ビュー — 検索・並び替え・グリッドサイズ変更
 
-![Flat models grid](demo-assets/view-flat.avif)
+![Flat models grid](assets/demo/view-flat.avif)
 
 **フラット**レイアウトのマネージャーウィンドウ: ガラス製のモデルカードのグリッド
 （プレビュー・種別とサイズのチップ付き）、検索バー、種別/並び替え/カードサイズの
@@ -169,7 +170,7 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 
 ### 2. フォルダ（エクスプローラ）ビュー — ディレクトリツリーを辿る
 
-![Folder explorer view](demo-assets/view-folders.avif)
+![Folder explorer view](assets/demo/view-folders.avif)
 
 **フォルダ**レイアウトの 1 階層目。ブレッドクラムとペールターコイズの
 ガラスフォルダカードが表示され、カードをホバーするとフォルダがふわりと
@@ -179,22 +180,22 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 
 |                                                                              |                                                                                                        |
 | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| ![Model info](demo-assets/model-info.avif)                                   | ![Edit mode](demo-assets/model-edit.avif)                                                              |
+| ![Model info](assets/demo/model-info.avif)                                   | ![Edit mode](assets/demo/model-edit.avif)                                                              |
 | _モデル情報: プレビュー、基本情報テーブル、Description / Information タブ。_ | _編集モード: 種別ドロップダウン、フォルダピッカーボタン、`folder/name` 接頭辞を受け付けるファイル名。_ |
 
 |                                                                                                |                                                                                                |
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| ![Hugging Face upload](demo-assets/hf-upload.avif)                                             | ![Japanese UI](demo-assets/ja-model-info.avif)                                                 |
+| ![Hugging Face upload](assets/demo/hf-upload.avif)                                             | ![Japanese UI](assets/demo/ja-model-info.avif)                                                 |
 | _Hugging Face へアップロード、ステップ 3: リポジトリ ID、作成時プライベート指定、保存先パス。_ | _同じウィンドウの**日本語**表示 — UI は English / 中文（簡繁）/ 日本語 の完全バンドルを同梱。_ |
 
 ### 4. モデル名検索と safetensors テンソルツリー
 
 |                                                                                                               |                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| ![マルチプラットフォーム検索](demo-assets/search-columns.avif)                                                | ![テンソルツリー](demo-assets/tensor-tree.avif)                                                              |
+| ![マルチプラットフォーム検索](assets/demo/search-columns.avif)                                                | ![テンソルツリー](assets/demo/tensor-tree.avif)                                                              |
 | _1 つのクエリで 3 ハブ: Hugging Face / ModelScope / Civitai の列にアバター・ダウンロード数・ディープリンク。_ | _Information タブは safetensors ヘッダを折りたたみ可能なフォルダツリーで描画（Hugging Face ビューア様式）。_ |
 
-10 秒間のツアーは [`demo-assets/hero.webm`](demo-assets/hero.webm) をご覧ください。
+10 秒間のツアーは [`assets/demo/hero.webm`](assets/demo/hero.webm) をご覧ください。
 
 ---
 
@@ -232,7 +233,7 @@ comfy node install comfyui-model-manager-neo
 その後 **ComfyUI を再起動**してください。Python 依存
 （`huggingface_hub`・`hf_xet`・`modelscope_hub`・`markdownify`）は初回起動時に
 自動インストールされます。Web バンドルは [`web/`](web) に、Rust コアは
-[`native/native-bin/`](native/native-bin) にビルド済みで同梱されているため、
+[`native/bin/`](native/bin) にビルド済みで同梱されているため、
 拡張機能の_実行_に Node.js もコンパイラも不要です — コアのロードは単なる
 `import` です（対応プラットフォームは[エンジンの表](#the-engine)参照）。
 
@@ -595,16 +596,16 @@ Stable ABI フレーバごとに 1 本、ロードは `import` だけ:
 
 | プラットフォーム                 | 成果物                                          | 要件                                                 |
 | -------------------------------- | ----------------------------------------------- | ---------------------------------------------------- |
-| Linux x86_64                     | `native-bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）            |
-| Linux aarch64                    | `native-bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                         |
-| macOS（Intel & Apple Silicon）   | `native-bin/macos-universal2/mm_core.abi3.so`   | 1 本の fat binary — Intel 10.12+ / Apple Silicon 11+ |
-| Windows x86_64                   | `native-bin/windows-x86_64/mm_core.pyd`         | MSVC ビルド                                          |
-| Windows ARM64                    | `native-bin/windows-arm64/mm_core.pyd`          | MSVC ビルド（ARM64）                                 |
-| Linux x86_64（フリースレッド）   | `native-bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28・フリースレッド CPython 3.15+           |
-| Linux aarch64（フリースレッド）  | `native-bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28・フリースレッド CPython 3.15+           |
-| macOS（フリースレッド）          | `native-bin/macos-universal2t/mm_core.abi3t.so` | 1 本の fat binary・フリースレッド CPython 3.15+      |
-| Windows x86_64（フリースレッド） | `native-bin/windows-x86_64t/mm_core.pyd`        | MSVC ビルド・フリースレッド CPython 3.15+            |
-| Windows ARM64（フリースレッド）  | `native-bin/windows-arm64t/mm_core.pyd`         | MSVC ビルド（ARM64）・フリースレッド CPython 3.15+   |
+| Linux x86_64                     | `native/bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28（Debian 10 / Ubuntu 20.04+）            |
+| Linux aarch64                    | `native/bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                         |
+| macOS（Intel & Apple Silicon）   | `native/bin/macos-universal2/mm_core.abi3.so`   | 1 本の fat binary — Intel 10.12+ / Apple Silicon 11+ |
+| Windows x86_64                   | `native/bin/windows-x86_64/mm_core.pyd`         | MSVC ビルド                                          |
+| Windows ARM64                    | `native/bin/windows-arm64/mm_core.pyd`          | MSVC ビルド（ARM64）                                 |
+| Linux x86_64（フリースレッド）   | `native/bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28・フリースレッド CPython 3.15+           |
+| Linux aarch64（フリースレッド）  | `native/bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28・フリースレッド CPython 3.15+           |
+| macOS（フリースレッド）          | `native/bin/macos-universal2t/mm_core.abi3t.so` | 1 本の fat binary・フリースレッド CPython 3.15+      |
+| Windows x86_64（フリースレッド） | `native/bin/windows-x86_64t/mm_core.pyd`        | MSVC ビルド・フリースレッド CPython 3.15+            |
+| Windows ARM64（フリースレッド）  | `native/bin/windows-arm64t/mm_core.pyd`         | MSVC ビルド（ARM64）・フリースレッド CPython 3.15+   |
 
 各プラットフォームの 1 バイナリが **CPython 3.12 以降**すべてに対応します
 （Stable ABI、`abi3-py312` — CI で 3.12 と 3.14 に対して実証）。
@@ -665,8 +666,8 @@ codec は zenwebp（AGPL-3.0）を使用 — 全文は [`native/NOTICE`](native/
 
 この節は GPL-3.0 ライセンスが求める通り、フォークの差分を明示します。
 比較の基準は [`hayden-cn/ComfyUI-Model-Manager`](https://github.com/hayden-cn/ComfyUI-Model-Manager)
-**v2.8.5** です。機能は保持・拡張されており、_削除_されたのは 3 つ —
-PrimeVue 依存、バッチスキャン機能、ノードコピーボタンです
+**v2.8.5** です。機能は保持・拡張されており、_削除_されたのは 4 つ —
+PrimeVue 依存、バッチスキャン機能、ノードコピーボタン、UI パフォーマンスマークです
 （[削除された機能](#removed-features)参照）。
 
 ### <img src="https://api.iconify.design/lucide/palette.svg?color=%23d946ef" width="26" height="26" align="middle" alt=""> インターフェース
@@ -703,7 +704,7 @@ HTTP ルート 19 本）ですが、Neo は 16 モジュール・42 ルートへ
 | フォルダ監視           | —                                                                                                                         | 任意のネイティブ `notify` watcher（既定 OFF）: 種別単位で約 1.5 秒の更新、ネットワークマウントはスキップ、inotify 予算枯渇は 30 秒 TTL 更新へフォールバック                                                                                                                                                         |
 | ライブラリ衛生         | —                                                                                                                         | 孤立サイドカー/空フォルダの一斉検査と一括削除                                                                                                                                                                                                                                                                       |
 | アップロード preflight | —                                                                                                                         | HF/ModelScope アップロードの重複検出ハッシュをネイティブコアで実行（GIL 解放）                                                                                                                                                                                                                                      |
-| 配布                   | プリビルドの web バンドルを初回起動時に GitHub Releases からダウンロード                                                  | web バンドルは `web/` に、Rust コアは `native/native-bin/` に同梱 — 初回起動時の取得は Python 依存 4 点のみ                                                                                                                                                                                                         |
+| 配布                   | プリビルドの web バンドルを初回起動時に GitHub Releases からダウンロード                                                  | web バンドルは `web/` に、Rust コアは `native/bin/` に同梱 — 初回起動時の取得は Python 依存 4 点のみ                                                                                                                                                                                                                |
 
 元版に対する機能面の追加 — **ModelScope 統合の一式**（ダウンロード元・
 アップロード先・検索ハブ・認証）、Hugging Face へのアップロード、
@@ -781,6 +782,28 @@ Rust ワークスペースに **clippy `-D warnings`** + **rustfmt** を備え�
 ## <img src="https://api.iconify.design/lucide/trash-2.svg?color=%23ef4444" width="34" height="34" align="middle" alt=""> 削除された機能
 
 <a id="removed-feature"></a>
+
+### バージョンを指定した再ダウンロード
+
+モデル詳細の上部バーにある**更新＋ダウンロード**の組み合わせボタンから、
+次の 2 種類を実行できます:
+
+- **最新バージョンを再ダウンロード** — ハブの既定リビジョンを取得し、現在の
+  種別・フォルダ・ファイル名を維持して通常のダウンロードタスクで置き換えます。
+- **バージョンを確認・新規ダウンロード** — Hugging Face / ModelScope では
+  **40 桁のコミットハッシュ**を入力します。CivitAI ではバージョン名の一覧から
+  選択できます。
+
+新しいファイルの取得が成功するまで、既存モデル・プレビュー・
+説明は保持されます。置換はアトミックに行い、失敗時は元のファイル一式を復旧
+します。タスク作成後にファイルが変更されていた場合は上書きせず中止します。
+進捗はダウンロード一覧で確認できます。
+
+### UI のパフォーマンスマーク
+
+「UI のパフォーマンスマークを記録する」設定と計測スクリプトは削除しました。
+開発者向けのヘッドレス描画ベンチマークは残っていますが、利用者のブラウザに
+マークを記録することはありません。
 
 ### <img src="https://api.iconify.design/lucide/scan-search.svg?color=%23ef4444" width="26" height="26" align="middle" alt=""> バッチスキャン
 
@@ -879,7 +902,7 @@ Rust コアの作業には stable ツールチェーンで十分です — debug
 
 ```bash
 cd native && cargo build -p mm-core
-cp target/debug/libmm_core.so native-bin/linux-x86_64/mm_core.abi3.so   # 自分のプラットフォームのタグ
+cp target/debug/libmm_core.so native/bin/linux-x86_64/mm_core.abi3.so   # 自分のプラットフォームのタグ
 ```
 
 `scripts/build-native.sh --target <tag> --size-gate` が出荷用 release 成果物を
@@ -971,7 +994,7 @@ TypeScript/Vue・Python・Rust、そして GitHub Actions ワークフロー自�
 ├─ native/                # Rust ワークスペース（GPL-3.0・帰属は native/NOTICE）
 │  ├─ crates/znn-codec/   #   ZipNN フォーマットコア + scan/hash/header/webp（+ fuzz/）
 │  ├─ crates/mm-core/     #   PyO3 abi3 バインディング（mm_core モジュール）
-│  └─ native-bin/         #   プラットフォームタグ別のプリビルドバイナリ（main へコミット）
+│  └─ bin/         #   プラットフォームタグ別のプリビルドバイナリ（main へコミット）
 ├─ src/                   # Vue 3 フロントエンド
 │  ├─ components/         #   アプリコンポーネント + ui/（reka-ui ラッパー）
 │  ├─ hooks/              #   store・models・download・zipnn・upload・config 等

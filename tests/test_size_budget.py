@@ -290,7 +290,7 @@ def test_non_binary_files_do_not_count(tmp_path, runner):
 def test_the_total_guideline_is_advisory_not_a_gate(tmp_path, runner):
     """The 40 MB total is a GUIDELINE: an overage warns, it never fails.
 
-    User decision (Agent/MEMO.md §1.1): the per-binary 5 MiB budget is the
+    User decision (Agent/MEMO.md): the per-binary 5 MiB budget is the
     hard gate, the total is advisory and the shipped set already exceeds it
     (~41.7 MiB). Nothing exercised this branch — making it ``exit 1`` left the
     whole suite green (measured), which would turn every future release run

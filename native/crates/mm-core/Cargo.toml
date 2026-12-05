@@ -47,7 +47,7 @@ stable-abi = ["pyo3/abi3-py312"]
 # guide). The BUILD HOST must be Python >= 3.15 (PyO3 host >=
 # target; CI uses the 3.15 final from the runner manifest — 3.15 stable decision settled
 # 2026-10-13).
-# Artifacts land in native-bin/<tag>t/ (mm_core.abi3t.so, or
+# Artifacts land in bin/<tag>t/ (mm_core.abi3t.so, or
 # mm_core.pyd on Windows) and load on BOTH the free-threaded AND the GIL
 # build of CPython 3.15+; the GIL floor stays on the `stable-abi` artifacts
 # (free-threaded builds cannot load plain abi3 — PEP 803 runtime check).

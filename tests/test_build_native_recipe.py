@@ -22,7 +22,7 @@ by mutation (each of these survived before this module existed):
 
 The recipes are executed here against a FAKE toolchain inside a throwaway
 copy of the repository layout, so no compiler, no network and no real
-artifact is involved — and the committed ``native/native-bin/`` is never
+artifact is involved — and the committed ``native/bin/`` is never
 written to (the script derives every path from its own location).
 
 The fake ``maturin`` drops DECOY wheels (the other flavour, the other
@@ -49,7 +49,7 @@ SCRIPT = REPO_ROOT / "scripts" / "build-native.sh"
 # Every target the dispatcher accepts, with the recipe it must produce.
 #   tool     — the build tool the recipe drives
 #   flavour  — the Stable-ABI flavour (the `ft` Cargo feature)
-#   tag      — the native-bin/ directory the artifact must land in
+#   tag      — the bin/ directory the artifact must land in
 #   name     — the file name inside it (Windows keeps the plain .pyd in BOTH
 #              flavours: PEP 803 changes the ABI, not the extension suffix)
 LINUX_TARGETS = {
@@ -272,7 +272,7 @@ def _build(
     )
     log = tmp_path / "argv.jsonl"
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
-    return proc, calls, root / "native" / "native-bin"
+    return proc, calls, root / "native" / "bin"
 
 
 def _features(argv: list[str]) -> list[str]:

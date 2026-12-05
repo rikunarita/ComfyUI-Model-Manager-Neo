@@ -27,7 +27,7 @@ from pathlib import Path
 
 
 def _platform_tag() -> str | None:
-    """The `native/native-bin/<tag>` directory of this machine.
+    """The `native/bin/<tag>` directory of this machine.
 
     Mirrors ``py/native.py``'s GIL-build base tags for EVERY platform the
     project ships — including Windows ARM64 (``windows-arm64``). The map is
@@ -74,7 +74,7 @@ def main() -> int:
 
     repo = Path(args.repo).resolve()
     tag = _platform_tag()
-    bin_dir = repo / "native" / "native-bin" / (tag or "")
+    bin_dir = repo / "native" / "bin" / (tag or "")
     if tag is None or not bin_dir.is_dir() or not any(bin_dir.iterdir()):
         print(json.dumps({"skipped": f"no native binary for {tag} ({bin_dir})"}))
         return 0

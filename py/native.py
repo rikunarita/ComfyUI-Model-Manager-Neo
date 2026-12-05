@@ -2,14 +2,14 @@
 
 The baseline measurements scaffolded the native-core refresh: the heavy ZipNN/scan/hash
 work moves into a Rust extension module that ships as
-**prebuilt binaries** under ``native/native-bin/<platform tag>/``. Loading is
+**prebuilt binaries** under ``native/bin/<platform tag>/``. Loading is
 deliberately dumb and side-effect free — platform detection, one ``sys.path``
 entry, one ``import``, one version check. **No compilation, no pip, no
 network**; when anything does not line up, the module simply
 reports ``available() is False`` plus a human-readable ``reason()``.
 
 The prebuilt distribution removed the ``MM_NATIVE`` transition switch: the prebuilt core under
-``native-bin/`` is the SINGLE native path (the vendored C core and its Python
+``bin/`` is the SINGLE native path (the vendored C core and its Python
 frontends are gone). ``load()`` never raises — when the binary is missing or
 the handshake fails it reports ``available() is False`` plus a human-readable
 ``reason()``, and each feature decides its own degradation: the ZipNN routes
@@ -73,7 +73,7 @@ MIN_GIL_VERSION = (3, 12)
 MIN_FT_VERSION = (3, 15)
 
 _NATIVE_DIR = "native"
-_NATIVE_BIN_DIR = "native-bin"
+_NATIVE_BIN_DIR = "bin"
 _MODULE_NAME = "mm_core"
 
 # Loaded module (None until a successful load()).
@@ -175,7 +175,7 @@ def _base_platform_tag() -> str | None:
 
 
 def platform_tag() -> str | None:
-    """The ``native-bin/`` subdirectory for this machine, or None.
+    """The ``bin/`` subdirectory for this machine, or None.
 
     The abi3t work (2026-10) routes each interpreter flavour to its own
     artifact family on top of the base tags:
@@ -267,7 +267,7 @@ def load() -> bool:
 
     bin_dir = utils.join_path(config.extension_uri, _NATIVE_DIR, _NATIVE_BIN_DIR, tag)
     if not os.path.isdir(bin_dir):
-        _reason = f"native-bin directory missing for {tag}: {bin_dir}"
+        _reason = f"bin directory missing for {tag}: {bin_dir}"
         return False
 
     if bin_dir not in sys.path:
@@ -289,7 +289,7 @@ def load() -> bool:
     # pip package) would be handed back WITHOUT ever consulting `bin_dir`,
     # and a cooperative `api_version()` on it would pass the handshake below
     # while the real native core was never loaded. Accept the module only
-    # when its file really lives inside the probed native-bin directory.
+    # when its file really lives inside the probed bin directory.
     # (A PRE-EXISTING foreign module is NOT evicted from sys.modules — it
     # belongs to whoever imported it; we only refuse to adopt it. A module
     # THIS import just created and we now reject IS evicted, mirroring the
@@ -316,7 +316,7 @@ def load() -> bool:
         )
         # A module that imported fine but FAILED the handshake must not linger
         # in sys.modules: anything else doing `import mm_core` (or a retry
-        # against a fixed native-bin) would silently pick the rejected module
+        # against a fixed bin) would silently pick the rejected module
         # back up instead of failing/reporting cleanly.
         sys.modules.pop(_MODULE_NAME, None)
         return False

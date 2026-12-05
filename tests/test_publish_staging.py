@@ -1,7 +1,7 @@
-"""Contract tests for the ``publish-native-bin`` staging program in native.yml.
+"""Contract tests for the ``publish-bin`` staging program in native.yml.
 
 That step is the ONLY authorised writer of the ten shipped binaries (it runs on
-``main`` pushes and commits ``native/native-bin/``), and it is the one place
+``main`` pushes and commits ``native/bin/``), and it is the one place
 where a mistake reaches every user of the prebuilt distribution:
 
 * GIL and free-threaded Windows artifacts share the file name ``mm_core.pyd``
@@ -53,7 +53,7 @@ def _bash_executable() -> str:
 
 
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "native.yml"
-STEP_NAME = "Stage the ten platform binaries into native/native-bin/"
+STEP_NAME = "Stage the ten platform binaries into native/bin/"
 
 # The shipped shape: 5 platforms x 2 Stable-ABI flavours.
 TARGETS = {
@@ -108,7 +108,7 @@ def _run(tmp_path: pathlib.Path, layout: dict[str, bytes]) -> tuple[int, str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
     (artifacts).mkdir(exist_ok=True)
-    (tmp_path / "native" / "native-bin").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "native" / "bin").mkdir(parents=True, exist_ok=True)
     script = tmp_path / "stage_native_bin.py"
     script.write_text(_staging_program(), encoding="utf-8")
     proc = subprocess.run(
@@ -135,7 +135,7 @@ def test_the_directory_layout_stages_all_ten_binaries(tmp_path):
     layout = _directory_tag_layout()
     code, output = _run(tmp_path, layout)
     assert code == 0, output
-    staged = tmp_path / "native" / "native-bin"
+    staged = tmp_path / "native" / "bin"
     for tag, name in TARGETS.items():
         assert (staged / tag / name).read_bytes() == f"BYTES-{tag}".encode(), tag
     assert len([p for p in staged.rglob("*") if p.is_file()]) == 10
@@ -149,7 +149,7 @@ def test_one_flavour_missing_fails_instead_of_publishing_a_stale_binary(tmp_path
     assert "missing platform binaries" in output
     assert "windows-arm64t" in output
     # nothing is written when the set is incomplete
-    assert not any((tmp_path / "native" / "native-bin").rglob("*.pyd"))
+    assert not any((tmp_path / "native" / "bin").rglob("*.pyd"))
 
 
 def test_duplicate_tag_is_rejected(tmp_path):
@@ -208,7 +208,7 @@ VERIFY_STEP_NAME = "Verify all ten platform binaries are staged in the worktree"
 def _verify_step_script() -> str:
     """The post-staging verification step, parsed out of native.yml by name."""
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    steps = workflow["jobs"]["publish-native-bin"]["steps"]
+    steps = workflow["jobs"]["publish-bin"]["steps"]
     matches = [s for s in steps if s.get("name") == VERIFY_STEP_NAME]
     assert len(matches) == 1, f"expected exactly one {VERIFY_STEP_NAME!r} step, found {len(matches)}"
     script = matches[0]["run"]
@@ -230,7 +230,7 @@ def test_the_step_still_verifies_all_ten_paths_after_staging():
     match = re.search(r"for f in (.*?); do", script, re.DOTALL)
     assert match, f"the verification step no longer iterates a path list: {script!r}"
     listed = match.group(1).replace("\\\n", " ").split()
-    expected = [f"native/native-bin/{tag}/{name}" for tag, name in TARGETS.items()]
+    expected = [f"native/bin/{tag}/{name}" for tag, name in TARGETS.items()]
     assert len(listed) == len(expected), f"duplicate/extra entries in the verification list: {listed}"
     assert sorted(listed) == sorted(expected), (listed, expected)
 
@@ -244,7 +244,7 @@ def test_the_verification_step_rejects_a_missing_or_empty_binary(tmp_path, defec
     latter through to the commit.
     """
     bash = _bash_executable()
-    staged = tmp_path / "native" / "native-bin"
+    staged = tmp_path / "native" / "bin"
     for tag, name in TARGETS.items():
         path = staged / tag / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -265,7 +265,7 @@ def test_the_verification_step_rejects_a_missing_or_empty_binary(tmp_path, defec
 def test_the_verification_step_accepts_the_complete_set(tmp_path):
     """The positive control: ten non-empty files pass (the gate is not stuck)."""
     bash = _bash_executable()
-    staged = tmp_path / "native" / "native-bin"
+    staged = tmp_path / "native" / "bin"
     for tag, name in TARGETS.items():
         path = staged / tag / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -308,7 +308,7 @@ def test_the_content_fallback_maps_each_container_to_its_own_platform(tmp_path):
         layout[f"{tag}/mm_core.pyd"] = f"BYTES-{tag}".encode()
     code, output = _run(tmp_path, layout)
     assert code == 0, output
-    staged = tmp_path / "native" / "native-bin"
+    staged = tmp_path / "native" / "bin"
     for tag, payload in payloads.items():
         assert (staged / tag / TARGETS[tag]).read_bytes() == payload, tag
     for tag in ("windows-x86_64", "windows-x86_64t", "windows-arm64", "windows-arm64t"):

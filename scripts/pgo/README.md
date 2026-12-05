@@ -68,7 +68,7 @@ scripts/build-native.sh --target linux-x86_64 --size-gate --pgo /tmp/pgo-prof/me
 # 5. 効果計測（A/B 交互・steal ゲート・側別中央値判定 — min/best 並記）
 python3 scripts/pgo/train.py --measure \
   --a <baseline の mm_core があるディレクトリ> \
-  --b native/native-bin/linux-x86_64 \
+  --b native/bin/linux-x86_64 \
   --rounds 5 --json-out /tmp/pgo-measure.json
 ```
 

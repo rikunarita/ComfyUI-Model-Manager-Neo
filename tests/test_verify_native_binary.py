@@ -673,7 +673,7 @@ class TestElfChecks:
 
     def test_real_linux_artifacts_pass_their_own_tags(self):
         for tag, name in (("linux-x86_64", "linux-x86_64"), ("linux-aarch64", "linux-aarch64")):
-            path = REPO_ROOT / "native" / "native-bin" / name / "mm_core.abi3.so"
+            path = REPO_ROOT / "native" / "bin" / name / "mm_core.abi3.so"
             if not path.exists():
                 pytest.skip(f"tracked prebuilt {path.name} for {tag} not present")
             ok, report = _verify.check_elf(path.read_bytes(), tag, "2.28")
@@ -835,7 +835,7 @@ class TestClosedTagTable:
         assert "linux-x86_64" in report["error"] and "linux-aarch64t" in report["error"]
 
 
-# (tag, path inside native/native-bin/) for every artifact the publish job
+# (tag, path inside native/bin/) for every artifact the publish job
 # ships; entries missing on this branch (dev commits no ARM64 binaries) skip.
 _SHIPPED_ARTIFACTS = [
     ("linux-x86_64", "linux-x86_64/mm_core.abi3.so"),
@@ -860,7 +860,7 @@ class TestRealArtifacts:
 
     @pytest.mark.parametrize(("tag", "relative"), _SHIPPED_ARTIFACTS, ids=[a[0] for a in _SHIPPED_ARTIFACTS])
     def test_shipped_artifact_passes_its_own_tag(self, tag, relative, monkeypatch, capsys):
-        path = REPO_ROOT / "native" / "native-bin" / relative
+        path = REPO_ROOT / "native" / "bin" / relative
         if not path.exists():
             pytest.skip(f"{relative} is not committed on this branch (published on main only)")
         monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", tag, str(path)])
@@ -869,7 +869,7 @@ class TestRealArtifacts:
     @pytest.mark.parametrize("tag", ["windows-x86_64", "windows-x86_64t", "windows-arm64", "windows-arm64t"])
     def test_shipped_windows_artifacts_report_their_forwarder(self, tag):
         relative = f"{tag}/mm_core.pyd"
-        path = REPO_ROOT / "native" / "native-bin" / relative
+        path = REPO_ROOT / "native" / "bin" / relative
         if not path.exists():
             pytest.skip(f"{relative} is not committed on this branch")
         ok, report = _verify.check_pe(path.read_bytes(), tag)
@@ -881,7 +881,7 @@ class TestRealArtifacts:
         assert report["allowed_forwarder"] == expected
 
     def test_shipped_windows_artifact_fails_under_the_other_architecture(self):
-        path = REPO_ROOT / "native" / "native-bin" / "windows-x86_64" / "mm_core.pyd"
+        path = REPO_ROOT / "native" / "bin" / "windows-x86_64" / "mm_core.pyd"
         if not path.exists():
             pytest.skip("windows-x86_64/mm_core.pyd is not committed on this branch")
         ok, report = _verify.check_pe(path.read_bytes(), "windows-arm64")

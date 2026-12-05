@@ -1,6 +1,6 @@
 # zizmor configuration — see https://docs.zizmor.sh/configuration/
 #
-# Policy (permanent record: Agent/MEMO.md §11): every ignore below is
+# Policy (permanent record: Agent/MEMO.md): every ignore below is
 # line-scoped and carries
 # its justification. Line-scoped ignores are deliberately brittle: when
 # native.yml shifts, a suppressed finding RE-APPEARS and forces re-review
@@ -17,9 +17,9 @@
 
 rules:
   unpinned-uses:
-    # Project policy (Agent/MEMO.md §11): dtolnay/rust-toolchain's @stable /
+    # Project policy (Agent/MEMO.md): dtolnay/rust-toolchain's @stable /
     # @nightly are BRANCHES by design — this project's toolchain policy is
-    # deliberately version-floating (Agent/MEMO §10: "dtolnay/rust-toolchain
+    # deliberately version-floating (Agent/MEMO.md: "dtolnay/rust-toolchain
     # @stable・バージョンピン無しの方針どおり"; toolchain drift is caught by
     # the CI gates themselves — precedent: the clippy 1.99 drift fix 5fa3679).
     # SHA-pinning would freeze the toolchain and contradict that policy, so
@@ -105,12 +105,12 @@ rules:
     # Line numbers refreshed again 2026-12-02 (third pass, parallel strict
     # review): the two Windows ARM64 architecture assertions and integration's
     # ARM64 cell assertion were rebuilt as explicit platform checks (see
-    # MEMO §23), which moved the steps after abi3-import-windows-arm64 down.
+    # MEMO), which moved the steps after abi3-import-windows-arm64 down.
     # Every ignore below was re-derived from the file — the numbers are the
     # ones the mechanical pin (tests/test_distribution.py::
     # test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps) computes —
     # and `zizmor --offline .github` at the CI pin 1.31.1 reports no findings.
-    # Line numbers refreshed again 2026-12-03 (second pass, §31): the two
+    # Line numbers refreshed again 2026-12-03 (second pass): the two
     # abi3-import jobs gained an interpreter-FLAVOUR assertion (+24 lines)
     # and integration's staging step gained the freshness guard (+7), so
     # every ignore below those jobs moved down. Re-derived from the file
@@ -118,7 +118,7 @@ rules:
     # test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps) and
     # re-verified with `zizmor --offline .github` at the CI pin 1.31.1;
     # justifications unchanged (same jobs, same steps, same mitigations).
-    # Line numbers refreshed again 2026-12-03 (fourth pass, §35): the
+    # Line numbers refreshed again 2026-12-03 (fourth pass): the
     # publish-after-verification `needs` expansion (+1 size-budget line and
     # +9 publish lines) and the tensor-tree cross-check fail-closed assertion
     # in integration (+26, incl. the size-budget CURRENT-REALITY re-measure

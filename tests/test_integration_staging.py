@@ -1,10 +1,10 @@
 """Contract tests for the ``integration`` job's artifact-staging step.
 
 ``Stage the artifact under its platform tag`` is what puts the freshly built
-binary where ``py/native.py`` looks for it (``native/native-bin/<tag>/``) in
+binary where ``py/native.py`` looks for it (``native/bin/<tag>/``) in
 every integration cell. It is the third of the three inline shell/Python
 programs that decide what the distribution tests actually run against —
-``publish-native-bin``'s staging has ``test_publish_staging.py``, the
+``publish-bin``'s staging has ``test_publish_staging.py``, the
 ``size-budget`` gate has ``test_size_budget.py``, and this one had neither:
 a regression here does not ship a wrong binary, it silently tests the WRONG
 ONE (or nothing at all, which is how the historic skip-storm stayed invisible).
@@ -86,8 +86,8 @@ def _step_script(tag: str) -> str:
 
 
 def _run(tmp_path: Path, tag: str, staging: dict[str, bytes], committed: dict[str, bytes] | None = None) -> tuple:
-    """Materialise ``native/native-bin/{_staging,<tag>}`` and run the step."""
-    bin_root = tmp_path / "native" / "native-bin"
+    """Materialise ``native/bin/{_staging,<tag>}`` and run the step."""
+    bin_root = tmp_path / "native" / "bin"
     for rel, data in staging.items():
         target = bin_root / "_staging" / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -163,7 +163,7 @@ def test_a_missing_flavour_fails_instead_of_testing_the_committed_binary(tmp_pat
 def test_the_fresh_artifact_wins_over_a_non_empty_committed_directory(tmp_path):
     """run #98: ``mv`` of a whole directory fails against a committed one.
 
-    On main / PR checkouts ``native/native-bin/<tag>/`` already holds the
+    On main / PR checkouts ``native/bin/<tag>/`` already holds the
     published binary, so the merge is FILE-wise and the fresh build must
     overwrite it — otherwise the cell would silently test the previous
     release.

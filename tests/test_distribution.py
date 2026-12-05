@@ -3,7 +3,7 @@ licence inheritance, no third_party residue.
 
 The prebuilt distribution completes the migration: the vendored C core (``third_party/``) and
 the ``MM_NATIVE`` switch are gone, the prebuilt ``mm_core`` under
-``native/native-bin/`` is the single engine, and the release is PREPARED by
+``native/bin/`` is the single engine, and the release is PREPARED by
 synchronising the version across pyproject / package.json / web/version.yaml
 (the publish itself — GitHub Release, tag, registry, the dev→main merge — is
 the user's job). These tests pin the invariants that can silently
@@ -19,7 +19,7 @@ regress:
 * ``native/NOTICE`` inherits the ZipNN (MIT) and FiniteStateEntropy (BSD-2)
   licence texts verbatim and attributes zenwebp (AGPL-3.0) — the inheritance
   the third_party removal was conditioned on;
-* ``.gitignore`` re-includes the shipped native-bin binaries (without the
+* ``.gitignore`` re-includes the shipped bin binaries (without the
   negation the publish job's commit would silently contain nothing) and the
   publish job stays main-only.
 """
@@ -116,17 +116,17 @@ def test_binary_ignores_stay_and_the_publisher_force_adds():
     to `git add -A`."""
     ignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert "!third_party" not in ignore, "the third_party negations must be gone"
-    assert "!native/native-bin" not in ignore, "native-bin must stay ignored in dev worktrees"
+    assert "!native/bin" not in ignore, "bin must stay ignored in dev worktrees"
     workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8")
-    assert "git add -f native/native-bin" in workflow
+    assert "git add -f native/bin" in workflow
 
 
 def test_publish_job_is_main_only():
-    """The native-bin publisher runs ONLY on main pushes (dev/PR runs are
+    """The bin publisher runs ONLY on main pushes (dev/PR runs are
     verification-only; a tag checkout is detached and must never be pushed
     to) — pinned as text so a trigger edit cannot quietly widen it."""
     workflow = (REPO_ROOT / ".github" / "workflows" / "native.yml").read_text(encoding="utf-8")
-    assert "publish-native-bin:" in workflow
+    assert "publish-bin:" in workflow
     assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in workflow
     # the binaries it ships are content-classified (the download-artifact
     # layout is not guaranteed to carry the <tag> segment) and all five
@@ -247,16 +247,16 @@ def test_every_shipped_binary_name_is_gitignored():
     import subprocess
 
     names = [
-        "native/native-bin/linux-x86_64/mm_core.abi3.so",
-        "native/native-bin/linux-aarch64/mm_core.abi3.so",
-        "native/native-bin/linux-x86_64t/mm_core.abi3t.so",
-        "native/native-bin/linux-aarch64t/mm_core.abi3t.so",
-        "native/native-bin/macos-universal2/mm_core.abi3.so",
-        "native/native-bin/macos-universal2t/mm_core.abi3t.so",
-        "native/native-bin/windows-x86_64/mm_core.pyd",
-        "native/native-bin/windows-arm64/mm_core.pyd",
-        "native/native-bin/windows-x86_64t/mm_core.pyd",
-        "native/native-bin/windows-arm64t/mm_core.pyd",
+        "native/bin/linux-x86_64/mm_core.abi3.so",
+        "native/bin/linux-aarch64/mm_core.abi3.so",
+        "native/bin/linux-x86_64t/mm_core.abi3t.so",
+        "native/bin/linux-aarch64t/mm_core.abi3t.so",
+        "native/bin/macos-universal2/mm_core.abi3.so",
+        "native/bin/macos-universal2t/mm_core.abi3t.so",
+        "native/bin/windows-x86_64/mm_core.pyd",
+        "native/bin/windows-arm64/mm_core.pyd",
+        "native/bin/windows-x86_64t/mm_core.pyd",
+        "native/bin/windows-arm64t/mm_core.pyd",
     ]
     ignored = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "check-ignore", "--stdin"],
@@ -277,7 +277,7 @@ def test_every_shipped_binary_name_is_gitignored():
     # committed, so only the untracked ones can be judged. Compare against the
     # union of "ignored" and "tracked", and require every name to be in it.
     tracked = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "ls-files", "--", "native/native-bin"],
+        ["git", "-C", str(REPO_ROOT), "ls-files", "--", "native/bin"],
         capture_output=True,
         text=True,
         timeout=60,

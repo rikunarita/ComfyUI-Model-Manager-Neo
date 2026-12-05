@@ -56,17 +56,17 @@ jobs:
 
       - name: Python dependencies
         env:
-          # Trial (Agent/MEMO.md §11): ask OSV for known MAL (malicious-package)
+          # Trial (Agent/MEMO.md): ask OSV for known MAL (malicious-package)
           # advisories during uv operations, blocking quarantined PyPI
           # distributions before they execute. Opt-in preview feature of uv
           # (announced 2026-06-08); it targets sync-family commands, so its
           # effect on `uv pip install` is observed, not assumed. Rollback
-          # rule (Agent/MEMO.md §11): ANY failure or stall attributable to
+          # rule (Agent/MEMO.md): ANY failure or stall attributable to
           # this env removes it in the same session.
           UV_MALWARE_CHECK: "1"
         run: uv pip install --system -r requirements.txt mypy ruff==0.17.5 pytest pytest-asyncio aiohttp pyyaml requests pillow
 
-      # Observation slot (Agent/MEMO.md §11): uv audit — the uv-native
+      # Observation slot (Agent/MEMO.md): uv audit — the uv-native
       # dependency audit (OSV backend, reads uv.lock directly; Astral
       # measured 4-10x faster than pip-audit). The command is PREVIEW
       # ("unstable, breaking changes possible"), so it is NON-BLOCKING:
@@ -145,11 +145,9 @@ jobs:
       # Regression suite: the model-detail route executorization contract and the py/native.py
       # loader (platform tags, handshake, diagnostics), plus the distribution
       # gates (verifier, build script, size budget, publish staging, workflow
-      # contract). dev and main BOTH carry committed native-bin artifacts
-      # (`git ls-files native/native-bin` — 8 on dev, all 10 on main after
-      # publish-native-bin), so the artifact-backed tests run here too; only
-      # the cells whose artifact this branch does not carry skip (on dev: the
-      # windows-arm64 / windows-arm64t pair). The native workflow's
+      # contract). dev and main BOTH carry committed bin artifacts
+      # (`git ls-files native/bin` — all 10 platform artifacts), so the
+      # artifact-backed tests run here too. The native workflow's
       # integration job runs the same suite against the freshly built binary
       # on every OS.
       - name: Python tests (pytest)

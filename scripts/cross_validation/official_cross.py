@@ -2,7 +2,7 @@
 
 Runs against a pip-installed ``zipnn==0.5.4`` (the upstream release the
 vendored copy mirrors — this script is the mechanical proof that they
-behave identically) and the REAL Neo artifact (``native-bin`` →
+behave identically) and the REAL Neo artifact (``bin`` →
 ``py.native`` → ``mm_core``):
 
 * **Neo(Rust) compress → official decompress**: every tensor restored by the

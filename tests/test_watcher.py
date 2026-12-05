@@ -483,7 +483,7 @@ def _native_available() -> bool:
     native._reason = None
     native._attempted = False
     tag = native.platform_tag()
-    if tag is None or not (REPO_ROOT / "native" / "native-bin" / tag).is_dir():
+    if tag is None or not (REPO_ROOT / "native" / "bin" / tag).is_dir():
         return False
     if not native.load():
         return False

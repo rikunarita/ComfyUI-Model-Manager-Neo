@@ -445,7 +445,7 @@ def test_repo_native_loader_pins_api_6():
     fail with an AttributeError mid-request)."""
     native = import_ext("native")
     assert (native.MIN_API_VERSION, native.MAX_API_VERSION) == (6, 6)
-    if not (REPO_ROOT / "native" / "native-bin").exists():
+    if not (REPO_ROOT / "native" / "bin").exists():
         return
     sys.modules.pop("mm_core", None)
     if native.load():

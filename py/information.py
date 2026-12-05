@@ -476,14 +476,14 @@ class ModelScopeModelSearcher(ModelSearcher):
     (`website: ModelScope`), plus the repo/file pair the downloader needs.
     """
 
-    def _list_repo_files(self, repo_id: str):
+    def _list_repo_files(self, repo_id: str, revision: str | None = None):
         """The blocking `modelscope_hub` call (aiohttp migration keeps SDK traffic in an
         executor; only Neo's own round trips moved to aiohttp)."""
         from modelscope_hub import HubApi
 
         token = auth.get_modelscope_token()
         api = HubApi(endpoint=MODELSCOPE_INTL_ENDPOINT, token=token)
-        return api.list_repo_files(repo_id, "model")
+        return api.list_repo_files(repo_id, "model", revision=revision)
 
     async def search_by_url(self, url: str):
         parsed_url = urlparse(url)
@@ -493,17 +493,27 @@ class ModelScopeModelSearcher(ModelSearcher):
         owner, name = parts[1], parts[2]
         repo_id = f"{owner}/{name}"
 
+        query = parse_qs(parsed_url.query)
+        requested_revision = (query.get("revision", [None])[0] or "").strip()
+        if requested_revision and not re.fullmatch(r"[0-9a-fA-F]{40}", requested_revision):
+            raise RuntimeError("ModelScope revision must be a full 40-character commit hash")
+        # `/models/owner/repo/files/<path>` selects one file; the plain model
+        # page (with an optional ?revision=) keeps the historical repo listing.
+        file_path = "/".join(parts[4:]) if len(parts) > 4 and parts[3] == "files" else None
         loop = asyncio.get_running_loop()
-        files = await loop.run_in_executor(utils.io_executor(), self._list_repo_files, repo_id)
+        files = await loop.run_in_executor(
+            utils.io_executor(), self._list_repo_files, repo_id, requested_revision or None
+        )
+        if file_path:
+            files = [fi for fi in files if fi.path == file_path]
 
         # The repo README is the model card: fetch it so every file entry of
-        # this repository carries it in the notes (the Description tab). The
-        # default branch is `master` on ModelScope; `main` is tried as a
-        # fallback for repositories created from git with a `main` HEAD.
+        # this repository carries it in the notes (the Description tab).
         ms_headers = auth.get_modelscope_headers()
         readme_body: str | None = None
         readme_card: dict = {}
-        for rev in ("master", "main"):
+        revisions = (requested_revision,) if requested_revision else ("master", "main")
+        for rev in revisions:
             readme_base = f"{MODELSCOPE_INTL_ENDPOINT}/models/{repo_id}/resolve/{rev}/"
             readme_text = await readme.fetch_hub_readme(f"{readme_base}README.md", headers=ms_headers)
             if readme_text:
@@ -564,6 +574,7 @@ class ModelScopeModelSearcher(ModelSearcher):
                     "files": None,
                     "msRepoId": repo_id,
                     "msFilePath": fi.path,
+                    "revision": requested_revision or None,
                 }
             )
         return models

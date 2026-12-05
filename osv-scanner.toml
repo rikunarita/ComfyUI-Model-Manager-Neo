@@ -5,7 +5,7 @@
 # (pnpm-lock.yaml, uv.lock, requirements.txt) — it does not propagate to child
 # directories. native/Cargo.lock is governed by native/osv-scanner.toml.
 #
-# permanent record lives in Agent/MEMO.md §11).
+# permanent record lives in Agent/MEMO.md).
 #
 # Policy: every entry carries a reason and, for accepted VULNERABILITIES (an
 # upstream fix may still appear), an expiry that forces re-review. Entries are

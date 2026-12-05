@@ -1,6 +1,6 @@
 """Contract tests for ``scripts/build-native.sh``'s target/flag validation.
 
-The script is the single entry point every ``native-bin`` artifact is built
+The script is the single entry point every ``bin`` artifact is built
 through (the CI build jobs and the documented manual procedure), and its
 argument handling is pure shell — no compiler or host toolchain is needed to
 test it, because every rejected invocation exits BEFORE ``cargo``/``maturin``
@@ -356,7 +356,7 @@ def test_the_uname_fake_survives_a_real_uname_ahead_of_it(tmp_path):
     That ordering is exactly the Git-Bash layout: the ``Git\\bin\\bash.exe``
     git-wrapper prepends ``<Git>\\usr\\bin`` (which holds the real
     ``uname.exe``) before anything a test can inject, which is why a
-    PATH-only ``uname`` fake is inert on the Windows runners (§27). Pinning
+    PATH-only ``uname`` fake is inert on the Windows runners. Pinning
     the same ordering here keeps the mechanism MUTATION-DETECTABLE on every
     host that has a uname: reverting to a PATH-only fake (dropping the
     BASH_ENV) makes THIS test fail on Linux/macOS as well — the real
@@ -468,7 +468,7 @@ def test_target_table_covers_every_shipped_tag():
 # The exact dispatcher line per target. The FLAVOUR argument is the part that
 # matters: a `<tag>t` entry that forgets `ft` builds the plain abi3 flavour and
 # writes it into the abi3t directory, i.e. it ships a binary free-threaded
-# users cannot import — and `publish-native-bin` would happily commit it
+# users cannot import — and `publish-bin` would happily commit it
 # because the directory tag is what classifies the artifact.
 _DISPATCH = {
     "linux-x86_64": "build_linux x86_64",

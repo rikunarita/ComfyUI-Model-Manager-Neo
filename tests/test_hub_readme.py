@@ -337,7 +337,7 @@ async def test_modelscope_search_embeds_the_readme_in_the_notes(hub_factory, mon
     monkeypatch.setattr(
         information.ModelScopeModelSearcher,
         "_list_repo_files",
-        lambda self, repo_id: [_FakeFileInfo("model.safetensors", 1234)],
+        lambda self, repo_id, revision=None: [_FakeFileInfo("model.safetensors", 1234)],
     )
 
     searcher = information.ModelScopeModelSearcher()
@@ -369,7 +369,7 @@ async def test_modelscope_readme_falls_back_to_main(hub_factory, monkeypatch):
     monkeypatch.setattr(
         information.ModelScopeModelSearcher,
         "_list_repo_files",
-        lambda self, repo_id: [_FakeFileInfo("model.safetensors", 1234)],
+        lambda self, repo_id, revision=None: [_FakeFileInfo("model.safetensors", 1234)],
     )
 
     searcher = information.ModelScopeModelSearcher()

@@ -93,6 +93,38 @@
             >
               <ExternalLink class="size-5" />
             </Button>
+            <!-- Version-aware replacement: both actions share one dialog and the
+                 existing task pipeline; the backend installs only verified bytes. -->
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button
+                  variant="ghost"
+                  class="mm-version-button size-[2.7rem]"
+                  :title="$t('versionActions')"
+                  :aria-label="$t('versionActions')"
+                  :disabled="!model.modelPage"
+                >
+                  <RefreshCw class="size-4" />
+                  <Download class="mm-version-download size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" class="w-72">
+                <DropdownMenuItem @select="openRedownload('latest')">
+                  <RefreshCw />
+                  <div class="flex flex-col">
+                    <span>{{ $t('redownloadLatest') }}</span>
+                    <span class="text-xs text-mm-muted-fg">{{ $t('redownloadLatestHint') }}</span>
+                  </div>
+                </DropdownMenuItem>
+                <DropdownMenuItem @select="openRedownload('revision')">
+                  <Download />
+                  <div class="flex flex-col">
+                    <span>{{ $t('downloadVersion') }}</span>
+                    <span class="text-xs text-mm-muted-fg">{{ $t('downloadVersionHint') }}</span>
+                  </div>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <!--
               IDENTIFY BY HASH: asks the Civitai catalog which model version
               this very file is (by-hash reverse lookup; the sidecar hashes
@@ -190,6 +222,7 @@ import {
   Loader2,
   PenSquare,
   Plus,
+  RefreshCw,
   Star,
   Trash2,
   Upload,
@@ -199,10 +232,17 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DialogHfUpload from 'components/DialogHfUpload.vue'
 import DialogIdentifyHash from 'components/DialogIdentifyHash.vue'
+import DialogRedownload from 'components/DialogRedownload.vue'
 import HashReverseIcon from 'components/HashReverseIcon.vue'
 import ModelContent from 'components/ModelContent.vue'
 import ResponseScroll from 'components/ResponseScroll.vue'
 import { Button } from 'components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from 'components/ui/dropdown-menu'
 import { Progress } from 'components/ui/progress'
 import { Tooltip, TooltipContent, TooltipTrigger } from 'components/ui/tooltip'
 import { useDialog } from 'hooks/dialog'
@@ -333,6 +373,16 @@ const handleSave = async (data: WithResolved<BaseModel>) => {
 
 const handleDelete = async () => {
   await remove(props.model)
+}
+
+const openRedownload = (mode: 'latest' | 'revision') => {
+  dialog.open({
+    key: `redownload-${modelKey.value}`,
+    title: t(mode === 'latest' ? 'redownloadLatest' : 'downloadVersion'),
+    content: DialogRedownload,
+    contentProps: { model: modelContent.value, mode },
+    defaultSize: { width: 520, height: 300 },
+  })
 }
 
 const openModelPage = (url?: string) => {

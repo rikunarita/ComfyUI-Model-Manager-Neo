@@ -16,7 +16,7 @@
 #                     temporary venv -> [tool.maturin] pgo-command training ->
 #                     optimized rebuild).
 #
-# Targets (= native/native-bin/ layout):
+# Targets (= native/bin/ layout):
 #   linux-x86_64      cargo zigbuild x86_64-unknown-linux-gnu.<glibc floor>   -> mm_core.abi3.so
 #   linux-aarch64     cargo zigbuild aarch64-unknown-linux-gnu.<glibc floor>  -> mm_core.abi3.so
 #   macos-universal2  maturin universal2 (macOS host only: cargo + lipo)      -> mm_core.abi3.so
@@ -55,7 +55,7 @@
 #            only requires host >= target)
 #
 # The committed repo needs none of this at runtime: py/native.py only reads
-# native-bin/ (no compiler, no pip, no network).
+# bin/ (no compiler, no pip, no network).
 set -euo pipefail
 
 GLIBC_FLOOR="${MM_GLIBC_FLOOR:-2.28}" # Debian 10 / Ubuntu 20.04+
@@ -69,7 +69,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PYTHON="$(command -v python3 || command -v python || true)"
 [[ -n "$PYTHON" ]] || { echo "python3/python is required" >&2; exit 1; }
 NATIVE_DIR="$REPO_ROOT/native"
-BIN_ROOT="$NATIVE_DIR/native-bin"
+BIN_ROOT="$NATIVE_DIR/bin"
 
 # Stamp the artifact with the exact commit it is built from (mm-core's
 # build.rs picks MM_CORE_COMMIT up and re-runs when it changes — a bare
@@ -251,7 +251,7 @@ build_macos_universal2() {
   # universal2 is a FAT binary (x86_64 + arm64). The "<= 5 MB per
   # binary" budget is PER-ARCHITECTURE, so gate each thinned slice at
   # SIZE_BUDGET; the fat file itself is naturally ~2x and is checked against a
-  # doubled budget in finish() (the whole native-bin set still has to fit the
+  # doubled budget in finish() (the whole bin set still has to fit the
   # size-budget CI job's total — the 40 MB guideline).
   if [[ "$SIZE_GATE" -eq 1 ]]; then
     local arch slice ssz
@@ -321,7 +321,7 @@ build_windows() {
   if [[ "$flavour" == "ft" ]]; then
     # abi3t (PEP 803), non-PGO. PEP 803 keeps the plain `.pyd`
     # name on Windows — the GIL and t artifacts are separated by their
-    # native-bin/<tag> directories, never by filename.
+    # bin/<tag> directories, never by filename.
     tag="windows-${arch}t"
     wheel_glob="mm_core-*-cp315*abi3t*${wheel_arch}.whl"
     feat=(--no-default-features --features ft)

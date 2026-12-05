@@ -47,7 +47,7 @@ importlib.import_module("aiohttp.web")
 def _isolate_loader_state(monkeypatch):
     """Undo the loader's global side effects between tests.
 
-    Also scrub any real ``native-bin`` directory another test file left on
+    Also scrub any real ``bin`` directory another test file left on
     ``sys.path`` (e.g. a route test whose ``get_model_metadata`` /
     ``scan_models`` called ``native.load()`` on the built artifact): the loader
     APPENDS its bin_dir, so a pre-existing real entry would shadow the per-test
@@ -55,7 +55,7 @@ def _isolate_loader_state(monkeypatch):
     version check they are asserting. Removing it at setup is safe — the tests
     that need the real prebuilt re-add it through ``native.load()``.
     """
-    sys.path[:] = [p for p in sys.path if "native-bin" not in p]
+    sys.path[:] = [p for p in sys.path if "bin" not in p]
     sys.modules.pop("mm_core", None)
     path_snapshot = list(sys.path)
     yield
@@ -262,7 +262,7 @@ def test_windows_arch_falls_back_to_the_interpreter_build_platform(monkeypatch):
 
 
 def test_load_finds_prebuilt_and_handshakes(monkeypatch):
-    """With native-bin/<tag>/ populated, load() succeeds and reports versions.
+    """With bin/<tag>/ populated, load() succeeds and reports versions.
 
     Runs against the REAL host interpreter (``_use_real_interpreter``): this
     is the only test here that performs a real import of a real extension
@@ -293,13 +293,13 @@ def test_load_finds_prebuilt_and_handshakes(monkeypatch):
         family = "mm_core.pyd"
     else:
         family = "mm_core.abi3t.so" if native.is_free_threaded() else "mm_core.abi3.so"
-    binary = REPO_ROOT / "native" / "native-bin" / (tag or "") / family
+    binary = REPO_ROOT / "native" / "bin" / (tag or "") / family
     if tag is None:
         # Reachable on a real host now that the pin is gone: free-threaded
         # 3.13/3.14 (no abi3t family) and GIL < 3.12 (below the abi3-py312
         # floor) have no tag at all — say why instead of "not present for None".
         why = native.tag_rejection_reason() or "unsupported platform"
-        pytest.skip(f"no native-bin tag for this interpreter: {why}")
+        pytest.skip(f"no bin tag for this interpreter: {why}")
     if not binary.exists():
         pytest.skip(f"prebuilt {family} not present for {tag} (build it: scripts/build-native.sh --target {tag})")
     assert native.load() is True
@@ -308,7 +308,7 @@ def test_load_finds_prebuilt_and_handshakes(monkeypatch):
     # entries; a foreign earlier `mm_core` is rejected by the origin guard
     # instead of being overridden). Pinned because `insert(0, ...)` would
     # pass every other assertion in this test while reversing the contract.
-    assert sys.path[-1].replace("\\", "/").endswith(f"native/native-bin/{tag}"), sys.path[-1]
+    assert sys.path[-1].replace("\\", "/").endswith(f"native/bin/{tag}"), sys.path[-1]
     assert native.available() is True
     assert native.reason() is None
     core = native.core()
@@ -381,10 +381,10 @@ def test_core_if_enabled_never_raises_and_reports_none(tmp_path):
     loads when the binary is there and returns None (never raises) when it is
     not; ``reason()`` carries the explanation for the ZipNN routes' error."""
     native = _fresh_native()
-    _point_extension_at(tmp_path)  # no native/native-bin under tmp_path
+    _point_extension_at(tmp_path)  # no native/bin under tmp_path
     assert native.core_if_enabled() is None
     assert native.available() is False
-    assert "native-bin directory missing" in (native.reason() or "")
+    assert "bin directory missing" in (native.reason() or "")
 
 
 def test_missing_binary_reports_reason_without_raising(tmp_path):
@@ -393,7 +393,7 @@ def test_missing_binary_reports_reason_without_raising(tmp_path):
     _point_extension_at(tmp_path)
     assert native.load() is False
     assert native.available() is False
-    assert "native-bin directory missing" in (native.reason() or "")
+    assert "bin directory missing" in (native.reason() or "")
     assert native.core() is None and native.core_version() is None
 
 
@@ -436,7 +436,7 @@ def test_api_version_mismatch_is_reported_and_not_leaked(tmp_path):
     tag = native.platform_tag()
     if tag is None:
         pytest.skip("unsupported platform")
-    fake_bin = tmp_path / "native" / "native-bin" / tag
+    fake_bin = tmp_path / "native" / "bin" / tag
     fake_bin.mkdir(parents=True)
     (fake_bin / "mm_core.py").write_text(
         "def api_version():\n    return 999\n\ndef core_version():\n    return 'fake'\n",
@@ -465,7 +465,7 @@ def test_handshake_exception_is_reported_and_not_leaked(tmp_path):
     tag = native.platform_tag()
     if tag is None:
         pytest.skip("unsupported platform")
-    fake_bin = tmp_path / "native" / "native-bin" / tag
+    fake_bin = tmp_path / "native" / "bin" / tag
     fake_bin.mkdir(parents=True)
     (fake_bin / "mm_core.py").write_text(
         "def api_version():\n    raise RuntimeError('broken handshake')\n",
@@ -486,7 +486,7 @@ def test_foreign_sys_modules_mm_core_is_rejected(tmp_path):
     """An ALREADY-IMPORTED foreign ``mm_core`` must not pass as ours.
 
     ``importlib.import_module`` short-circuits on ``sys.modules`` and never
-    consults the appended native-bin directory in that case — without the
+    consults the appended bin directory in that case — without the
     origin guard, a same-named module from anywhere (another extension, a
     stray pip package) whose ``api_version()`` happens to match would be
     adopted as the native core.
@@ -497,7 +497,7 @@ def test_foreign_sys_modules_mm_core_is_rejected(tmp_path):
     tag = native.platform_tag()
     if tag is None:
         pytest.skip("unsupported platform")
-    bin_dir = tmp_path / "native" / "native-bin" / tag
+    bin_dir = tmp_path / "native" / "bin" / tag
     bin_dir.mkdir(parents=True)  # exists, but holds no binary
     foreign = types.ModuleType("mm_core")
     foreign.api_version = lambda: native.MIN_API_VERSION  # would PASS the handshake
@@ -532,7 +532,7 @@ def test_an_origin_rejected_import_does_not_linger_in_sys_modules(tmp_path, monk
     # The extension tree with an EMPTY tag directory: load() passes the
     # directory check and reaches the import, which the earlier sys.path
     # entry below then wins.
-    (tmp_path / "native" / "native-bin" / tag).mkdir(parents=True)
+    (tmp_path / "native" / "bin" / tag).mkdir(parents=True)
     foreign_dir = tmp_path / "user-site"
     foreign_dir.mkdir()
     (foreign_dir / "mm_core.py").write_text(
@@ -551,7 +551,7 @@ def test_a_module_symlinked_out_of_the_bin_dir_is_rejected(tmp_path):
     """The origin guard resolves symlinks on BOTH sides (``realpath``).
 
     A module file inside the tag directory that LINKS OUT of it does not
-    "really live inside the probed native-bin directory" — the guard's
+    "really live inside the probed bin directory" — the guard's
     documented criterion — and must be refused. A string-prefix-only guard
     (abspath/normcase without realpath) adopts it: this test is the mutation
     probe that keeps the realpath semantics pinned. POSIX-only in practice —
@@ -562,7 +562,7 @@ def test_a_module_symlinked_out_of_the_bin_dir_is_rejected(tmp_path):
     tag = native.platform_tag()
     if tag is None:
         pytest.skip("unsupported platform")
-    bin_dir = tmp_path / "native" / "native-bin" / tag
+    bin_dir = tmp_path / "native" / "bin" / tag
     bin_dir.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -727,7 +727,7 @@ def test_diagnostics_reports_free_threaded(monkeypatch):
 
 
 def _stage_fake_core(root, tag, *, api_version=6, marker="staged"):
-    """Write a loadable ``mm_core`` shim into ``root/native/native-bin/<tag>/``.
+    """Write a loadable ``mm_core`` shim into ``root/native/bin/<tag>/``.
 
     Windows' ``<tag>`` / ``<tag>t`` split rides on the DIRECTORY name only
     (``mm_core.pyd`` is the one file name both flavours use — PEP 803 keeps the
@@ -737,7 +737,7 @@ def _stage_fake_core(root, tag, *, api_version=6, marker="staged"):
     ``sys.path`` -> import ``mm_core`` -> ``api_version`` handshake -> origin
     guard) is identical for a ``.py`` shim and a real ``.pyd``.
     """
-    bin_dir = root / "native" / "native-bin" / tag
+    bin_dir = root / "native" / "bin" / tag
     bin_dir.mkdir(parents=True, exist_ok=True)
     shim = (
         f"MARKER = {marker!r}\n"
@@ -803,7 +803,7 @@ def test_windows_flavour_picks_its_own_directory(
     core = native.core()
     assert core is not None
     assert f"{tag}-shim" == core.MARKER, core.MARKER
-    assert str(core.__file__).replace("\\", "/").endswith(f"native-bin/{tag}/mm_core.py")
+    assert str(core.__file__).replace("\\", "/").endswith(f"bin/{tag}/mm_core.py")
 
 
 def test_free_threaded_below_floor_never_falls_back_to_the_gil_directory(tmp_path, monkeypatch):

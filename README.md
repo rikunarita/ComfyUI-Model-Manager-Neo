@@ -58,7 +58,7 @@ in a **prebuilt pure-Rust core**.
 
 **English** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-![Hero overview](demo-assets/hero.webm)
+![Hero overview](assets/demo/hero.webm)
 
 </div>
 
@@ -137,8 +137,8 @@ in a **prebuilt pure-Rust core**.
 
 **2. Refreshed & enhanced**
 
-- <img src="https://api.iconify.design/lucide/layers.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Glassmorphism UI** — a translucent, blurred, elevation-aware interface
-  that follows ComfyUI's own light/dark palette automatically.
+- <img src="https://api.iconify.design/lucide/layers.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Liquid Glass UI** — thin refractive rims, layered highlights and restrained
+  motion over translucent surfaces that follow ComfyUI's own light/dark palette automatically.
 - <img src="https://api.iconify.design/lucide/puzzle.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Headless Reka-UI components** — the PrimeVue dependency was
   replaced with lightweight, headless **[reka-ui]** primitives,
   **Tailwind CSS v4** and **[Lucide]** icons: shadcn-vue-style components
@@ -164,14 +164,14 @@ in a **prebuilt pure-Rust core**.
 
 ### 1. Flat “Models” view — search, sort and resize the grid
 
-![Flat models grid](demo-assets/view-flat.avif)
+![Flat models grid](assets/demo/view-flat.avif)
 
 The manager window in **Flat** layout: a grid of glass model cards with preview,
 type and size chips, the search bar, and the type / sort / card-size selectors.
 
 ### 2. Folder (explorer) view — navigate your directory tree
 
-![Folder explorer view](demo-assets/view-folders.avif)
+![Folder explorer view](assets/demo/view-folders.avif)
 
 The **Folder** layout one level deep, with the breadcrumb trail and the
 pale-turquoise glass folder cards: hovering a card makes its folder float.
@@ -180,22 +180,22 @@ pale-turquoise glass folder cards: hovering a card makes its folder float.
 
 |                                                                           |                                                                                                  |
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| ![Model info](demo-assets/model-info.avif)                                | ![Edit mode](demo-assets/model-edit.avif)                                                        |
+| ![Model info](assets/demo/model-info.avif)                                | ![Edit mode](assets/demo/model-edit.avif)                                                        |
 | _Model info: preview, base-info table, Description and Information tabs._ | _Edit mode: type dropdown, folder picker button, file name that accepts a `folder/name` prefix._ |
 
 |                                                                                 |                                                                                                               |
 | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| ![Hugging Face upload](demo-assets/hf-upload.avif)                              | ![Japanese UI](demo-assets/ja-model-info.avif)                                                                |
+| ![Hugging Face upload](assets/demo/hf-upload.avif)                              | ![Japanese UI](assets/demo/ja-model-info.avif)                                                                |
 | _Upload to Hugging Face, step 3: repo id, private-on-create, destination path._ | _The same window in **日本語** — the UI ships with complete English, 中文 (both scripts) and 日本語 bundles._ |
 
 ### 4. Model-name search and the safetensors tensor tree
 
 |                                                                                                                    |                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| ![Multi-platform search](demo-assets/search-columns.avif)                                                          | ![Tensor tree](demo-assets/tensor-tree.avif)                                                                   |
+| ![Multi-platform search](assets/demo/search-columns.avif)                                                          | ![Tensor tree](assets/demo/tensor-tree.avif)                                                                   |
 | _One query, three hubs: Hugging Face / ModelScope / Civitai columns with avatars, download counts and deep links._ | _The Information tab renders the safetensors header as a collapsible folder tree (Hugging Face-viewer style)._ |
 
-For a 10-second tour, see [`demo-assets/hero.webm`](demo-assets/hero.webm).
+For a 10-second tour, see [`assets/demo/hero.webm`](assets/demo/hero.webm).
 
 ---
 
@@ -233,7 +233,7 @@ comfy node install comfyui-model-manager-neo
 Then **restart ComfyUI**. The Python dependencies (`huggingface_hub`, `hf_xet`,
 `modelscope_hub`, `markdownify`) are installed automatically on first launch.
 The web bundle ships prebuilt in [`web/`](web) and the Rust core ships prebuilt
-in [`native/native-bin/`](native/native-bin), so neither Node.js nor a compiler
+in [`native/bin/`](native/bin), so neither Node.js nor a compiler
 is required to _run_ the extension — a plain `import` loads the core (platform
 coverage: see [the engine table](#the-engine)).
 
@@ -616,16 +616,16 @@ flavour, loaded by `import` alone:
 
 | Platform                       | Artifact                                        | Requirements                                     |
 | ------------------------------ | ----------------------------------------------- | ------------------------------------------------ |
-| Linux x86_64                   | `native-bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28 (Debian 10 / Ubuntu 20.04+)         |
-| Linux aarch64                  | `native-bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                     |
-| macOS (Intel & Apple Silicon)  | `native-bin/macos-universal2/mm_core.abi3.so`   | one fat binary — Intel 10.12+, Apple Silicon 11+ |
-| Windows x86_64                 | `native-bin/windows-x86_64/mm_core.pyd`         | MSVC-built                                       |
-| Windows ARM64                  | `native-bin/windows-arm64/mm_core.pyd`          | MSVC-built (ARM64)                               |
-| Linux x86_64 (free-threaded)   | `native-bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28 · free-threaded CPython 3.15+       |
-| Linux aarch64 (free-threaded)  | `native-bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28 · free-threaded CPython 3.15+       |
-| macOS (free-threaded)          | `native-bin/macos-universal2t/mm_core.abi3t.so` | one fat binary · free-threaded CPython 3.15+     |
-| Windows x86_64 (free-threaded) | `native-bin/windows-x86_64t/mm_core.pyd`        | MSVC-built · free-threaded CPython 3.15+         |
-| Windows ARM64 (free-threaded)  | `native-bin/windows-arm64t/mm_core.pyd`         | MSVC-built (ARM64) · free-threaded CPython 3.15+ |
+| Linux x86_64                   | `native/bin/linux-x86_64/mm_core.abi3.so`       | glibc ≥ 2.28 (Debian 10 / Ubuntu 20.04+)         |
+| Linux aarch64                  | `native/bin/linux-aarch64/mm_core.abi3.so`      | glibc ≥ 2.28                                     |
+| macOS (Intel & Apple Silicon)  | `native/bin/macos-universal2/mm_core.abi3.so`   | one fat binary — Intel 10.12+, Apple Silicon 11+ |
+| Windows x86_64                 | `native/bin/windows-x86_64/mm_core.pyd`         | MSVC-built                                       |
+| Windows ARM64                  | `native/bin/windows-arm64/mm_core.pyd`          | MSVC-built (ARM64)                               |
+| Linux x86_64 (free-threaded)   | `native/bin/linux-x86_64t/mm_core.abi3t.so`     | glibc ≥ 2.28 · free-threaded CPython 3.15+       |
+| Linux aarch64 (free-threaded)  | `native/bin/linux-aarch64t/mm_core.abi3t.so`    | glibc ≥ 2.28 · free-threaded CPython 3.15+       |
+| macOS (free-threaded)          | `native/bin/macos-universal2t/mm_core.abi3t.so` | one fat binary · free-threaded CPython 3.15+     |
+| Windows x86_64 (free-threaded) | `native/bin/windows-x86_64t/mm_core.pyd`        | MSVC-built · free-threaded CPython 3.15+         |
+| Windows ARM64 (free-threaded)  | `native/bin/windows-arm64t/mm_core.pyd`         | MSVC-built (ARM64) · free-threaded CPython 3.15+ |
 
 One binary serves **CPython 3.12 and newer** on each platform (the Stable ABI,
 `abi3-py312` — proven against 3.12 and 3.14 in CI); free-threaded builds use
@@ -689,8 +689,8 @@ loader's exact reason instead of failing silently.
 This section makes the fork's differences explicit, as the GPL-3.0 license
 requires. The comparison baseline is
 [`hayden-cn/ComfyUI-Model-Manager`](https://github.com/hayden-cn/ComfyUI-Model-Manager)
-**v2.8.5**. Functionality is preserved and extended; three things were _removed_:
-the PrimeVue dependency itself, the batch-scan feature and the copy-node button
+**v2.8.5**. Functionality is preserved and extended; four things were _removed_:
+the PrimeVue dependency itself, the batch-scan feature, the copy-node button and UI performance marks
 — see [Removed features](#removed-features).
 
 ### <img src="https://api.iconify.design/lucide/palette.svg?color=%23d946ef" width="26" height="26" align="middle" alt=""> Interface
@@ -700,7 +700,7 @@ the PrimeVue dependency itself, the batch-scan feature and the copy-node button
 | Component library | PrimeVue 4                                              | **reka-ui** (headless) + shadcn-vue-style wrappers                                                                                                                                                                                                                                          |
 | Styling           | Tailwind CSS v3 + PrimeVue theme                        | **Tailwind CSS v4** with scoped `--mm-*` design tokens                                                                                                                                                                                                                                      |
 | Icons             | PrimeIcons                                              | **Lucide** (`@lucide/vue`) via an icon map                                                                                                                                                                                                                                                  |
-| Look & feel       | Standard PrimeVue surfaces                              | **Glassmorphism** (blur, elevation, micro-interactions), auto dark mode                                                                                                                                                                                                                     |
+| Look & feel       | Standard PrimeVue surfaces                              | **Liquid Glass** (thin refractive rims, layered highlights, restrained motion), auto dark mode                                                                                                                                                                                              |
 | Dialogs           | PrimeVue `Dialog`/`ContextMenu`                         | reka-ui dialogs, per-dialog size/position, drag-to-move, anchored context menus                                                                                                                                                                                                             |
 | Model detail tabs | Description + Metadata (raw safetensors `__metadata__`) | Description + **Information**: a read-only table parsing the notes' YAML front-matter (author, base model, hashes, format & precision, model platform, model-page link, every preview URL, unknown keys verbatim), raw `__metadata__` as the fallback, plus the safetensors **tensor tree** |
 | Locales           | English, 中文                                           | English, 中文 (Simplified + **Traditional**), **日本語** (complete bundles)                                                                                                                                                                                                                 |
@@ -727,7 +727,7 @@ A pure-Python fallback survives only where a degraded answer beats an error:
 | Folder watching       | —                                                                                                                                  | optional native `notify` watcher (default off): per-type refresh in ~1.5 s, network mounts skipped, watch-budget exhaustion degrades to the 30 s TTL refresh                                                                                                                                                                                                 |
 | Library hygiene       | —                                                                                                                                  | orphaned sidecar / empty-folder sweep with bulk cleanup                                                                                                                                                                                                                                                                                                      |
 | Upload preflight      | —                                                                                                                                  | duplicate-detection hashing for HF/ModelScope uploads runs in the native core (GIL released)                                                                                                                                                                                                                                                                 |
-| Distribution          | the prebuilt web bundle is fetched from GitHub Releases on first launch                                                            | the web bundle ships prebuilt in `web/` and the Rust core in `native/native-bin/` — first launch fetches nothing beyond the four Python dependencies                                                                                                                                                                                                         |
+| Distribution          | the prebuilt web bundle is fetched from GitHub Releases on first launch                                                            | the web bundle ships prebuilt in `web/` and the Rust core in `native/bin/` — first launch fetches nothing beyond the four Python dependencies                                                                                                                                                                                                                |
 
 Feature-level additions on top of the original — **the entire ModelScope
 integration** (download source, upload target, search hub and auth), upload to
@@ -804,6 +804,30 @@ three OSes, and the official-`zipnn` cross-validation (see
 ## <img src="https://api.iconify.design/lucide/trash-2.svg?color=%23ef4444" width="34" height="34" align="middle" alt=""> Removed features
 
 <a id="removed-feature"></a>
+
+### Version-aware re-download
+
+The model-detail toolbar has a combined **refresh + download** button next to
+**Open model page** and **Identify by hash**:
+
+- **Re-download latest version** resolves the hub's current default revision,
+  keeps the local type/folder/file name, and replaces the model through the
+  normal Download List task.
+- **Check versions / download a version** asks for a **full 40-character
+  commit hash** on Hugging Face / ModelScope. On CivitAI it lists the model's
+  version names; the selected version becomes a new download task.
+
+The existing model, its previews and its notes are moved aside only after the
+new transfer has completed successfully. Installation uses an atomic replacement;
+if anything fails, the original set is restored. If the file changed after the
+task was created, replacement is refused rather than overwriting the edit.
+The Download List opens with live progress for either action.
+
+### UI performance marks
+
+The old **“Record UI performance marks”** setting and its instrumentation have
+been removed. Headless render benchmarks remain available to contributors and
+do not add markers to a user's browser session.
 
 ### <img src="https://api.iconify.design/lucide/scan-search.svg?color=%23ef4444" width="26" height="26" align="middle" alt=""> Batch scan
 
@@ -904,7 +928,7 @@ to release):
 
 ```bash
 cd native && cargo build -p mm-core
-cp target/debug/libmm_core.so native-bin/linux-x86_64/mm_core.abi3.so   # this platform's tag
+cp target/debug/libmm_core.so native/bin/linux-x86_64/mm_core.abi3.so   # this platform's tag
 ```
 
 `scripts/build-native.sh --target <tag> --size-gate` reproduces the shipped
@@ -1000,7 +1024,7 @@ accepted finding recorded with its reason — see
 ├─ native/                # Rust workspace (GPL-3.0; attributions in native/NOTICE)
 │  ├─ crates/znn-codec/   #   ZipNN format core + scan/hash/header/webp (+ fuzz/)
 │  ├─ crates/mm-core/     #   PyO3 abi3 bindings (the mm_core module)
-│  └─ native-bin/         #   prebuilt binaries per platform tag (committed on main)
+│  └─ bin/         #   prebuilt binaries per platform tag (committed on main)
 ├─ src/                   # Vue 3 frontend
 │  ├─ components/         #   app components + ui/ (reka-ui wrappers)
 │  ├─ hooks/              #   store, models, download, zipnn, upload, config, …

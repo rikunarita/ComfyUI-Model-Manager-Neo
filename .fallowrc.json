@@ -11,7 +11,7 @@
     "docs/**",
     "downloads/**",
     "assets/**",
-    "demo-assets/**",
+    "assets/demo/**",
     "native/**",
     "scripts/**"
   ],

@@ -1,6 +1,6 @@
 """The distribution's JOINT contract: every writer and reader of the ten tags.
 
-Phase 7 (Windows ARM64) turned a 4-platform / 8-artifact distribution into a
+Windows ARM64 support turned a 4-platform / 8-artifact distribution into a
 5-platform / 10-artifact one, and the shape is now spelled out in eight places
 that no single test owned:
 
@@ -14,7 +14,7 @@ that no single test owned:
   size-budget / publish staging).
 
 A drift between any two of them is the "both ends tested, the JOINT untested"
-gap Agent/MEMO.md §4.5 keeps recording. The set equality was verified by hand
+gap Agent/MEMO.md keeps recording. The set equality was verified by hand
 once (§26.4); this file makes it permanent, and adds the three CI-side pins
 that hand-check did not cover:
 
@@ -169,7 +169,7 @@ def _verifier_tags() -> set[str]:
 
 def _publish_targets() -> dict[str, str]:
     """The staging program's ``targets`` dict, read as a literal (not exec'd)."""
-    script = _step_script("publish-native-bin", "Stage the ten platform binaries into native/native-bin/")
+    script = _step_script("publish-bin", "Stage the ten platform binaries into native/bin/")
     body = script.split("python3 - <<'PY'", 1)[1].split("\nPY", 1)[0]
     tree = ast.parse(textwrap.dedent(body))
     for node in tree.body:
@@ -196,7 +196,7 @@ def _integration_name_map() -> dict[str, str]:
 def test_the_ten_tag_shape_agrees_across_every_writer_and_reader(monkeypatch):
     """One distribution, seven spellings — they must be the SAME ten tags.
 
-    Phase 7's 8 -> 10 migration had to touch all of them; a table left behind
+    The 8 -> 10 artifact migration had to touch all of them; a table left behind
     is invisible until an artifact is missing (publish), mis-named (size
     budget) or routed to the wrong directory (loader).
     """
@@ -263,7 +263,7 @@ def test_every_verifier_invocation_names_its_own_artifact():
         if tag.startswith('"$'):
             continue  # the linux loop, handled below
         assert tag in SHAPE, f"unknown tag in a verifier invocation: {tag}"
-        assert path == f"native/native-bin/{tag}/{SHAPE[tag]}", (tag, path)
+        assert path == f"native/bin/{tag}/{SHAPE[tag]}", (tag, path)
         literal.append(tag)
         covered.add(tag)
     assert len(literal) == len(set(literal)), f"a tag is verified twice: {literal}"
@@ -280,7 +280,7 @@ def test_every_verifier_invocation_names_its_own_artifact():
         assert tag in SHAPE, tag
         # the loop's arms interpolate the tag variable into the path
         resolved = _resolve_case(arms, tag).replace("$tag", tag)
-        assert resolved == f"native/native-bin/{tag}/{SHAPE[tag]}", tag
+        assert resolved == f"native/bin/{tag}/{SHAPE[tag]}", tag
     covered |= set(loop_tags)
 
     assert covered == set(SHAPE), f"artifacts no CI step verifies: {sorted(set(SHAPE) - covered)}"
@@ -330,7 +330,7 @@ def test_the_integration_matrix_pins_arm64_only_where_it_claims_arm64():
 def test_the_build_jobs_build_every_artifact_with_size_gate():
     """Every shipped tag must be built by ``build-native.sh --target <tag> --size-gate``.
 
-    On ``main`` (and PR checkouts), ``native/native-bin/<tag>/`` already holds
+    On ``main`` (and PR checkouts), ``native/bin/<tag>/`` already holds
     the previous release's committed binaries, so mutating a build step to
     rebuild the sibling tag (e.g. ``--target windows-arm64`` twice instead of
     ``windows-arm64t``) or dropping ``--size-gate`` would still let the
@@ -387,7 +387,7 @@ def test_the_build_jobs_upload_every_artifact_exactly_once():
         for step in _steps(job):
             if "actions/upload-artifact@" in step.get("uses", ""):
                 uploaded.extend(step["with"]["path"].split())
-    expected = [f"native/native-bin/{tag}/{name}" for tag, name in SHAPE.items()]
+    expected = [f"native/bin/{tag}/{name}" for tag, name in SHAPE.items()]
     assert len(uploaded) == len(expected), f"duplicate/extra upload paths: {uploaded}"
     assert sorted(uploaded) == sorted(expected), (uploaded, expected)
 
@@ -400,7 +400,7 @@ def test_the_downstream_jobs_wait_for_all_four_builds(job):
 
 def test_the_publisher_waits_for_the_artifact_gates_on_main_pushes_only():
     """The write job must not outrun (or bypass a failure in) verification."""
-    publisher = _workflow()["jobs"]["publish-native-bin"]
+    publisher = _workflow()["jobs"]["publish-bin"]
     assert publisher["if"] == "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     assert set(publisher["needs"]) == {
         *BUILD_JOBS,
@@ -432,7 +432,7 @@ def test_the_arm64_import_matrix_covers_both_flavours_and_both_315_builds():
 
 
 def test_no_workflow_path_writes_an_artifact_under_the_wrong_tag():
-    """Every literal ``native/native-bin/<tag>/<file>`` in native.yml is legal.
+    """Every literal ``native/bin/<tag>/<file>`` in native.yml is legal.
 
     A path is the one thing every job agrees on; a tag/file combination that
     is not in the shipped shape (``windows-arm64t/mm_core.abi3.so``, a typo'd
@@ -440,7 +440,7 @@ def test_no_workflow_path_writes_an_artifact_under_the_wrong_tag():
     does not exist.
     """
     text = WORKFLOW.read_text(encoding="utf-8")
-    pairs = re.findall(r"native/native-bin/([A-Za-z0-9_-]+)/(mm_core[A-Za-z0-9_.]*)", text)
+    pairs = re.findall(r"native/bin/([A-Za-z0-9_-]+)/(mm_core[A-Za-z0-9_.]*)", text)
     assert pairs
     for tag, name in pairs:
         assert tag in SHAPE, f"unknown tag directory in native.yml: {tag}"
@@ -466,15 +466,15 @@ def test_the_linux_import_matrix_covers_both_flavours_and_both_315_builds():
 
 
 # Which uploaded artifact each integration cell must consume. The loader only
-# accepts native-bin/<tag>/, so a cell pointed at another platform's artifact
+# accepts bin/<tag>/, so a cell pointed at another platform's artifact
 # stages files under the WRONG tag directory.
 _ARTIFACT_BY_TAG = {
-    "linux-x86_64": "native-bin-linux",
-    "linux-x86_64t": "native-bin-linux",
-    "macos-universal2": "native-bin-macos",
-    "windows-x86_64": "native-bin-windows",
-    "windows-arm64": "native-bin-windows-arm64",
-    "windows-arm64t": "native-bin-windows-arm64",
+    "linux-x86_64": "bin-linux",
+    "linux-x86_64t": "bin-linux",
+    "macos-universal2": "bin-macos",
+    "windows-x86_64": "bin-windows",
+    "windows-arm64": "bin-windows-arm64",
+    "windows-arm64t": "bin-windows-arm64",
 }
 _OS_BY_TAG = {
     "linux-x86_64": "ubuntu-latest",
@@ -497,7 +497,7 @@ def test_every_integration_cell_pairs_its_tag_with_the_right_artifact_and_os():
 
 
 # The three legs that run ONLY in the ubuntu GIL cell. Each is a permanent
-# gate in its own right (Agent/MEMO.md §1.2): the official pip-zipnn
+# gate in its own right (Agent/MEMO.md): the official pip-zipnn
 # interoperability gate, the torch reference-writer cross-check and the
 # Rust <-> TypeScript wire cross-check. Their `if:` names a matrix tag, so
 # pointing them at a tag NO cell has silently disables them — the job stays
@@ -560,10 +560,10 @@ def test_every_integration_cell_pins_its_interpreter_version():
 # Artifact NAMES: one producer per name, every consumer names a producer
 # ---------------------------------------------------------------------------
 _UPLOAD_NAME_BY_JOB = {
-    "native-build-linux": "native-bin-linux",
-    "native-build-macos": "native-bin-macos",
-    "native-build-windows": "native-bin-windows",
-    "native-build-windows-arm64": "native-bin-windows-arm64",
+    "native-build-linux": "bin-linux",
+    "native-build-macos": "bin-macos",
+    "native-build-windows": "bin-windows",
+    "native-build-windows-arm64": "bin-windows-arm64",
 }
 
 
@@ -573,7 +573,7 @@ def test_artifact_names_have_one_producer_and_only_known_consumers():
     A renamed/colliding upload is red at RUNTIME (upload-artifact refuses a
     duplicate name; download-artifact 404s), but nothing in the suite proved
     the names line up beforehand — a collision mutation (the ARM64 job
-    uploading as `native-bin-windows`) survived the whole suite. Pin: each
+    uploading as `bin-windows`) survived the whole suite. Pin: each
     build job uploads EXACTLY its own name; every by-name download in the
     import jobs names a real producer; the integration matrix's `artifact`
     column covers exactly the producer names; the pattern downloads of
@@ -596,11 +596,11 @@ def test_artifact_names_have_one_producer_and_only_known_consumers():
     # upload no cell reads would make its build job's output untested)
     assert {c["artifact"] for c in cells} == set(produced), cells
 
-    for job in ("size-budget", "publish-native-bin"):
+    for job in ("size-budget", "publish-bin"):
         downloads = [s for s in _steps(job) if "actions/download-artifact@" in s.get("uses", "")]
         assert len(downloads) == 1, (job, downloads)
         with_block = downloads[0]["with"]
-        assert with_block["pattern"] == "native-bin-*", (job, with_block)
+        assert with_block["pattern"] == "bin-*", (job, with_block)
         assert with_block.get("merge-multiple") is True, (job, with_block)
         for name in produced:
             assert fnmatch.fnmatchcase(name, with_block["pattern"]), (name, with_block)
@@ -635,7 +635,7 @@ def test_the_integration_arm64_assertion_is_bound_to_exactly_the_arm64_cells():
 # The abi3-import handshakes pin the loader's api_version range
 # ---------------------------------------------------------------------------
 def test_the_abi3_import_asserts_match_the_loader_api_range():
-    """The CI leg of the api_version four-way sync (Agent/MEMO.md §1.2).
+    """The CI leg of the api_version four-way sync (Agent/MEMO.md).
 
     The loader's [MIN, MAX] range is pinned to (6, 6) by test_dtypes, and the
     Rust constant by mm-core's own test — but the abi3-import heredocs'
@@ -797,5 +797,5 @@ def test_the_build_jobs_dual_flavour_smokes_assert_the_free_threaded_leg(job):
     assert env.get("PY315T") == "${{ steps.py315t.outputs.python-path }}", (job, env)
     run = smoke["run"]
     assert "assert not sys._is_gil_enabled()" in run, f"{job}: the FT smoke lost its flavour assertion"
-    assert f'PYTHONPATH=native/native-bin/{tag} "$PY315T"' in run, (job, tag)
-    assert f'PYTHONPATH=native/native-bin/{tag} "$PY315"' in run, (job, tag)
+    assert f'PYTHONPATH=native/bin/{tag} "$PY315T"' in run, (job, tag)
+    assert f'PYTHONPATH=native/bin/{tag} "$PY315"' in run, (job, tag)

@@ -45,7 +45,7 @@ def _native_binary_present() -> bool:
     tag = native.platform_tag()
     if tag is None:
         return False
-    binary = REPO_ROOT / "native" / "native-bin" / tag
+    binary = REPO_ROOT / "native" / "bin" / tag
     if not binary.is_dir():
         return False
     return any(p.name.startswith("mm_core") and p.name.endswith((".so", ".pyd")) for p in binary.iterdir())
