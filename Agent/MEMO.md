@@ -113,5 +113,54 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
 - **併記メモ**: `web/manager.js`（コミット済みビルド成果物）は vue-i18n **11.4.20** 時代のバンドルで、
   ロックファイルの 11.4.22 化より古い。osv-scanner はロックファイルのみスキャンするため CI には
   影響しないが、脆弱性修正（GHSA-786j-gfwp-vhm5 含む）を実際にユーザーへ届けるには
-  `pnpm build` による再ビルド＆コミットが必要（リリースはユーザー担当規程のため今回は見送り、
-  報告のみ）。
+  `pnpm build` による再ビルド＆コミットが必要 → **この是正を自動化したのが §7 の web-bundle
+  ワークフロー（同日追加）**。
+
+## 7. コミット済み web/ バンドルの鮮度自動化（web-bundle ワークフロー）
+
+### 2026-12-06 — `.github/workflows/web-bundle.yml` 新設 + publish-bin の rebase-safe push 化
+
+- **課題**: `web/` はコミット済みビルド成果物（vite の outDir、ComfyUI が直接配信）だが、
+  ソース/ロックファイルとの鮮度を保証する機構がなかった。Dependabot PR #143（vue-i18n
+  11.4.20→11.4.22）でロックファイルだけが進み、`web/manager.js` は旧バンドルのまま残った
+  （§6 併記メモ）。`tests/test_distribution.py` の version-triple テストは
+  pyproject/package.json/version.yaml の整合しか見ず、バンドル本体のドリフトは検出できない。
+- **機構**（native.yml の publish-bin ジョブの先例に従う）:
+  - トリガー: `main` への push かつ frontend ビルド入力に接触した場合のみ
+    （paths: `src/**`, `assets/**`（`?raw` import を含む）, `index.html`, `vite.config.ts`,
+    `postcss.config.js`, `tsconfig.json`, `package.json`, `pnpm-lock.yaml`,
+    `pnpm-workspace.yaml` — vite.config.ts と照合して確定）。`web/` 自体は trigger path に
+    含めず自己トリガーによるループを防止（token コミットは workflow を起動しない二重の保険）。
+    `workflow_dispatch` で手動再ビルドも可。
+  - ツールチェーンは CI と完全一致: pnpm は `packageManager` 経由（action-setup に `version:`
+    を渡さない — ci.yml ヘッダの ERR_PNPM_BAD_PM_VERSION 注記）、node 26.10.0、
+    `pnpm install --frozen-lockfile` → `pnpm typecheck`（書き戻しゲート）→
+    `pnpm exec vite build`（ci.yml の `pnpm build` を使わない慣習と同じ）。
+  - `git add -A web`（削除もステージ: vite は outDir を空にするため旧ハッシュ chunk が消える）で
+    diff が空なら no-op、あれば github-actions[bot] として
+    `chore(web): rebuild the committed bundle from <sha7>` でコミット。
+  - メインのみ書き込み（`if: github.ref == 'refs/heads/main'`）、トップレベル `permissions: {}` +
+    ジョブレベル `contents: write`（publish-bin 形）。concurrency は `web-bundle-<ref>` /
+    `cancel-in-progress: false`（キューイング。push 途中のキャンセルを避ける）。
+- **main へのセカンドライターと競合安全**: 本ワークフロー（web/）と publish-bin（native/bin/）が
+  ともに main へ push するようになったため、publish-bin の素の `git push` を
+  **rebase-safe push（`git fetch --depth=1 origin main` + `git rebase FETCH_HEAD` +
+  リトライ×3、成功で exit 0 / 失敗は loud に exit 1）**に置換。web-bundle.yml も同一スニペット。
+  書き込みパスが排他（web/ vs native/bin/）のため rebase の内容競合は構造的に発生しない。
+  契約テスト（test_native_workflow_contract.py）は publish-bin の `if`/`needs`/download-artifact
+  しか固定しておらず、コミットステップ本文は非固定 → 変更は安全。zizmor の行番号 ignore は
+  全て ≤1555 行で編集位置（~1866 行）より前 → 影響なし（機械的テストも再確認済み）。
+- **why verify-only ではないか**: リポジトリのコミット済みアーティファクト方針は「bot が
+  再ビルドしてコミット」（publish-bin 先例）。鮮度管理は配管でありリリースではない
+  （タグ/Release/レジストリは §1 どおりユーザー担当）。verify-only にすると frontend に
+  影響する全 PR（Dependabot 含む）が再ビルド済みバンドルを積まなければならなくなり、
+  同じ保証により多くの moving parts が増える。
+- **検証**（すべてローカル、2026-12-06）: YAML parse OK / 全 run ステップ `bash -n` OK /
+  CI ピン zizmor 1.31.1 `--offline` → **0 findings**（checkout の inline
+  `# zizmor: ignore[artipacked]` は publish-bin 形式＋理由明記）/
+  `pytest tests/test_native_workflow_contract.py tests/test_distribution.py` → **65 passed**。
+  マージ後は workflow_dispatch でエンドツーエンド検証（初回 bot コミットが web/ を
+  11.4.22 バンドルへ更新）。
+- **再レビューの契機**: vite ビルド構成（outDir/entry/alias/define）や pnpm ツールチェーンの
+  変更時は paths filter とピン（node/pnpm action SHA）の再監査。paths に新しいビルド入力を
+  追加する場合は必ず vite.config.ts / pnpm-workspace.yaml と照合すること。

@@ -1,0 +1,153 @@
+# Committed web/ bundle freshness (added 2026-12-06).
+#
+# web/ is a COMMITTED build artifact: it is vite's outDir (see
+# vite.config.ts) and ComfyUI serves it as-is, so a fresh clone of main
+# must carry the bundle that matches the committed sources AND lockfile.
+# Nothing enforced that until now: when Dependabot bumped vue-i18n
+# 11.4.20 -> 11.4.22 (PR #143, merged 2026-12-06) the lockfile moved but
+# web/manager.js still carried the 11.4.20 build (Agent/MEMO.md §6).
+# tests/test_distribution.py's version-triple check only catches
+# pyproject/package.json/version.yaml drift, not bundle drift.
+#
+# This workflow is the web/ counterpart of native.yml's publish-bin job:
+# on every push to `main` that touches a frontend build input (paths
+# filter below, verified against vite.config.ts + pnpm-workspace.yaml:
+# src/ incl. ?raw asset imports, the index.html entry, the build config
+# files, and the pnpm manifest trio) it rebuilds web/ with the EXACT CI
+# toolchain - same pnpm (via packageManager), same node version, same
+# `pnpm exec vite build` command as ci.yml - and commits the result back
+# as github-actions[bot]; no-op when the rebuild is byte-identical.
+# workflow_dispatch allows on-demand rebuilds (toolchain migrations,
+# verifying the mechanism, refreshing after a manual source change).
+#
+# Why write back instead of only verifying: the repo's model for
+# committed artifacts is bot-rebuild-and-commit (the publish-bin
+# precedent). Artifact freshness is plumbing, not release - releases
+# (tags, GitHub Release, registry, dev->main merges) stay the user's job
+# per Agent/MEMO.md §1. A verify-only gate would instead force EVERY
+# frontend-affecting PR (Dependabot's included) to carry a pre-rebuilt
+# bundle - more moving parts for the same guarantee.
+#
+# Race safety - TWO writers to main now: publish-bin (native/bin/) and
+# this job (web/). Both push steps are rebase-safe (fetch + rebase +
+# retry; publish-bin got the same hardening the same day), and the write
+# paths are disjoint, so a rebase can never conflict on content. Token-
+# created commits do not trigger new workflow runs (publish-bin header),
+# and web/ is deliberately NOT in this workflow's own paths filter -
+# belt to the braces against a self-trigger loop.
+name: web-bundle
+
+on:
+  push:
+    branches: [main]
+    paths:
+      # Frontend build inputs (verified against vite.config.ts and
+      # pnpm-workspace.yaml - everything the build or its gates read):
+      - src/**               # app sources (bundled, incl. vue/tsc paths)
+      - assets/**            # artwork imported into the bundle (e.g. the
+                             #   HashReverse-Icon SVG via ?raw in
+                             #   src/components/HashReverseIcon.vue)
+      - index.html           # vite entry
+      - vite.config.ts       # build config: outDir, plugins, defines, aliases
+      - postcss.config.js    # CSS pipeline (Tailwind v4)
+      - tsconfig.json        # compiler options (the typecheck gate reads it)
+      - package.json         # dependency manifests + the packageManager pin
+      - pnpm-lock.yaml       # resolved versions (the Dependabot surface)
+      - pnpm-workspace.yaml  # tree-wide overrides + minimumReleaseAge policy
+      # web/ (the output) is deliberately NOT a trigger path: the bot's own
+      # commit must never re-run this workflow (and token-created commits do
+      # not trigger push workflows anyway).
+      # `dev` is not listed: the workflow is main-only by design (below); if
+      # dev ever returns, merges to main are the point where freshness matters.
+  workflow_dispatch:
+
+# Least privilege (zizmor excessive-permissions / CodeQL
+# actions/missing-workflow-permissions): nothing at the top level; the only
+# writer job elevates itself with `permissions: contents: write` (the
+# publish-bin pattern from native.yml).
+permissions: {}
+
+# Serialize per ref: two rapid frontend merges must not race their
+# commit+push. Queue, never cancel - a cancelled run could die mid-push.
+concurrency:
+  group: web-bundle-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-web:
+    # main-only writer (publish-bin's contract, minus the push-event
+    # requirement so a manual dispatch can verify/rebuild on demand).
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # the Commit & push step below pushes the regenerated bundle
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] the rebuild bot commits+pushes the regenerated bundle to main (contents: write, scoped to this job); persist-credentials deliberately stays at its default (true) because the Commit & push step needs it; no artifact upload/download happens in this job
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        # no `version:` on purpose - pnpm comes from packageManager in
+        # package.json (ci.yml header: passing both aborts with
+        # ERR_PNPM_BAD_PM_VERSION).
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.10.0 # identical to ci.yml - same toolchain, same bytes
+          cache: pnpm # shares the cache entries ci.yml already creates
+                      # (cache-cleanup.yml owns the budget sweep)
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Gate before writing to main (publish-bin philosophy: no unverified
+      # write) - the bundle must come from type-clean sources. lint/format
+      # are deliberately NOT repeated: they are source hygiene ci.yml owns
+      # and cannot change the bundle's content.
+      - name: Typecheck (gate for the write-back)
+        run: pnpm typecheck
+
+      - name: Build
+        # `pnpm exec vite build`, not `pnpm build`: the package.json script
+        # prepends `pnpm install --frozen-lockfile` (a local one-shot
+        # convenience), but this job already installed the exact lockfile
+        # above (the ci.yml convention).
+        run: pnpm exec vite build
+
+      - name: Commit & push (no-op when the bundle is unchanged)
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # -A stages deletions too: vite empties outDir, so stale
+          # content-hashed chunks (zh-<hash>.js & co) from the previous build
+          # disappear from disk and must leave the index as well. web/ is NOT
+          # gitignored (unlike native/bin/), so no -f is needed.
+          git add -A web
+          if git diff --cached --quiet; then
+            echo "web/ is byte-identical to HEAD - nothing to commit"
+            exit 0
+          fi
+          git commit -m "chore(web): rebuild the committed bundle from ${GITHUB_SHA::7}
+
+          Generated by the web-bundle workflow: pnpm exec vite build with the
+          CI-pinned toolchain (packageManager pnpm + node 26.10.0) over the
+          committed lockfile. web/ is the artifact ComfyUI serves - a fresh
+          clone must never carry a bundle older than the sources and the
+          lockfile (the vue-i18n 11.4.20-to-11.4.22 drift of 2026-12-06 is
+          the case this prevents; see Agent/MEMO.md)."
+          # Rebase-safe push - the SAME hardening publish-bin carries since
+          # 2026-12-06: this job and native.yml's publish-bin are both
+          # authorized writers to main, and the other side's commit can land
+          # between this checkout and the push. The write paths are disjoint
+          # (web/ vs native/bin/), so the rebase cannot conflict on content.
+          # Retry on rejection; fail loudly if it never lands.
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "push rejected (origin/main moved) - attempt ${attempt}: fetching and rebasing"
+            git fetch --depth=1 origin main
+            git rebase FETCH_HEAD
+          done
+          echo "push failed after 3 attempts" >&2
+          exit 1

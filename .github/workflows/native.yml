@@ -1862,5 +1862,20 @@ jobs:
           free-threaded CPython 3.15+, abi3t) that a
           fresh clone imports directly - no compiler, no pip, no network
           (the prebuilt distribution)."
-            git push
+            # Rebase-safe push - the SAME hardening web-bundle.yml carries
+            # since 2026-12-06: web-bundle is now a second authorized writer
+            # to main (web/), and its commit can land between this job's
+            # checkout (~25 min of builds ago) and this push. The write
+            # paths are disjoint (native/bin/ vs web/), so the rebase cannot
+            # conflict on content. Retry on rejection; fail loudly.
+            for attempt in 1 2 3; do
+              if git push; then
+                exit 0
+              fi
+              echo "push rejected (origin/main moved) - attempt ${attempt}: fetching and rebasing"
+              git fetch --depth=1 origin main
+              git rebase FETCH_HEAD
+            done
+            echo "push failed after 3 attempts" >&2
+            exit 1
           fi
