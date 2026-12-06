@@ -164,3 +164,33 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
 - **再レビューの契機**: vite ビルド構成（outDir/entry/alias/define）や pnpm ツールチェーンの
   変更時は paths filter とピン（node/pnpm action SHA）の再監査。paths に新しいビルド入力を
   追加する場合は必ず vite.config.ts / pnpm-workspace.yaml と照合すること。
+
+### 2026-12-06（続）— 競合リカバリ修正: rebase → reset＋成果物再生成（native run #500 事故）
+
+- **事故**: native #500（efdc716）の publish-bin で `git push` が rejection された。web-bundle
+  dispatch の bot コミット（64a160a）が先に着地したため（競合は設計どおり検知 ✓）。しかし
+  当初の修正だった `git fetch --depth=1` + `git rebase FETCH_HEAD` は、**shallow クローン
+  （fetch-depth: 1）では merge-base を計算できない**ため grafted root から履歴全量を再生
+  （"Rebasing (1/2)"）し、web/manager.js・web/version.yaml の架空 add/add 競合で失敗した。
+- **修正**（両ファイル共通）: **履歴をたどらない。** push rejection 時: `git fetch origin main`
+  → `git reset --hard FETCH_HEAD` → 成果物を再適用 → 再コミット → push（リトライ×3、
+  失敗は loud に exit 1）。
+  - publish-bin: コミット前に native/bin を $RUNNER_TEMP へバックアップ（40MB のコピーなら
+    instant、Rust 再ビルドは 20 分を要する）。reset 後に copy-back + `git add -f` + 再コミット。
+  - web-bundle: reset 後 `pnpm exec vite build`（warm なら数秒）で新 tip のソースから
+    再生成 + `git add -A web` + 再コミット。メッセージの sha は `git rev-parse --short=7 HEAD`
+    （＝バンドルが実際にビルドされたソースを名指しする）。
+  - 再適用後に diff が空（新 tip に同一成果物が既にある）→ exit 0（目的達成）。
+  - 書き込みパスが排他（native/bin vs web/）のため、reset が他ライターの内容を壊すことは
+    ない。
+- **検証**: ローカル二人ライター・シミュレーション（simtest）で両フェーズを確認。
+  **フェーズ1（旧スニペット）は #500 の失敗をverbatim再現**（forced update →
+  Rebasing (1/2) → add/add 競合 → rc=1）、**フェーズ2（新スニペット）は成功**
+  （線形履歴 seed→web→bin、両ライターの内容とも無傷）。加えて YAML parse、`bash -n`、
+  prettier 3.10.1 `--check`（両ファイル unchanged）、zizmor `--offline` 0 findings、
+  pytest 契約+distribution 65 passed。
+- **教訓**: shallow クローンでのリカバリに rebase/pull を使ってはならない（merge-base が
+  計算できない）。reset＋成果物再生成を使うこと。リカバリ経路はマージ前に競合シミュレー
+  ションで検証する——今回は本番（#500）で判明したため、今後は必ず事前検証する。
+- native #501（9d14afe）は初回 push で成功（そのウィンドウでは競合なし）。main の
+  native/bin は 8d91dcf6 時点で最新。
