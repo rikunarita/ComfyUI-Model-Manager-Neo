@@ -81,3 +81,37 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
   コストが大きいため採用していない。
 - Hugging Face ミラー選択時は Xet をプロセス全体で無効化する。これは既存の明示的な設計であり、
   公式エンドポイントへ戻すには ComfyUI の再起動が必要。
+
+## 6. OSV-Scanner トリアージ記録
+
+`osv-scanner.toml` / `native/osv-scanner.toml` の例外項目の恒久記録（各ファイルヘッダ参照）。
+
+### 2026-12-06 — vue-i18n GHSA-mp7h-j8pr-w35w（OSV データ偽陽性・有効期限 2027-03-06）
+
+- **経緯**: Dependabot PR #143〜#145（vue-i18n 11.4.22 / filelock 4.3.0 / minimatch 11.0.10）の
+  マージ後、Security ワークフローの `osv-full` ジョブが main への push 3件連続で失敗。
+- **原因**: GHSA-mp7h-j8pr-w35w（High, CVSS 7.3, CWE-1321: `mergeLocaleMessage()` 等の `locale`
+  引数経由のプロトタイプポイズニング、2026-12-04 公表）が pnpm-lock.yaml の vue-i18n 11.4.22
+  に検出された。
+- **調査結果**（2026-12-06 に一次資料で照合）:
+  - GitHub 公式 advisory データ（advisories API）では vue-i18n の対象範囲は
+    `>=7.0.0, <9.0.0`（パッチなし・EOL ライン）/ `>=9.0.0, <=11.4.13`（修正: **11.4.14**）/
+    `>=12.0.0-alpha.1, <=12.0.0-alpha.4`（修正: 12.0.0-alpha.5）。**11.4.22 は対象外**。
+  - 一方 OSV レコードでは第1レンジの `<9.0.0` 上限が GHSA→OSV 変換で失われ
+    `{introduced: 7.0.0}` の開放区間化残留のため、osv-scanner v2.7.1 は **>=7.0.0 の全バージョン**
+    をマッチさせる（OSV query API で 11.4.22 と npm 最新 11.4.25 の両方がヒットすることを確認）。
+    提案される「修正版」は 12.0.0-alpha.5（プレリリース）で、採用すべきでない。
+  - Dependabot は本 advisory のアラートを上げていない（GitHub 公式データを用いるため）。
+  - アプリコードは脆弱な `merge*` API を一切呼ばない。`src/i18n.ts` は `setLocaleMessage` のみを使用し、
+    locale は `normalizeLocale()` が固定集合 {'en','zh','zh-TW','ja'} に丸める。実露出ゼロ。
+  - チェックサム検証した osv-scanner v2.7.1（CI と同一版）で修正前の検出を再現のうえ、
+    `[[IgnoredVulns]]` 追加後の exit 0 をローカルで確認。
+- **対応**: ルート `osv-scanner.toml` に `[[IgnoredVulns]]`（id スコープ＝利用可能な最小範囲。
+  vue-i18n の別の新 advisory は従来どおり失敗する）と `effectiveUntil = 2027-03-06` を追加。
+- **再レビューの契機**: OSV 側がレンジを修正した場合（または vue-i18n 12 が stable 化した場合）は
+  エントリを削除。有効期限到達時は再スキャンして確認すること。
+- **併記メモ**: `web/manager.js`（コミット済みビルド成果物）は vue-i18n **11.4.20** 時代のバンドルで、
+  ロックファイルの 11.4.22 化より古い。osv-scanner はロックファイルのみスキャンするため CI には
+  影響しないが、脆弱性修正（GHSA-786j-gfwp-vhm5 含む）を実際にユーザーへ届けるには
+  `pnpm build` による再ビルド＆コミットが必要（リリースはユーザー担当規程のため今回は見送り、
+  報告のみ）。

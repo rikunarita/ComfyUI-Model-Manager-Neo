@@ -68,3 +68,31 @@ ecosystem = "PyPI"
 vulnerability.ignore = true
 effectiveUntil = 2027-01-24
 reason = "requirements.txt floor-resolution artifact; uv.lock pins certifi 2026.10.23 which is unaffected. Re-review when the hub-package floors move."
+
+# --- npm: vue-i18n — FALSE POSITIVE (lossy GHSA→OSV range conversion) -------
+# GHSA-mp7h-j8pr-w35w (HIGH, CVSS 7.3, CWE-1321): prototype pollution via the
+# `locale` argument of mergeLocaleMessage()/mergeDateTimeFormat()/
+# mergeNumberFormat(); published 2026-12-04. GitHub's official advisory data
+# (advisories API, checked 2026-12-06) scopes vue-i18n as:
+#   >= 7.0.0, < 9.0.0            (no patch — EOL lines)
+#   >= 9.0.0, <= 11.4.13         (first patched: 11.4.14)
+#   >= 12.0.0-alpha.1, <= 12.0.0-alpha.4 (fixed 12.0.0-alpha.5)
+# This repo resolves vue-i18n 11.4.22 (pnpm-lock.yaml) — ABOVE the 11.4.14
+# fix — and Dependabot raises no alert for it (it evaluates the official
+# GitHub data). The OSV record, however, carries the first range as an
+# OPEN-ENDED {introduced: 7.0.0} with no upper bound — the "< 9.0.0" cap was
+# lost in the GHSA→OSV conversion (the record's own
+# last_known_affected_version_range says "< 9.0.0") — so osv-scanner matches
+# EVERY version >= 7.0.0, including 11.4.22 and npm-latest 11.4.25 (OSV
+# query API, verified 2026-12-06), and proposes "12.0.0-alpha.5", a
+# pre-release this project must not adopt. Real exposure is also nil: the app
+# never calls the affected merge* APIs — src/i18n.ts uses setLocaleMessage
+# only, with locales folded onto the fixed SUPPORTED_LOCALES set by
+# normalizeLocale(). Advisory-ID scoping is the narrowest mechanism here: any
+# OTHER advisory on vue-i18n still fails the scan. Expiry forces re-review —
+# if OSV corrects the range (or vue-i18n 12 ships stable), drop this entry.
+# Full rationale: Agent/MEMO.md §6.
+[[IgnoredVulns]]
+id = "GHSA-mp7h-j8pr-w35w"
+effectiveUntil = 2027-03-06
+reason = "OSV false positive: the advisory's first range lost its <9.0.0 upper bound in GHSA->OSV conversion and matches every version >=7.0.0; GitHub's official data scopes the 9.x-11.x line as <=11.4.13 (fixed 11.4.14) and this repo pins vue-i18n 11.4.22, above the fix. Dependabot raises no alert; app code never calls the affected merge* APIs. Rationale in Agent/MEMO.md"
