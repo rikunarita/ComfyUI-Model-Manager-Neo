@@ -198,11 +198,12 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
 ## 8. 配布パイプライン追加精査 — web バンドル入力の結線と検証器・テスト実行系の穴
 
 > 起点は main tip `c38acc9`（`dev` は PR #146 マージ時の GitHub 自動削除で消失していたため
-> 本 tip から再作成した §8.6）。README×4・`Agent/*`・`native/README.md`・`native/bin/README.md`・
+> 本 tip から再作成した — §8.7）。README×4・`Agent/*`・`native/README.md`・`native/bin/README.md`・
 > ワークフロー 7 本・Phase 7 系のテスト 9 モジュール（12,547 行）を精読し、
 > ビルド台本／3 形式の検証器／ローダー／CI 契約を**変異プローブで再実測**した
-> （実コード 47 件＋ワークフロー 41 件＋web-bundle 17 件）。実測で再現できた差分だけを
-> 修正し、Rust コア・出荷バイナリ 10 本・`web/` バンドル・`assets/demo/` は変更していない。
+> （実コード 47・ワークフロー 41・web-bundle 17・追試 11 = **計 116 件**）。
+> 実測で再現できた差分だけを修正し、Rust ソース・出荷バイナリ 10 本・`web/` バンドル・
+> `assets/demo/` は変更していない（§8.5 の依存更新のみ `native/Cargo.lock` を更新）。
 
 ### 8.1 本命（実装修正・CI の結線不良）: web-bundle ワークフローが `pyproject.toml` をビルド入力からこぼしていた
 
@@ -289,7 +290,41 @@ test_version_triple_is_in_sync` が**赤になる**（＝§7 が解消したは�
   「the distribution test modules' own tables」へ置換。リポジトリ追跡ファイル全体を
   grep して `Phase <n>` 表記の残留 0 を確認。
 
-### 8.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+### 8.5 依存セキュリティ: `native/Cargo.lock` の serde_json を 1.0.154 → 1.0.157 へ
+
+- main tip `c38acc9` 起点の**週次 Security スケジュール run 47819876618**（2026-12-07）が
+  `osv-full / osv-scan` で失敗していた。Code Scanning の open alert 実測 2 件
+  （#188 #189）はいずれも 2026-12-06 公表の **RUSTSEC-2026-0649 / RUSTSEC-2026-0650**
+  （`serde_json` の `$serde_json::private::RawValue` 経由の JSON 検証バイパス /
+  nesting depth 128 制限を回避する stack overflow DoS、**どちらも fixed 1.0.157**、
+  深刻度=Unknown / scanner 出力は warning、OSV API で一次確認）。
+- 本リポジトリの Rust 側は `serde_json` を **job_result / job_error の JSON 境界**で使う
+  （mm-core・znn-codec）。RUSTSEC-2026-0649 の Trigger 条件は `RawValue` を
+  `Map<String, Value>` から deserialize する代码で、**本ツリーにその使用は無い**
+  （grep 実測: `RawValue` 0 件）。RUSTSEC-2026-0650 も `RawValue` を含む入力が必要。
+  よって**実 exploitable な影響は現時点でゼロ**だが、`native/Cargo.lock` の
+  1.0.154 は範囲（0649 = 1.0.131〜 / 0650 = 1.0.29〜）に**入っている**ため
+  osv-scanner は毎週赤くなる（＝§6 と同型の「ゲートが鳴り続ける」状態）。
+- 対応（push ではなく**依存更新**で解消した）: `cargo update -p serde_json` で
+  1.0.154 → **1.0.157**（1 パッケージのみ、他 53 依存は不変を cargo 出力で確認）。
+  `native/Cargo.toml` の宣言 `serde_json = "1.0.151"` は caret 範囲内のため無変更で
+  妥当（**最低宣言を上げるのは効かない**: OSV は解決版 1.0.154 を見る）。
+- 検証（CI と同じ osv-scanner **2.7.1** をローカル取得して実測）:
+  更新前 lock = **exit 1**（RUSTSEC-2026-0649 / 0650 の 2 件を报告）、
+  更新後 lock = **exit 0 / No issues found**。CI と同一の呼び出し
+  （`osv-scanner scan --lockfile=…` ×4、config 自動発見＝per-directory 语义）でも
+  **exit 0** を実測。Rust ゲート: `cargo check -p znn-codec` 緑、
+  `cargo test -p znn-codec` 緑、`cargo fmt --check` 指摘 0、`cargo clippy -p znn-codec
+--all-targets` 指摘 0。pytest 594 passed / 0 failed。
+- **出荷バイナリへの反映は main 側の publish-bin 経由**（dev では publish しない規程）。
+  1.0.157 入りでビルドされた 10 本は次に main へ入るビルドで `native/bin/` へ届く
+  （そのときの総量は §8.4 の実測から数 kB 動く — 合計の目安超過は non-blocking）。
+- 併記メモ: ルート `osv-scanner.toml` の `--config` を明示すると
+  `native/osv-scanner.toml` の除外が**適用されない**（config 上書き语义）。CI は
+  config を渡さず per-directory 自动発見に任せているので、ローカル再現時も
+  `--config` を付けないこと（付けた場合の 2 件は §6 と同じ既存トリアージ対象）。
+
+### 8.6 精査して「修正しない」と判断した箇所（誤修正防止の記録）
 
 - **PE 遅延ロード記述子の `dlattrRva != 1` 拒否**: `ImgDelayDescr` の MSVC 実挙動を
   **実 PE で一次確認**した（python-3.13.5-embed-amd64.zip の `_wmi.pyd` は
@@ -328,7 +363,7 @@ test_version_triple_is_in_sync` が**赤になる**（＝§7 が解消したは�
   （`build-native.sh`）を通る。禁止組合せの検査は `Verify the pyo3 feature toggles`
   step（cargo metadata 由来）が既に固定済みなので、clippy 側の変更は行わない。
 
-### 8.6 GitHub Actions のセッティング
+### 8.7 GitHub Actions のセッティング
 
 **新規の Actions 設定追加は不要**（§25.6〜§35.7 と同一結論）。`native.yml` / `ci.yml` /
 `security.yml` は `push: branches: [main, dev]` で dev push を自動受信し、`web-bundle.yml` は
@@ -346,10 +381,10 @@ auto-delete は止められない。§1 恒久規程（dev で開発）と衝突
 **恒久対策は `delete_branch_on_merge` を off にする**（または dev→main を UI マージしない）
 しかない —— 設定変更はユーザー専任として本次では行わない。
 
-### 8.7 残件（次ターンの実走確認対象）
+### 8.8 残件（次ターンの実走確認対象）
 
 - dev push での `ci.yml` / `native.yml` / `security.yml` 緑（新規テスト 14 件の
   ubuntu / windows×3 / macOS 全セル緑、`native.yml` 編集後の zizmor 0 findings、
   `verify_native_binary` 系の symlink テストは Windows で skip の設計どおり）。
 - main マージ後の `web-bundle.yml` 初回実走（`pyproject.toml` 起点の起動確認）。
-- §8.6 の `delete_branch_on_merge` の扱い（ユーザー決定）。
+- §8.7 の `delete_branch_on_merge` の扱い（ユーザー決定）。
