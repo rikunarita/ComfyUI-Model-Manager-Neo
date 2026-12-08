@@ -23,7 +23,7 @@ built.
 
 The step body is extracted from native.yml by its step name through a YAML
 parse (a rename fails loudly instead of quietly testing nothing) and executed
-with the same shell GitHub uses for ``shell: bash``.
+the way the runner executes it (see ``_run`` for the verified invocation).
 """
 
 from __future__ import annotations
@@ -100,8 +100,15 @@ def _run(tmp_path: Path, tag: str, staging: dict[str, bytes], committed: dict[st
     script = tmp_path / "stage.sh"
     script.write_text(_step_script(tag), encoding="utf-8", newline="\n")
     proc = subprocess.run(
-        # GitHub's `shell: bash` invocation (workflow-syntax reference).
-        [_bash_executable(), "--noprofile", "--norc", "-e", "-o", "pipefail", str(script)],
+        # GitHub's REAL invocation of a `shell: bash` step, verified against the
+        # runner source (actions/runner `ScriptHandler.RunAsync`: for the
+        # built-in shells `bash` takes `GetScriptArgumentsFormat("sh")` =
+        # `-e {0}`; the `--noprofile --norc -o pipefail` shape belongs to the
+        # `_defaultArguments["bash"]` entry, which is only reached for a
+        # step/action that spells a CUSTOM shell string). `--norc` is kept
+        # beyond the runner's own flags purely for test determinism — a
+        # developer's ~/.bashrc must not be able to break (or fake) the run.
+        [_bash_executable(), "--norc", "-e", str(script)],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,

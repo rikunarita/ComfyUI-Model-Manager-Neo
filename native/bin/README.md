@@ -59,12 +59,14 @@ bin/
 - サイズ予算: **1 バイナリ ≤ 5 MB = ハード上限**（macOS universal2 は
   per‑arch スライス判定・fat ファイルは ≤ 10 MB）、**10 本合計 ≤ 40 MB =
   目安**（超過は warning のみで run はブロックしない）。現行の出荷構成は
-  **43,775,112 B（約 41.7 MiB）で目安を約 1.83 MB 超過**しています
-  （main の publish 集合 `602ad96` = PR #141 マージ後の再ビルドを
-  `git ls-tree` で実測。合計は再ビルド毎に数 kB 動きます — commit 刻印が
-  core_version に埋め込まれるため（Agent/MEMO.md）。内訳は native.yml
+  **43,766,408 B（41.74 MiB）で目安を 1,823,368 B（1.74 MiB・約 4.35 %）
+  超過**しています（main tip `c38acc9` の 10 成果物を
+  `git ls-tree -r -l -- native/bin` で実測。合計は再ビルド毎に数 kB 動きます —
+  commit 刻印が core_version に埋め込まれるため、直近の実測値は
+  602ad96 = 43,775,112 B / run 46445656066 = 43,761,800 B と異なります
+  （Agent/MEMO.md）。内訳は native.yml
   `size-budget` の job summary。最大の要因は macOS universal2 fat 2 本 =
-  各 6,763,312 / 6,763,536 B。ハード上限は全て緑）。
+  各 6,763,312 / 6,763,536 B（これは 602ad96 時から不変）。ハード上限は全て緑）。
   CI の `size-budget` ジョブが毎 run でゲートし、10 本すべての存在
   （5 abi3 + 5 abi3t の形状契約）も検査します（FAT_MAGIC を content 判定
   するためディレクトリ断片が失われても堅牢）。

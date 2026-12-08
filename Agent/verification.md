@@ -95,3 +95,29 @@ Chromium で実際のマネージャーとモデル詳細を描画し、ダー�
 タブ、ツリー行、カード、タスク、進捗、ダイアログ、ツールチップが共通の半透明素材、
 薄い縁、上部ハイライト、下方の屈折影、一定のぼけで描画されることを確認した。
 ホバーはボタン 1 px・カード 2 px の控えめな浮き上がりに統一した。
+
+## 7. 追加精査セッション（main tip `c38acc9` 起点）の実測結果
+
+変更はワークフロー 2 本・`Agent/MEMO.md` §8・テスト 4 モジュール（新規 1 + 強化 3）。
+Rust コア、`native/bin/` の出荷バイナリ 10 本、`web/` バンドル、`src/` 前端ソースは無変更。
+
+| 検査                                     | 結果（実測）                                                                                                                                                                                                                        |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pytest（成果物あり）                     | **594 passed / 0 failed**（`dev` tip 実測。変更前は 578）                                                                                                                                                                           |
+| pytest（成果物なしモード）               | **427 passed / 151 skipped**（`native/bin` を退けた別 worktree で実行、git 履歴から復元済み）                                                                                                                                       |
+| 対象モジュールの単独実行                 | loader 27 / recipe 29 / script 44 / verifier 146 / size-budget 10 / publish 11 / staging 10 / contract 29 / distribution 36 / web-bundle 14 = **全緑**（収集順依存なし）                                                            |
+| Ruff check / format                      | 0.17.5（CI ピン）で 0 件・58 ファイル済み整形                                                                                                                                                                                       |
+| mypy                                     | 2.4.1、16 ソースファイル 0 件                                                                                                                                                                                                       |
+| Prettier（全ツリー）                     | 3.10.1、unchanged                                                                                                                                                                                                                   |
+| vue-tsc / ESLint / Stylelint             | Node 26.10.0・pnpm 12.8.1（CI と同一）で 0 件（Stylelint は Node 26 が必須: Node 20 では postcss-selector-parser 側で落ちる）                                                                                                       |
+| dependency-cruiser                       | 0 件（140 モジュール / 427 依存）                                                                                                                                                                                                   |
+| Fallow dead / dupes                      | exit 0（既存の note・clone group 1 件のみ）                                                                                                                                                                                         |
+| Vite production build                    | 差分は `web/version.yaml` の `build_time` のみ → 規程どおり復元（同コミットへ同梱しない）                                                                                                                                           |
+| `pnpm exec vite build` 後の render-bench | `--cross-check` 実走で `gates.rustJsTreeIdentical: true`・`gates.passed: PASS`                                                                                                                                                      |
+| 断言 heredoc の実データ照合              | native.yml から YAML パースで抽出 → 実レポートで **exit 0** / skip(null)・不一致(false)・レポート欠落は **すべて非 0** を実測                                                                                                       |
+| `bash -n` / ShellCheck                   | 全ワークフロー 90 run ステップ構文 OK（native 65 / web-bundle 4 / ci 15 / fuzz-long 3 / branch 1 / cache 2）。`scripts/build-native.sh` は 0.10.0 で指摘 0                                                                          |
+| zizmor                                   | **1.31.1（CI ピン）** `--offline` → **No findings（16 ignored / 50 suppressed）**（baseline と同数）                                                                                                                                |
+| actionlint                               | 1.7.7、既知の `windows-11-vs2026-arm` runner-label 未収録 5 件のみ（新規指摘なし）                                                                                                                                                  |
+| Rust ゲート                              | 本次は無変更のため対象なし（`native-test` ジョブが CI で実行）                                                                                                                                                                      |
+| `native/bin` 完全性                      | 10 バイナリを `git hash-object` で main の blob と照合 → **全件一致**                                                                                                                                                               |
+| 変異プローブ（本次）                     | 実装・ワークフロー 88 件を適用。**生存 8 件のうち 5 件は等価変異または到達不能な防御的冗長**、3 件の実穴（size-budget の `cafebabf` 未実行・web-bundle の無検証・shell 旗の結線不良）は本次の修正／新規テストで **CAUGHT を再実測** |

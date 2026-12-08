@@ -194,3 +194,162 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
   ションで検証する——今回は本番（#500）で判明したため、今後は必ず事前検証する。
 - native #501（9d14afe）は初回 push で成功（そのウィンドウでは競合なし）。main の
   native/bin は 8d91dcf6 時点で最新。
+
+## 8. 配布パイプライン追加精査 — web バンドル入力の結線と検証器・テスト実行系の穴
+
+> 起点は main tip `c38acc9`（`dev` は PR #146 マージ時の GitHub 自動削除で消失していたため
+> 本 tip から再作成した §8.6）。README×4・`Agent/*`・`native/README.md`・`native/bin/README.md`・
+> ワークフロー 7 本・Phase 7 系のテスト 9 モジュール（12,547 行）を精読し、
+> ビルド台本／3 形式の検証器／ローダー／CI 契約を**変異プローブで再実測**した
+> （実コード 47 件＋ワークフロー 41 件＋web-bundle 17 件）。実測で再現できた差分だけを
+> 修正し、Rust コア・出荷バイナリ 10 本・`web/` バンドル・`assets/demo/` は変更していない。
+
+### 8.1 本命（実装修正・CI の結線不良）: web-bundle ワークフローが `pyproject.toml` をビルド入力からこぼしていた
+
+- `vite.config.ts` の `createWebVersion()` プラグインは **`fs.readFileSync('pyproject.toml')` で
+  `[project].version` を読み**、`web/version.yaml` の `version:` を書き直す（= `pyproject.toml` は
+  れっきとしたビルド入力）。ところが §7 で新設した `web-bundle.yml` の `on.push.paths` に
+  `pyproject.toml` が**入っていなかった**（コメントで「vite.config.ts と照合して確定」と宣言しながら
+  照合漏れ）。結果、**バージョンだけ上げるコミット**（リリース準備の定型）では web-bundle が
+  起動せず `web/version.yaml` が古いままで、`ci.yml` の `pytest` → `test_distribution.py::
+test_version_triple_is_in_sync` が**赤になる**（＝§7 が解消したはずのドリフトが、
+  ビルド入力的一侧だけ再生していた）。人手回避の実例が `9094682`
+  「chore: v0.4.0 バージョン同期＋web/ 再ビルド」（pyproject+package.json+Cargo.toml+
+  `web/version.yaml` を同一コミットで焼く — web-bundle 新設前の運用）。
+- 修正: `paths` に `pyproject.toml` を追加（理由コメント付き）。version 以外の編集は
+  過剰起動になるが、その再ビルドは**バイト同一＝no-op** でコミットは生まれない。
+- 併せて `assets/**` を **`assets/HashReverse-Icon/**` に狭めた**（機械確認: `src/` 内の
+  `?raw` アセットimportは `HashReverse-icon.svg` の 1 本だけ。`AIModelHub-Logos` /
+  `Folder-Icons` / `NOPREVIEW-Icon` は `py/information.py` の
+  `/model-manager/assets/<name>.svg` ルートで**実行時に配信**される同梱対象外、
+  `assets/demo/` は README 用メディア＝ユーザー管理領域）。`assets/**` のままだと
+  demo 素材の差し替え毎回で再ビルド＋bot commit が走る。
+- 恒久テスト: 新設 `tests/test_web_bundle_contract.py`（14 テスト）。**Trigger 集合を
+  `vite.config.ts` から機械導出した照合**（`fs.readFileSync` の引数集合と `src/` の
+  `?raw` アセットツリーを抽出して `paths` と集合等値を判定）で行ったため、以後は
+  「ビルド入力を増やしたのに paths を忘れる」が pytest で落ちる。
+  変異 16 件（`web/**` を paths に追加／`pyproject.toml` 削除／`assets/**` へ拡散／
+  main 限定解除／`cancel-in-progress: true`／`git add -A web`→`git add web`／
+  `pnpm exec vite build`→`pnpm build`／node 版数ドリフト／`git pull --rebase` 化／
+  no-op 削除／無限リトライ／`--force-with-lease`／action ピンを floating／
+  permissions 拡大／checkout `persist-credentials: false`）**すべて CAUGHT**。
+
+### 8.2 テストの甘さ（捕捉力）: size-budget の `FAT_MAGIC_64` 分岐が一度も走っていなかった
+
+- `native.yml` の `size-budget` は fat Mach-O を**内容判定**（`FAT_MAGIC 0xcafebabe` /
+  `FAT_MAGIC_64 0xcafebabf`）で検知してファイル予算を 2 倍にする。ステップ自身のコメントと
+  検証器（`scripts/verify_native_binary.py`）は両マジックを扱うが、
+  `tests/test_size_budget.py` の fixtures は常に `cafebabe` を焼いていたため
+  **`cafebabf` を case から消す変異が全緑で生存**（実測: 95 passed）。
+  wide-fat（offset/size が u32 を超えた fat）は lipo の仕様上の将来形なので、
+  dorty 化した瞬間に「6 MB の universal2 が 5 MB 予算で落ちる」誤赤になる。
+- 充填: `test_the_wide_fat_magic_gets_the_doubled_budget_too`（abi3/abi3t 2 本分、
+  出力文字列 `magic cafebabf, budget 10485760` まで固定）。逆方向（`cafebabe` を消す）も
+  既存テストが拾うことを再実測 → 両変異 CAUGHT。
+
+### 8.3 テストの甘さ（結線不良）: GitHub の実シェル呼び出しと違う旗で `run:` ステップを実行していた
+
+- `test_size_budget.py` は 2026-12-03 の時点で「GitHub の既定は `bash -e`（pipefail なし）」を
+  docs 確認済みで `-e` だけで実行していたが、**同じ Phase 7 テスト群の 2 ヶ所が旧い踏襲を
+  続けていた**: `test_integration_staging.py::_run` と
+  `test_native_workflow_contract.py::test_the_cross_check_leg_fails_closed_on_a_silent_skip`
+  が `--noprofile --norc -e -o pipefail` を使っていた（コメントで「workflow-syntax 上 `shell: bash`
+  は pipefail を足す」と主張）。
+- **一次確認（推測禁止）**: actions/runner の現行ソース `ScriptHandler.RunAsync()` は
+  built-in shell に対し `systemShells.contains(shell)` の分岐で
+  **`shell == "bash"` のとき `GetScriptArgumentsFormat("sh")` = `-e {0}`** を当てる。
+  `--noprofile --norc -e -o pipefail {0}` は `_defaultArguments["bash"]` 側の値で、
+  カスタム shell 文字列（`bash -o pipefail {0}` 等）か action 実行経由でしか届かない
+  （https://github.com/actions/runner の `ScriptHandler.cs` / `ScriptHandlerHelpers.cs` を実取得）。
+  `shell:` 未指定時も Linux では同じ `-e {0}`。
+- 修正: 2 ヶ所を **`bash --norc -e <script>`** に統一（`--norc` は**テスト決定性のためだけの
+  意図的な追加**と明記 — 開発マシンの `~/.bashrc` が干渉してはいけない）。
+  実挙動との差分だった pipefail は、抽出した 3 ステップ（integration staging / cross-check /
+  publish 系）に**左側失敗を握るパイプが存在しない**ことを機械確認してから外したので
+  捕捉力の低下はない（`od|tr`・`find|wc|tr` は右側成功が前提の集計であり、
+  失敗時は `wc`/`tr` 経由あるいは後段の個数照合で赤くなる）。
+  併せて 2 ファイルの主張コメントを実ソース基準に書き換えた。
+
+### 8.4 記述の実測更新・誤りの訂正（実コードは無変更）
+
+- `web-bundle.yml` ヘッダ: 「両 push ステップは **rebase-safe**（fetch + rebase + retry）」が
+  §7 の続報（native run #500 後の reset 化）で**事実と逆**になっていた本文側の記述を
+  **shallow-safe（fetch → reset --hard → 成果物再生成 → retry、rebase は使わない）へ訂正**。
+  実行部は既に reset 形で正しい（＝バグはコメントのみ）。
+- `native.yml` integration staging のコメント: 「windows/macos の単一ファイル成果物は BARE で
+  届く」は §8 の時点で**全 4 ジョブが `<tag>/` 構造付き 2 flavour を上げる**現実に合わない
+  記載だった。bare 形は**フォールバック**として生き続ける旨に更新（コードは無変更）。
+- `native/bin/README.md` と `native.yml` size-budget の「CURRENT REALITY」実測値を
+  **main tip 実測へ更新**: 10 本合計 **43,766,408 B（41.74 MiB）＝ 40 MiB 目安を
+  1,823,368 B（1.74 MiB・4.35 %）超過**（`602ad96` 時 43,775,112 B、run 46445656066 時
+  43,761,800 B と並記。macOS fat 2 本 6,763,312 / 6,763,536 B は不変）。
+  README×4 の「約 41.7 MB」は 41.74 MiB の約数としてなお真なので**無変更**（誤修正防止）。
+- `tests/test_native_workflow_contract.py` の docstring に**内部段階名 "Phase-7" が残留**していた
+  （§1 の恒久規程「内部計画番号・内部段階名をコード・Actions・文書から除去」に違反）。
+  「the distribution test modules' own tables」へ置換。リポジトリ追跡ファイル全体を
+  grep して `Phase <n>` 表記の残留 0 を確認。
+
+### 8.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **PE 遅延ロード記述子の `dlattrRva != 1` 拒否**: `ImgDelayDescr` の MSVC 実挙動を
+  **実 PE で一次確認**した（python-3.13.5-embed-amd64.zip の `_wmi.pyd` は
+  DATA_DIRECTORY[13] の descriptor attributes が **disk 上で 0x1**、dir size 64 = 2 記述子）。
+  「PE format 面の "Must be zero"」は on-disk の旧記述であり、リンクが書く実値は 1
+  （VC7+ 形式）。よって**現行規則は正しい**（変更しない）。出荷 4 本の Windows 成果物は
+  dir 13 自体を持たず、規則は空真であることも実測（`windows-x86_64` のみ 16 dirs、13 番は不在）。
+- **`_pe_imported_dlls` の `dll.decode("ascii")`**: 非 ASCII 名は
+  `UnicodeDecodeError`（**`ValueError` の派生**）として既存の
+  `except ValueError` に捕捉され、JSON レポートへ入ることを実測で確認（traceback 脱出はしない）。
+- **`ntpath.basename` 除去変異の生存（V04）**: §35.5 の N20 と同じ等価変異
+  （path 修飾名は現行実装で「検出→拒否」か「未検出→missing で拒否」のいずれかは fail）。
+- **`cross_check.py` の `if not hasattr(mm_core, "safetensors_tensor_tree")` 除去が生存（C02）**:
+  除去すると `AttributeError` → render-bench が `ran: false`（skip 記録）→
+  **CI では §35.1 の fail-closed 断言が赤くする**ので実運用は安全。ローカルでは「skip は失敗ではない」
+  という文書化された設計どおり。テストはローカル経路を固定しているだけなので追ピンしない。
+- **`extract_from_wheel` の `"-" in n`（スラッシュ規則）除去が生存（B06）**: maturin の wheel
+  layout（`mm_core/mm_core.<suffix>`）では**ルートに拡張モジュールを置く形式が存在しない**ため
+  実質等価。規則は「ディレクトリ内の成員だけ拾う」意図の防御として残す（§35.5 と同じ扱い）。
+- **`build_macos_universal2` の ft wheel glob から `abi3t` トークンを消す変異が生存（B11）**:
+  §35.5 の再確認どおり等価（GIL 側は常に `cp312-abi3` タグで `cp315` を出さない）。
+  fixture が両 flavour を生成するため、現実は glob 收窄がなくても誤マッチしない。
+- **`MM_CORE_COMMIT` の `--short=9` を `--short=7` にする変異が生存（B14）**: 刻印桁数は
+  `build.rs` / `build-native.sh` / CI の 3 箇所で揃っていれば機能する内部表現で、
+  9 桁に機能的意味はない（`native/bin` の core_version 比較は文字列一致のみ）。
+  現行 9 桁を揃えた実測があるため**変更不要**（ピン留めは将来の変更を不必要に縛る）。
+- **`load()` の `_reason = None` 削除（L07）/ `bin_dir not in sys.path` 削除（L09）/
+  `core_version()` の try/except 削除（L11）**: いずれも**到達不能な防御的冗長**。
+  `_attempted` ガードにより 1 プロセス 1 試行で、失敗後は `_module` が立たないため
+  「失敗理由を持ったまま成功する」経路が存在しない。ピン留めは等価挙動を
+  強制する脆弱テストになる（§35.5 の invalidate_caches と同断）。
+- **`cargo clippy --workspace --all-targets --all-features`**: `--all-features` は
+  mm-core で `stable-abi`+`ft` を同時に立てるが、これは**ビルド成果物の flavor を
+  host 依存にする禁止組合せ**そのもの。ただし本ステップは `native-test` ジョブの
+  **静的検査専用**で成果物を出さず、出荷ビルドは排他 feature 集合
+  （`build-native.sh`）を通る。禁止組合せの検査は `Verify the pyo3 feature toggles`
+  step（cargo metadata 由来）が既に固定済みなので、clippy 側の変更は行わない。
+
+### 8.6 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§25.6〜§35.7 と同一結論）。`native.yml` / `ci.yml` /
+`security.yml` は `push: branches: [main, dev]` で dev push を自動受信し、`web-bundle.yml` は
+意図どおり main 限定。本次の変更は paths フィルタ・コメント・テストのみで
+ジョブ構成/トリガー/依存は不変。`zizmor.yml` の行スコープ ignore は
+**native.yml の行数変化（+3）を追って再ポイント**（1209→1211、1449→1452、1543→1546、
+1555→1558）し、CI ピン **zizmor 1.31.1** の `--offline` で **No findings
+（16 ignored / 50 suppressed）** を実測（baseline と同数＝本次の編集で増減なし）。
+
+**ただし 1 件、ユーザー専任の設定要否がある**: リポジトリの
+`delete_branch_on_merge = true`（GitHub API で実測）が原因で、**dev→main を GitHub 上で
+マージするたびに `dev` が自動削除される**（PR #146 マージ後に消失していた事実と一致）。
+`branch-cleanup.yml` の skip-list は「自スクリプトの削除」にしか効かず、GitHub 本体の
+auto-delete は止められない。§1 恒久規程（dev で開発）と衝突するため、
+**恒久対策は `delete_branch_on_merge` を off にする**（または dev→main を UI マージしない）
+しかない —— 設定変更はユーザー専任として本次では行わない。
+
+### 8.7 残件（次ターンの実走確認対象）
+
+- dev push での `ci.yml` / `native.yml` / `security.yml` 緑（新規テスト 14 件の
+  ubuntu / windows×3 / macOS 全セル緑、`native.yml` 編集後の zizmor 0 findings、
+  `verify_native_binary` 系の symlink テストは Windows で skip の設計どおり）。
+- main マージ後の `web-bundle.yml` 初回実走（`pyproject.toml` 起点の起動確認）。
+- §8.6 の `delete_branch_on_merge` の扱い（ユーザー決定）。

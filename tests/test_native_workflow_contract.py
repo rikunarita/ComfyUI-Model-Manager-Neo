@@ -10,7 +10,7 @@ that no single test owned:
 * ``native.yml`` publish staging         — the ``targets`` dict,
 * ``native.yml`` size-budget             — the shape loop + file-name map,
 * ``native.yml`` integration staging     — the ``need=`` file-name map,
-* the Phase-7 test modules' own tables (script / recipe / verifier /
+* the distribution test modules' own tables (script / recipe / verifier /
   size-budget / publish staging).
 
 A drift between any two of them is the "both ends tested, the JOINT untested"
@@ -739,7 +739,11 @@ out.write_text(json.dumps(report), encoding="utf-8")
     # workflow step itself must export it to the assertion's python3 process.
     env.pop("CROSSCHECK_JSON", None)
     proc = subprocess.run(
-        [_bash_executable(), "--noprofile", "--norc", "-e", "-o", "pipefail", str(script_path)],
+        # The runner's real invocation of a `run:` step with NO `shell:` key on
+        # Linux: `bash -e <script>` (actions/runner ScriptHandler — see
+        # tests/test_integration_staging.py::_run for the same reasoning).
+        # `--norc` is added only so a developer's ~/.bashrc cannot interfere.
+        [_bash_executable(), "--norc", "-e", str(script_path)],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
