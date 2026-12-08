@@ -199,7 +199,7 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
 
 > 起点は main tip `c38acc9`（`dev` は PR #146 マージ時の GitHub 自動削除で消失していたため
 > 本 tip から再作成した — §8.7）。README×4・`Agent/*`・`native/README.md`・`native/bin/README.md`・
-> ワークフロー 7 本・Phase 7 系のテスト 9 モジュール（12,547 行）を精読し、
+> ワークフロー 7 本・配布パイプライン系のテスト 9 モジュール（12,547 行）を精読し、
 > ビルド台本／3 形式の検証器／ローダー／CI 契約を**変異プローブで再実測**した
 > （実コード 47・ワークフロー 41・web-bundle 17・追試 11 = **計 116 件**）。
 > 実測で再現できた差分だけを修正し、Rust ソース・出荷バイナリ 10 本・`web/` バンドル・
@@ -251,7 +251,7 @@ test_version_triple_is_in_sync` が**赤になる**（＝§7 が解消したは�
 ### 8.3 テストの甘さ（結線不良）: GitHub の実シェル呼び出しと違う旗で `run:` ステップを実行していた
 
 - `test_size_budget.py` は 2026-12-03 の時点で「GitHub の既定は `bash -e`（pipefail なし）」を
-  docs 確認済みで `-e` だけで実行していたが、**同じ Phase 7 テスト群の 2 ヶ所が旧い踏襲を
+  docs 確認済みで `-e` だけで実行していたが、**同じ配布テスト群の 2 ヶ所が旧い踏襲を
   続けていた**: `test_integration_staging.py::_run` と
   `test_native_workflow_contract.py::test_the_cross_check_leg_fails_closed_on_a_silent_skip`
   が `--noprofile --norc -e -o pipefail` を使っていた（コメントで「workflow-syntax 上 `shell: bash`
@@ -285,7 +285,7 @@ test_version_triple_is_in_sync` が**赤になる**（＝§7 が解消したは�
   1,823,368 B（1.74 MiB・4.35 %）超過**（`602ad96` 時 43,775,112 B、run 46445656066 時
   43,761,800 B と並記。macOS fat 2 本 6,763,312 / 6,763,536 B は不変）。
   README×4 の「約 41.7 MB」は 41.74 MiB の約数としてなお真なので**無変更**（誤修正防止）。
-- `tests/test_native_workflow_contract.py` の docstring に**内部段階名 "Phase-7" が残留**していた
+- `tests/test_native_workflow_contract.py` の docstring に**内部段階名が残留**していた
   （§1 の恒久規程「内部計画番号・内部段階名をコード・Actions・文書から除去」に違反）。
   「the distribution test modules' own tables」へ置換。リポジトリ追跡ファイル全体を
   grep して `Phase <n>` 表記の残留 0 を確認。
