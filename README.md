@@ -366,6 +366,27 @@ command palette.
 </details>
 
 <details>
+<summary><b>Version-aware re-download</b></summary>
+
+The model-detail toolbar has a combined **refresh + download** button next to
+**Open model page** and **Identify by hash**:
+
+- **Re-download latest version** resolves the hub's current default revision,
+  keeps the local type/folder/file name, and replaces the model through the
+  normal Download List task.
+- **Check versions / download a version** asks for a **full 40-character
+  commit hash** on Hugging Face / ModelScope. On CivitAI it lists the model's
+  version names; the selected version becomes a new download task.
+
+The existing model, its previews and its notes are moved aside only after the
+new transfer has completed successfully. Installation uses an atomic replacement;
+if anything fails, the original set is restored. If the file changed after the
+task was created, replacement is refused rather than overwriting the edit.
+The Download List opens with live progress for either action.
+
+</details>
+
+<details>
 <summary><b>Settings &amp; i18n</b></summary>
 
 - API keys for **Civitai**, **Hugging Face** and **ModelScope**, stored locally
@@ -804,24 +825,6 @@ three OSes, and the official-`zipnn` cross-validation (see
 ## <img src="https://api.iconify.design/lucide/trash-2.svg?color=%23ef4444" width="34" height="34" align="middle" alt=""> Removed features
 
 <a id="removed-feature"></a>
-
-### Version-aware re-download
-
-The model-detail toolbar has a combined **refresh + download** button next to
-**Open model page** and **Identify by hash**:
-
-- **Re-download latest version** resolves the hub's current default revision,
-  keeps the local type/folder/file name, and replaces the model through the
-  normal Download List task.
-- **Check versions / download a version** asks for a **full 40-character
-  commit hash** on Hugging Face / ModelScope. On CivitAI it lists the model's
-  version names; the selected version becomes a new download task.
-
-The existing model, its previews and its notes are moved aside only after the
-new transfer has completed successfully. Installation uses an atomic replacement;
-if anything fails, the original set is restored. If the file changed after the
-task was created, replacement is refused rather than overwriting the edit.
-The Download List opens with live progress for either action.
 
 ### UI performance marks
 

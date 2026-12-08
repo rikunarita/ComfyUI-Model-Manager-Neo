@@ -388,3 +388,85 @@ auto-delete は止められない。§1 恒久規程（dev で開発）と衝突
   `verify_native_binary` 系の symlink テストは Windows で skip の設計どおり）。
 - main マージ後の `web-bundle.yml` 初回実走（`pyproject.toml` 起点の起動確認）。
 - §8.7 の `delete_branch_on_merge` の扱い（ユーザー決定）。
+
+## 9. 過去作業の再検証セッション（2026-12-08、dev tip `8d7aba6` 起点）
+
+依頼文が参照する旧計画書の段階番号（safetensors パイプライン／デルタ圧縮の各段階）と
+「進捗マーク凡例」は、2026-09-22 策定の旧計画書（git 履歴 `a771f7f` 等に保存）の識別子で、
+現行 `Agent/Plan.md` は段階も凡例も持たない作業規程へ正規化済み（§1 恒久規程:
+内部計画番号・内部段階名を文書・コードに残さない）。よって本次は再実装ではなく
+**過去作業の最終再検証**として実施し、記録を本節と verification.md §8 に残す
+（Plan.md の構造は変更しない）。旧計画の完了チェックリストは git 履歴から復元して照合した。
+
+### 9.1 fuzz-long run 2 の一次事実（GitHub API 実測 — 依頼の前提の訂正）
+
+- **run 2 = `36114455354`（2026-09-25、head `4cce777`）は「全 5 ターゲット成功」ではなかった**。
+  5 ターゲット中 4 緑、`blob_decompress` が libFuzzer OOM（used 4097 MB / rss_limit 4096 MB、
+  exit 71）で 11:40:19Z に失敗。run 全体は 11:44:31Z（≈11:45 UTC）に完了。
+  依頼文の「run 2 全 5 ターゲット成功確認（~11:45 UTC）」は事実と異なるため、ここに訂正を記録する。
+- 真因はハーネス `threads=1` の per-exec rayon プール churn（OS スレッドの生成/破棄ごとに
+  ASan メタデータ ~35 B/exec が累積。live heap ~25 MB のまま RSS 線形増）。メモリ安全バグではない。
+  修正 = プールキャッシュ化（`de1a153`。現行 `codec.rs` の `CUSTOM_POOLS` +
+  回帰テスト `explicit_thread_counts_reuse_cached_pools`）+ ASan アロケータ調整
+  （`ASAN_OPTIONS=quarantine_size_mb=32:release_to_os_interval_ms=200`、fuzz-long.yml）。
+- **run 3 = `36148521214`（head `de1a153`）で全 5 ターゲット 3h SUCCESS**（14:35→17:36Z。
+  旧計画 §9 の記録: blob_decompress 1.9 億 execs・peak RSS 164 MB・クラッシュ 0）+ l2-full 緑。
+  API の job 一覧（6 job 全 success）で旧計画の記録と一致することを再確認した。
+- 以降の fuzz-long は **#4〜#20 すべて success**（最新 #20 = 2026-12-06、main `c38acc9`、
+  7 ターゲット ×3h）。現行 `native/crates/znn-codec/fuzz/fuzz_targets/blob_decompress.rs` のヘッダコメントが
+  両 OOM run（`36088280583` / `36114455354`）の根因と修正を恒久記録として保持。
+
+### 9.2 過去作業（BENCH §7 / §8 系譜）の現行ツリー再検証
+
+旧計画の完了チェックリスト（git 履歴 `a771f7f`）の全実装マーカーが現行ツリーに存在することを機械確認:
+
+- **safetensors 圧縮/解凍パイプライン**: `safetensors_io.rs`（AtomicWriter = .tmp → fsync →
+  rename → 親ディレクトリ fsync、ENOSPC 処理）、完全性キー 3 種
+  （`znn_neo_src_sha256` / `znn_neo_exact` / `znn_neo_src_meta_absent`）、
+  H_max ヘッダー予約の単一書き込みパス（`hmax_slack<0` フォールバック）、paranoid
+  （`MM_ZNN_PARANOID` / `ModelManager.ZipNN.Paranoid`、既定 OFF）、起動時クリーンアップ
+  （`.tmp` 15 分年齢ガード `_STRAY_TMP_MIN_AGE_S=900`、`.corrupt` は削除せず報告）、
+  ジョブ API（api_version **6** — 2→3→4→5→6 と進化、ローダー範囲 [6,6] 同期）。
+- **デルタ圧縮 + バッチプリミティブ**: `delta.rs`（両側 mmap + 1 MiB ストリーミング XOR +
+  公式 streaming コンテナ連鎖、`ftSha256` インライン検証、`decode_delta` の method ゲート撤去）、
+  verify=false の honest-skip（2026-09-26 第 2 独立セッションの match 腕修正が現行も維持 —
+  `delta/tests.rs::verify_off_skips_the_recorded_sha_with_an_honest_warning`）、
+  SEGFAULT クラス（total%256KiB∈{1,2,3}）の三層回帰
+  （`delta/tests.rs::segfault_class_totals_roundtrip` /
+  `tests/test_delta.py::test_delta_segfault_class_totals_roundtrip_native` / BENCH §8.2 証跡）、
+  `walk_models` / `move_with_sidecars`（GIL 解放テスト `test_walk_models_releases_the_gil` 付き）、
+  エラー文言逐語互換テスト、公式相互運用 D セクション（双方向）。
+- **全ゲート再実行が緑**（実測値は verification.md §8）: pytest 594 / znn-codec 210 /
+  mm-core 5 / L5 GATE PASS（pip zipnn 0.5.4 実 against、D セクション双方向含む）/
+  render-bench `--cross-check` PASS（rustJsTreeIdentical: true）/
+  release ビルド 4,130,096 B ≤ 5 MiB + api 6 ハンドシェーク。
+- 旧計画時点で「参照機再計測待ち」だった K2/K3 は 2026-11-27 のユーザー回答で完了確認済み
+  （BENCH §7.1 に記録済み・結果値はリポジトリ未転記）。実 UI 手動 QA は verification.md §5 の
+  ユーザー側残件として引き続き有効。
+
+### 9.3 README の節配置誤り修正（4 言語・精読で発見）
+
+`954c674` が追加した「バージョンを指定した再ダウンロード」節が **「削除された機能」節の下**に
+配置されていた（内容は追加機能の現行説明。「元版からの変更点」冒頭の削除 4 項目
+〔PrimeVue・バッチスキャン・copy-node・UI パフォーマンスマーク〕に本機能は含まれず、
+USAGE は現行機能として文書化、MEMO §3.2 も追加として記録）。
+→ 本文を一字一句変えずに Features の「モデル情報とメンテナンス」直後の `<details>` ブロックへ
+移動（見出し → summary 化のみ）。4 言語で「削除行 == 追加行（ラッパー除く）」の機械照合が一致、
+Prettier 緑。アンカー `removed-feature` への被リンクは無し（grep 実測）。
+
+### 9.4 Actions と残件
+
+- **新規 Actions 設定は不要**（§8.7 の結論は不変）。dev tip `8d7aba6` の push 実走:
+  CI #590 / native #506（26 job 全 success、publish-bin は main 限定 skip・pgo-measure は設計どおり skip）/
+  Security #280 すべて success（API 実測）。Security #279（`2f72460`）の osv 失敗は
+  §8.5 の serde_json 1.0.157 更新（`8d7aba6`）で解消済み。
+- `delete_branch_on_merge=true` は API 実測でなお有効（ユーザー専任の決定事項、§8.7）。
+  dev→main の UI マージ毎に dev が自動削除されるため、off を推奨（本次も変更しない）。
+- web-bundle の `pyproject.toml` トリガー（§8.1）の main 初実走はユーザーのマージ後（変更なし）。
+- 本次の変更は README×4（節移動）+ 本節 + verification.md §8 のみ。Rust ソース・
+  `native/bin/`・`web/`・`src/`・ワークフローは無変更（Vite 再生成の差分は
+  `web/version.yaml` の build_time のみ → 規程どおり復元）。
+- §8 の記録 prose に旧段階名の表記が 3 箇所残る（§8.4 の「残留 0」主張と同節 prose が
+  不整合）。**歴史記録の叙述であり、コード・Actions の計画識別子ではないため不改変**
+  （過去記録の書き換えは誤修正リスク — §8.6 と同じ「修正しない」判断の記録）。
+  正規化する場合は履歴記録の改変であることを明示して別途実施すること。

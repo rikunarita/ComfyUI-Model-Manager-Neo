@@ -324,6 +324,22 @@ Node.js 也不需要編譯器 —— 一次普通的 `import` 即可載入核心
 </details>
 
 <details>
+<summary><b>依版本重新下載</b></summary>
+
+模型詳細頂部欄的**重新整理＋下載**組合按鈕提供兩種操作：
+
+- **重新下載最新版本**：取得儲存庫預設修訂版本，保留目前類型、目錄和檔名，
+  透過普通下載任務替換。
+- **檢查版本 / 下載新版本**：Hugging Face / ModelScope 需要輸入**完整的
+  40 位提交雜湊**；CivitAI 則顯示版本名稱清單供選擇。
+
+只有新檔案下載並通過完整性檢查後，才會移走現有模型、預覽和說明。替換是
+原子的，失敗時復原原檔案；任務建立後檔案若被修改，則拒絕覆寫。進度顯示在
+下載清單中。
+
+</details>
+
+<details>
 <summary><b>設定與 i18n</b></summary>
 
 - **Civitai**、**Hugging Face** 與 **ModelScope** 的 API 金鑰，本地儲存於
@@ -695,19 +711,6 @@ flat config** + **Prettier** + **Stylelint 17**，Python 後端 **Ruff** +
 ## <img src="https://api.iconify.design/lucide/trash-2.svg?color=%23ef4444" width="34" height="34" align="middle" alt=""> 被移除的功能
 
 <a id="removed-feature"></a>
-
-### 依版本重新下載
-
-模型詳細頂部欄的**重新整理＋下載**組合按鈕提供兩種操作：
-
-- **重新下載最新版本**：取得儲存庫預設修訂版本，保留目前類型、目錄和檔名，
-  透過普通下載任務替換。
-- **檢查版本 / 下載新版本**：Hugging Face / ModelScope 需要輸入**完整的
-  40 位提交雜湊**；CivitAI 則顯示版本名稱清單供選擇。
-
-只有新檔案下載並通過完整性檢查後，才會移走現有模型、預覽和說明。替換是
-原子的，失敗時復原原檔案；任務建立後檔案若被修改，則拒絕覆寫。進度顯示在
-下載清單中。
 
 ### UI 效能標記
 
