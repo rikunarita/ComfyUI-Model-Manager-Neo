@@ -704,7 +704,7 @@ PrimeVue 依存、バッチスキャン機能、ノードコピーボタン、UI
 ### <img src="https://api.iconify.design/lucide/cpu.svg?color=%230ea5e9" width="26" height="26" align="middle" alt=""> バックエンドとエンジン
 
 最も大きな変更は UI の下の層にあります。元版は純 Python（バックエンド 7 モジュール・
-HTTP ルート 19 本）ですが、Neo は 16 モジュール・42 ルートへ増え、
+HTTP ルート 19 本）ですが、Neo は 18 モジュール・42 ルートへ増え、
 すべてのホットパスをプリビルド Rust 拡張（`native/`、Stable ABI 上の PyO3 —
 [エンジンの表](#the-engine)参照）へ移しました。純 Python フォールバックは
 「エラーを返すより、限定的な結果でも答える方がよい」箇所だけに残しています:
@@ -992,6 +992,8 @@ TypeScript/Vue・Python・Rust、そして GitHub Actions ワークフロー自�
 │  ├─ identify.py         #   Civitai ハッシュ逆引き
 │  ├─ native.py           #   プリビルドコア ローダー（プラットフォームタグ・API ハンドシェーク）
 │  ├─ http_client.py      #   すべてのハブ往復用の共有 aiohttp セッション
+│  ├─ hf_endpoint.py      #   Hugging Face エンドポイント選択（hf-mirror.com ミラー）
+│  ├─ readme.py           #   ハブ README の取得・サニタイズ・ノートへのマージ
 │  ├─ watcher.py          #   任意のライブラリ監視（native notify・既定 OFF）
 │  ├─ auth.py · config.py · thread.py · utils.py
 ├─ native/                # Rust ワークスペース（GPL-3.0・帰属は native/NOTICE）

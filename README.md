@@ -729,7 +729,7 @@ the PrimeVue dependency itself, the batch-scan feature, the copy-node button and
 ### <img src="https://api.iconify.design/lucide/cpu.svg?color=%230ea5e9" width="26" height="26" align="middle" alt=""> Backend & engine
 
 The deepest changes are below the UI. The original is pure Python (7 backend
-modules, 19 HTTP routes); Neo grows to 16 Python modules and 42 routes,
+modules, 19 HTTP routes); Neo grows to 18 Python modules and 42 routes,
 and moves every hot path into a prebuilt Rust extension (`native/`, PyO3 over
 the Stable ABI — see [the engine table](#the-engine)).
 A pure-Python fallback survives only where a degraded answer beats an error:
@@ -1022,6 +1022,8 @@ accepted finding recorded with its reason — see
 │  ├─ identify.py         #   Civitai hash reverse-lookup
 │  ├─ native.py           #   prebuilt-core loader (platform tag, API handshake)
 │  ├─ http_client.py      #   shared aiohttp session for every hub round trip
+│  ├─ hf_endpoint.py      #   Hugging Face endpoint selection (hf-mirror.com mirror)
+│  ├─ readme.py           #   hub README fetch + allowlist sanitize + notes merge
 │  ├─ watcher.py          #   optional library watcher (native notify, default off)
 │  ├─ auth.py · config.py · thread.py · utils.py
 ├─ native/                # Rust workspace (GPL-3.0; attributions in native/NOTICE)

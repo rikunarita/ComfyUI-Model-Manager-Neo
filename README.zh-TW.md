@@ -606,8 +606,8 @@ WebP 編解碼使用 zenwebp（AGPL-3.0）—— 全文見
 
 本節按 GPL-3.0 授權的要求明示 fork 的差異。比較基準為
 [`hayden-cn/ComfyUI-Model-Manager`](https://github.com/hayden-cn/ComfyUI-Model-Manager)
-**v2.8.5**。功能被保留並擴展；被_移除_的共有三樣：PrimeVue 相依本身、
-批次掃描功能，、複製節點按鈕和 UI 效能標記 —— 見[被移除的功能](#removed-features)。
+**v2.8.5**。功能被保留並擴展；被_移除_的共有四樣：PrimeVue 相依本身、
+批次掃描功能、複製節點按鈕和 UI 效能標記 —— 見[被移除的功能](#removed-features)。
 
 ### <img src="https://api.iconify.design/lucide/palette.svg?color=%23d946ef" width="26" height="26" align="middle" alt=""> 介面
 
@@ -624,7 +624,7 @@ WebP 編解碼使用 zenwebp（AGPL-3.0）—— 全文見
 ### <img src="https://api.iconify.design/lucide/cpu.svg?color=%230ea5e9" width="26" height="26" align="middle" alt=""> 後端與引擎
 
 最主要的改變在介面之下的層。原版為純 Python（7 個後端模組、19 條 HTTP
-路由）；Neo 增加到 16 個 Python 模組、42 條路由，並把所有熱點路徑移入
+路由）；Neo 增加到 18 個 Python 模組、42 條路由，並把所有熱點路徑移入
 預建置 Rust 擴充套件（`native/`，基於 Stable ABI 的 PyO3 —— 見
 [引擎表](#the-engine-a-prebuilt-pure-rust-core)）。純 Python 回退只保留在
 「降級回答優於報錯」的地方：
@@ -890,6 +890,8 @@ Actions 設定本身）、**OSV-Scanner**（全部四個相依面；PR 以新引
 │  ├─ identify.py         #   Civitai 雜湊反查
 │  ├─ native.py           #   預建置核心載入器（平台 tag、API 握手）
 │  ├─ http_client.py      #   所有 hub 往返共享的 aiohttp 會話
+│  ├─ hf_endpoint.py      #   Hugging Face 端點選擇（hf-mirror.com 鏡像）
+│  ├─ readme.py           #   hub README 取得、允許清單淨化與筆記合併
 │  ├─ watcher.py          #   可選的模型庫監視（native notify，預設關閉）
 │  ├─ auth.py · config.py · thread.py · utils.py
 ├─ native/                # Rust 工作區（GPL-3.0；歸屬見 native/NOTICE）
