@@ -470,3 +470,100 @@ Prettier 緑。アンカー `removed-feature` への被リンクは無し（grep
   不整合）。**歴史記録の叙述であり、コード・Actions の計画識別子ではないため不改変**
   （過去記録の書き換えは誤修正リスク — §8.6 と同じ「修正しない」判断の記録）。
   正規化する場合は履歴記録の改変であることを明示して別途実施すること。
+
+## 10. 並行セッション統合と追加修正（2026-12-08 夜・dev tip `ab101ba` 起点）
+
+本セッションは §9 の再検証セッションと**並行して走っていた**（同一の依頼テンプレート・
+同一サンドボックス規格）。push 時に remote dev の `ab101ba`（§9 の記録を含む）を検知し、
+自前のローカルコミット（README 節移動の重複実装 + 下記独自修正）を放棄して
+`ab101ba` 上へ**独自修正のみを再適用**した（節移動・アンカー配置は §9.3 の
+判断をそのまま尊重。重複・再変更はしない）。本節はその統合記録。
+
+### 10.1 最終確認の補足実測（§9 と独立に実行した突合）
+
+- ローカル全ゲート再実行（CI 同一版: Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
+  rustc 1.100.1）: pytest **594 passed** / mypy 16 files / vue-tsc・ESLint・
+  Stylelint・Prettier / depcruise 140 modules・427 deps 0 violations /
+  fallow dead+dupes exit 0 / vite build 差分 build_time のみ（復元）/
+  render-bench `--cross-check` **gates PASS**（`rustJsTreeIdentical: true`）/
+  cargo fmt・check・clippy `-D warnings` 0 件・`cargo test -p znn-codec` 206+4 緑。
+  §9.2 の実測と一致（独立再実行による突合）。
+- **code-scanning open 2 件（#188 / #189）の参照実測**: most_recent_instance は
+  いずれも `refs/heads/main`（`c38acc9`）。dev の lock は 1.0.157 修正済みで、
+  ユーザーの dev→main マージ後の main 再スキャンで自動クローズされる見込み
+  （§8.5 の main 側反映規程どおり。dev 側の残バグではない）。Dependabot open 0。
+- native #506 の artifact 4 件（bin-linux / bin-macos / bin-windows /
+  bin-windows-arm64 = 5 ターゲット × 2 flavour 10 本）を API で確認。
+- 「run 2」の historical 突合: native run #2 = `35869875819`（2026-09-23 13:50Z）も
+  **failure** であり、native 側の 5 ターゲット全成功は run #4 = `35871253562`
+  （`81854f5`・14:02–14:04Z・BENCH §5）。§9.1 の fuzz-long run 2 訂正と合わせ、
+  「run 2 = 全 5 ターゲット成功」という前提は native / fuzz-long のいずれの
+  解釈でも成立しない（全成功の実在 run は fuzz-long #3 と native #4）。
+
+### 10.2 本次の独自修正（`ab101ba` に無いもののみ）
+
+1. **zh-CN / zh-TW 導入文（`954c674` の編集残骸）**: 削除 4 項目を列挙しながら
+   「三样 / 三樣」（3 つ）としていたのを「四样 / 四樣」へ訂正、余分な「，、」を除去
+   （en/ja は four / 4 つで正確だったため無変更）。
+2. **モジュール数陳腐化**: `py/hf_endpoint.py`（`7c2ac0c`・2026-11-27）と
+   `py/readme.py`（`2fee57f`・2026-11-26）の追加で py/ は 16 → **18 モジュール**に
+   なっていたが README×4 の「16 modules」と構造ツリーが未同期。数を 18 へ訂正し
+   構造ツリーへ両モジュールを追加。**42 routes はデコレータ総数の実測
+   （get 24 / post 14 / put 2 / delete 2 = 42）でなお正確**ため無変更。
+3. **§8 履歴記録の正規化**: §9.4 の処方（「履歴記録の改変であることを明示して
+   別途実施」）に準拠し、旧段階名表記 3 箇所を意味保存の説明文へ置換する
+   **単独コミット**を実施（§9.4 の判断記録自体は不改変。原文は git 履歴 `2f72460` /
+   `ab101ba` に保存）。置換後の追跡ファイル全体で旧段階名・計画番号の機械走査
+   一致 0 を実測（教訓: 識別子除去の走査は**その記録を書く文書自身**も含める —
+   本 §10 の初版草案も引用リテラルで同じ罠を踏み、コミット前に修正した）。
+
+### 10.3 Axum / utoipa 再実測プローブ（2026-12-08・質問回答の根拠）
+
+方法は 2026-11-05 の記録（git 履歴 `c8eb8ce:Agent/MEMO.md` §17）と同一:
+`native/Cargo.toml` と同一 release プロファイル（fat LTO・codegen-units=1・strip・
+panic=unwind）・cdylib・pyo3 **0.29.2**（extension-module + abi3-py312）基準・
+サーバ系は ephemeral port で**実 listen**（DCE 過小評価の回避）。現行版:
+axum **0.8.9** / utoipa **6.0.0** / utoipa-swagger-ui **10.0.2** / tokio 1.54.1 /
+tower-http **0.7.1**（`gzip` feature は `compression-gzip` へ改名済み）/
+reqwest 0.13.5。rustc 1.100.1。
+
+| プローブ                                    | サイズ（strip 後実測）  | Δ 基準                   | 一意 crates |
+| ------------------------------------------- | ----------------------- | ------------------------ | ----------- |
+| pyo3 基準                                   | 323,472 B               | —                        | 12          |
+| + utoipa（schemas 文書生成）                | 505,896 B               | +182,424 B（0.17 MiB）   | 25          |
+| + axum live（5 routes + 静的 + tower-http） | 1,675,448 B             | +1,351,976 B（1.29 MiB） | 76          |
+| swagger-ui 埋め込み                         | 5,769,648 B（5.50 MiB） | —                        | 64          |
+
+- 2026-11-05 記録（321,640 / 514,656 / 1,656,016 / 5,304,616 B）と同オーダーを再現。
+- **utoipa 6 の API 変更**: `ToSchema::schemas()` は**ネスト（nested）型のコレクタ**で、
+  自身のスキーマは `name()` + `PartialSchema::schema()` で得る（registry 実ソースで
+  確認）。初版プローブは空コレクタだったためスキーマ生成コードが DCE され
+  ~107 KB 過小評価していた → 実 API 準拠へ修正し**機能出力（schemas JSON のキー・
+  HTTP 200 応答）まで検証**（教訓: サイズプローブは機能出力の検証まで行って初めて
+  DCE 過小評価を排除できる）。
+- **予算算術（実測値）**: linux-x86_64 出荷 4,129,136 B + axum スタック 1,351,976 B
+  = **5,481,112 B > 本別ハードゲート 5,242,880 B**。Swagger UI 単体 5.50 MiB は
+  5 MiB 予算を単独で超過。10 本合計 43,766,408 B + ~13.5 MB ≈ 57 MB ≫ 40 MiB 目安。
+  **utoipa のみ（+0.17 MiB）は本別ゲート内**（4,311,560 B = 82.2 %）。
+- **アーキテクチャ一次再確認**（ComfyUI master `server.py` 1,620 行を当日取得）:
+  L296 単一 `web.Application(client_max_size=…, middlewares=…)` / L282–293
+  compress_body・CORS・origin-only（cross-site 403）・block_external・Manager
+  middleware / L1354 `self.app.add_routes(self.routes)` / L1547–1548 TLS
+  `load_cert_chain` / L1566 `web.TCPSite`。本リポジトリは `py/config.py` の
+  `routes = serverInstance.routes` で同 app に合流し、フロントは
+  `window.comfyAPI.api.api`（同一 origin クライアント）を使う。
+  reqwest 0.13.5 の `rustls` feature = `__rustls-aws-lc-rs` +
+  `rustls-platform-verifier`（crates.io sparse index 実測）= 「コンパイラ不要」
+  配布哲学との衝突記録（BENCH §10.5）は現行版でも有効。
+- 結論の要旨（詳細はチャット回答）: HTTP 全面置き換えはサイズゲート・配布哲学・
+  ComfyUI 単一 app 構造のいずれとも衝突し不整合。**utoipa をスキーマの正**とする
+  部分導入は整合する。2026-09-27 のユーザー決定（reqwest / axum / utoipa 不採用・
+  BENCH §10.5）は記録済み決定として有効で、本次実測はその再確認材料。
+
+### 10.4 残件（§9.4 を継承・ユーザー専任）
+
+- dev→main マージ後の確認: main 再スキャンでの code-scanning #188 / #189 クローズ、
+  publish-bin の 1.0.157 入りバイナリ再ビルド、web-bundle の `pyproject.toml`
+  起点初回実走（§8.8）。
+- `delete_branch_on_merge = true` の扱い（§8.7・ユーザー決定）。
+- 本次 push（`a1685a8` / `df7b23b` + 本記録）の CI 結果確認は次ターン（ユーザー指示どおり）。

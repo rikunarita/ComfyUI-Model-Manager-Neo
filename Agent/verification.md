@@ -157,3 +157,23 @@ Rust コア、`native/bin/` の出荷バイナリ 10 本、`web/` バンドル�
 | GitHub API（過去証跡の再確認）                        | fuzz-long **run 2 `36114455354` = 4/5 緑・blob_decompress OOM 失敗**（used 4097 MB / limit 4096 MB、11:40:19Z。run 完了 11:44:31Z ≈ 11:45 UTC）。**run 3 `36148521214` = 全 5 ターゲット 3h SUCCESS**（14:35→17:36Z）+ l2-full 緑。#4〜#20 すべて success（最新 #20 = 2026-12-06、7 ターゲット） |
 | GitHub API（現行証跡）                                | dev tip `8d7aba6`: CI #590 / native #506（26 job・publish-bin と pgo-measure は設計どおり skip）/ Security #280 すべて success。Security #279 の osv 失敗は serde_json 1.0.157 化（`8d7aba6`）で解消済み                                                                                         |
 | リポジトリ設定                                        | `delete_branch_on_merge=true` なお有効（API 実測。ユーザー専任の決定事項として変更しない — MEMO §8.7/§9.4）                                                                                                                                                                                      |
+
+## 9. 並行セッション統合と追加修正（2026-12-08 夜・`ab101ba` 起点）の実測結果
+
+§8 の再検証セッションと並行して走っていたセッションの統合記録（MEMO §10）。
+`ab101ba` 上へ独自修正のみを再適用: README×4 の zh 個数・句読点訂正と
+モジュール数 16 → 18 同期（`a1685a8`）、§8 履歴記録の旧段階名正規化（`df7b23b`・
+§9.4 の処方準拠）、MEMO §10 / 本節。コード・ワークフロー・`native/bin/`・`web/` は無変更。
+
+| 検査                                           | 結果（実測）                                                                                                                                                                                                                                                   |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ローカル全ゲート独立再実行                     | pytest **594 passed** / ruff 0.17.5 / mypy 16 files / vue-tsc・ESLint・Stylelint・Prettier（Node 26.10.0 + pnpm 12.8.1）/ depcruise 0 violations / fallow exit 0 / cargo fmt・check・clippy `-D warnings` 0 件・znn-codec 206+4 緑（rustc 1.100.1）= §8 と一致 |
+| vite build / render-bench                      | 差分 `build_time` のみ（復元）/ `--cross-check` **gates PASS**（`rustJsTreeIdentical: true`・証跡 /tmp 出力）                                                                                                                                                  |
+| code-scanning アラート参照                     | #188 / #189 の most_recent_instance = **`refs/heads/main`（`c38acc9`）**（API 実測。dev 修正済み・マージ後クローズ見込み）。Dependabot open 0                                                                                                                  |
+| native #506 artifact                           | bin-linux / bin-macos / bin-windows / bin-windows-arm64 の 4 件（5 ターゲット × 2 flavour 10 本）を API で確認                                                                                                                                                 |
+| 「run 2」の historical 突合                    | native run #2 `35869875819` = **failure**（2026-09-23 13:50Z）。5 ターゲット全成功は run #4 `35871253562`（`81854f5`・BENCH §5）。fuzz-long 側の訂正は §8 / MEMO §9.1                                                                                          |
+| モジュール数 / ルート数                        | py/ **18 モジュール**（README 16 → 18 訂正）・ルート **42**（get 24 / post 14 / put 2 / delete 2 = README 主張と一致）                                                                                                                                         |
+| README 修正の機械照合                          | 置換は assert 付き完全一致（zh 導入文 2 行・モジュール数 4 箇所・構造ツリー 4 箇所）。prettier --check 緑                                                                                                                                                      |
+| 内部段階識別子の走査                           | 正規化後の追跡ファイル全体で一致 **0**（git grep 実測）                                                                                                                                                                                                        |
+| Axum / utoipa サイズプローブ（現行版・再実測） | pyo3 基準 323,472 B / +utoipa 505,896 B / +axum live 1,675,448 B / swagger-ui 5,769,648 B（実 listen・機能出力検証済み。詳細は MEMO §10.3）                                                                                                                    |
+| ComfyUI master 一次確認                        | `server.py` 1,620 行取得: 単一 aiohttp app（L296）・middlewares（L282–293）・add_routes（L1354）・TLS（L1547–1548）・TCPSite（L1566）                                                                                                                          |
