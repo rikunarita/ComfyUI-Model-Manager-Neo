@@ -746,7 +746,8 @@ async def test_hf_searcher_uses_the_recursive_tree_for_sizes(hub_factory, monkey
 # plus the "no direct requests in py/" invariant.
 # ---------------------------------------------------------------------------
 def _webp_bytes(rgb=(200, 30, 30), size=(8, 8)) -> bytes:
-    """A real (tiny) WebP so `_write_preview_content`'s PIL re-encode succeeds."""
+    """A real (tiny) WebP so `_write_preview_content`'s native pipeline
+    (zenwebp decode of the WebP input, zenwebp re-encode) succeeds."""
     import io
 
     from PIL import Image
@@ -886,6 +887,83 @@ async def test_save_model_preview_local_branch_reads_the_stored_file(model_lib):
 
     await utils.save_model_preview(model_path, "/model-manager/preview/checkpoints/0/src.webp")
     assert os.path.isfile(os.path.join(checkpoints, "m.webp"))
+
+
+@pytest.mark.asyncio
+async def test_save_model_preview_skips_data_urls(model_lib, monkeypatch):
+    """Browser-local exclusion covers `data:` exactly like `blob:` (the T8
+    parity list): never fetched, never written, warned with the historical
+    browser-local wording. A regression that checks only `blob:` falls into
+    the invalid-URL warning - different wording, same skip - so the message
+    class is pinned, not just the absence of a fetch."""
+    _skip_without_native()
+    import os
+
+    utils = import_ext("utils")
+    http_client = import_ext("http_client")
+
+    async def no_fetch(*_a, **_k):
+        raise AssertionError("a data: URL must not reach the HTTP layer")
+
+    monkeypatch.setattr(http_client, "fetch_preview", no_fetch)
+    warned: list[str] = []
+    monkeypatch.setattr(utils, "print_warning", lambda msg, *_a: warned.append(msg))
+
+    model_path = os.path.join(str(model_lib / "checkpoints"), "m.safetensors")
+    with open(model_path, "wb") as f:
+        f.write(b"x")
+    await utils.save_model_preview(model_path, "data:image/png;base64,AAAA")
+    assert not os.path.exists(os.path.join(str(model_lib / "checkpoints"), "m.webp"))
+    assert any("browser-local" in w for w in warned), warned
+
+
+def test_resolve_local_preview_refuses_traversal(model_lib):
+    """Containment at the local-preview read (the T8 junction): the preview
+    SOURCE string is not trusted input (the download-completion path feeds it
+    from hub page data, the editor path from a POST body), so a
+    `/model-manager/preview/<type>/<index>/...` URL whose tail leaves the
+    model root with a `..` segment must resolve to NOTHING - reading any file
+    the ComfyUI process can reach would smuggle it into the preview slot,
+    retrievable over the public preview route. The live
+    `GET /model-manager/preview/...` route applies the same realpath guard
+    (py/information.py); this closes the mirror image of it."""
+    utils = import_ext("utils")
+    (model_lib / "private.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/../private.png") is None
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/a/b/../../../private.png") is None
+
+    inside = model_lib / "checkpoints" / "ok.webp"
+    inside.write_bytes(b"RIFF....WEBP")
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/ok.webp") == str(inside)
+
+
+@pytest.mark.asyncio
+async def test_resolve_preview_sources_refuses_traversal(model_lib):
+    """Editor-path junction: an escaping local preview URL must fail to
+    resolve (surfaced in the historical `invalid preview url` failure), and
+    the bytes outside the model root must NEVER be staged."""
+    utils = import_ext("utils")
+    (model_lib / "private.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    staged, failures = await utils.resolve_preview_sources(["/model-manager/preview/checkpoints/0/../private.png"])
+    assert staged == [], "a file outside the model root must not be staged as a preview"
+    assert len(failures) == 1
+
+
+def test_preview_timeout_stays_the_historical_budget():
+    """T8 parity: the preview fetch keeps the exact (connect, read) pair the
+    removed `requests.get(timeout=(15, 120))` literals used - the
+    pool-exhaustion analysis behind the aiohttp migration depends on THIS
+    budget being bounded, so the constant, the fetch_preview default binding
+    and the aiohttp timeout mapping (no overall deadline) are all pinned."""
+    import inspect
+
+    http_client = import_ext("http_client")
+    assert http_client.PREVIEW_TIMEOUT == (15.0, 120.0)
+    default = inspect.signature(http_client.fetch_preview).parameters["timeout"].default
+    assert default == http_client.PREVIEW_TIMEOUT
+    timeout = http_client.client_timeout(http_client.PREVIEW_TIMEOUT)
+    assert timeout.connect == 15.0 and timeout.sock_read == 120.0 and timeout.total is None
 
 
 @pytest.mark.asyncio

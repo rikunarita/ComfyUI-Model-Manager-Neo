@@ -592,14 +592,26 @@ def _sniff_kind(head: bytes) -> str | None:
 
 
 def _resolve_local_preview(url: str) -> str | None:
-    """Absolute path of one of our own preview URLs (relative by design)."""
+    """Absolute path of one of our own preview URLs (relative by design).
+
+    Containment, not just shape: preview source strings are NOT trusted input
+    (the download-completion path feeds them from HUB page data, the editor
+    path from a POST body), and a `..` segment would otherwise read any file
+    the ComfyUI process can see into the preview slot. Same realpath guard the
+    `GET /model-manager/preview/...` route in py/information.py applies.
+    """
     parts = [part for part in url.split("?")[0].split("/") if part]
     # ['model-manager', 'preview', <type>, <index>, <filename...>]
     if len(parts) < 5 or parts[0:2] != ["model-manager", "preview"]:
         return None
     try:
         folders = folder_paths.get_folder_paths(parts[2])
-        local = join_path(folders[int(parts[3])], "/".join(parts[4:]))
+        base_path = folders[int(parts[3])]
+        local = join_path(base_path, "/".join(parts[4:]))
+        real_base = os.path.realpath(base_path)
+        real_local = os.path.realpath(local)
+        if not (real_local == real_base or real_local.startswith(real_base + os.sep)):
+            return None
     except Exception:
         return None
     return local if os.path.isfile(local) else None

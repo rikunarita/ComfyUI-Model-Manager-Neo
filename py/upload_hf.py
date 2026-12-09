@@ -334,31 +334,45 @@ async def run_hub_upload(
     for item in files:
         local_path = item["local_path"]
         in_repo = item["path_in_repo"]
-        file_size = os.path.getsize(local_path)
 
-        def hash_local_file(local_path: str = local_path, file_size: int = file_size) -> str:
-            """sha256 of the local file, with the hashing pass reported.
+        # The first `ensure()` lives in the preflight stage below (repository
+        # existence/creation), and an auth/namespace/rate-limit failure on it
+        # must surface like every other hard failure: without this guard the
+        # whole task died through the pool wrapper's print alone - the dialog
+        # kept spinning at "prepare" forever.
+        # BUG FIX (the split-preflight junction): the same error contract the
+        # transfer stage applies.
+        try:
+            file_size = os.path.getsize(local_path)
 
-            Loop variables are bound as defaults: the executor may run this
-            closure after the `for item in files` loop moved on (B023).
+            def hash_local_file(local_path: str = local_path, file_size: int = file_size) -> str:
+                """sha256 of the local file, with the hashing pass reported.
 
-            the native-hash path: the hash is now a single native call
-            (``_sha256_of_file``), so the per-chunk ``report_progress`` collapses
-            to a phase-level report (hash start/end) — adequate UX (10 GB ≈ 8 s).
-            """
-            report_progress(0, file_size, PHASE_HASH)
-            sha = _sha256_of_file(local_path)
-            report_progress(file_size, file_size, PHASE_HASH)
-            return sha
+                Loop variables are bound as defaults: the executor may run this
+                closure after the `for item in files` loop moved on (B023).
 
-        # the native-hash path: split the NETWORK preflight (model_info) from the CPU
-        # HASH stage — the round trip runs on the io pool, the hash on the cpu
-        # pool (native releases the GIL, but the pool semantics stay honest:
-        # hashing is CPU work, not a syscall-bound read).
-        def _preflight_remote(in_repo: str = in_repo, file_size: int = file_size):
-            return backend.preflight_remote(ensure(), repo_id, in_repo, file_size)
+                the native-hash path: the hash is now a single native call
+                (``_sha256_of_file``), so the per-chunk ``report_progress`` collapses
+                to a phase-level report (hash start/end) — adequate UX (10 GB ≈ 8 s).
+                """
+                report_progress(0, file_size, PHASE_HASH)
+                sha = _sha256_of_file(local_path)
+                report_progress(file_size, file_size, PHASE_HASH)
+                return sha
 
-        remote = await loop.run_in_executor(utils.io_executor(), _preflight_remote)
+            # the native-hash path: split the NETWORK preflight (model_info) from the CPU
+            # HASH stage — the round trip runs on the io pool, the hash on the cpu
+            # pool (native releases the GIL, but the pool semantics stay honest:
+            # hashing is CPU work, not a syscall-bound read).
+            def _preflight_remote(in_repo: str = in_repo, file_size: int = file_size):
+                return backend.preflight_remote(ensure(), repo_id, in_repo, file_size)
+
+            remote = await loop.run_in_executor(utils.io_executor(), _preflight_remote)
+        except Exception as e:
+            _set_task_field(task_id, status="error")
+            await utils.send_json("hf_upload_error", {"taskId": task_id, "error": str(e), "provider": backend.provider})
+            _forget_task(task_id)
+            raise
         preflight = None
         if remote is not None and remote.get("needs_hash"):
             # Parity: the pre-native-hash path preflight caught a hash failure inside its own

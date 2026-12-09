@@ -325,3 +325,166 @@ async def test_run_hub_upload_degrades_to_go_when_the_hash_stage_fails(tmp_path,
     complete = [d for ev, d in sent if ev == "hf_upload_complete"]
     assert complete and complete[0]["deduplicated"] is False
     assert not any(ev == "hf_upload_error" for ev, _ in sent), "the degradation must not surface an error"
+
+
+class _ExecutorRecorder:
+    """Duck-typed executor that records what was submitted where and defers
+    to the real pool, so run_in_executor keeps its semantics."""
+
+    def __init__(self, real_factory):
+        self._real_factory = real_factory
+        self.calls: list[str] = []
+
+    def submit(self, fn, *args):
+        self.calls.append(getattr(fn, "__name__", repr(fn)))
+        return self._real_factory().submit(fn, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._real_factory(), name)
+
+
+@pytest.mark.asyncio
+async def test_run_hub_upload_keeps_hash_on_the_cpu_pool_and_net_on_the_io_pool(tmp_path, monkeypatch):
+    """Junction pool semantics: the split preflight must keep its documented
+    pools - the NETWORK stage (preflight_remote / transfer) on the io pool,
+    the CPU hash stage on the cpu pool. A swap keeps every behavioural test
+    green (both pools run the same call), so the wiring itself is pinned here
+    by recording which executor each closure was submitted to. The cosmetic
+    ModelScope hash pass (streams_upload_progress False) is CPU work too and
+    must not slide back onto the io pool.
+    """
+    native = _reset_native_loader()
+    if native.core_if_enabled() is None:
+        pytest.skip(f"native core unavailable: {native.reason()}")
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    async def fake_send_json(event, data, sid=None):
+        return None
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    data = os.urandom(512 * 1024 + 13)
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(data)
+    size = len(data)
+
+    cpu = _ExecutorRecorder(utils.cpu_executor)
+    io = _ExecutorRecorder(utils.io_executor)
+    monkeypatch.setattr(utils, "cpu_executor", lambda: cpu)
+    monkeypatch.setattr(utils, "io_executor", lambda: io)
+
+    class FakePoolBackend(upload_hf.HfBackend):
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            # same size, DIFFERENT sha -> "go": the transfer leg must run too
+            return _fake_api("e" * 64, size)
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def upload_one(self, api, payload, in_repo):
+            return (size, False)
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{repo_id}/blob/main/{in_repo}"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-pools-hf",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=size,
+        backend=FakePoolBackend("tok", "owner/repo"),
+    )
+    assert "hash_local_file" in cpu.calls, "the hash stage must be submitted to the cpu pool"
+    assert "hash_local_file" not in io.calls, "the hash stage must not run on the io pool"
+    assert "_preflight_remote" in io.calls, "the network preflight runs on the io pool"
+    assert "_transfer" in io.calls, "the transfer runs on the io pool"
+
+    # ModelScope-shaped backend (no streaming progress callbacks): the explicit
+    # cosmetic hash pass stays on the cpu pool as well.
+    cpu.calls.clear()
+    io.calls.clear()
+
+    class FakeOpaquePoolBackend(FakePoolBackend):
+        streams_upload_progress = False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            return None
+
+    await upload_hf.run_hub_upload(
+        task_id="t-pools-ms",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=size,
+        backend=FakeOpaquePoolBackend("tok", "owner/repo"),
+    )
+    assert "hash_local_file" in cpu.calls, "the cosmetic hash pass is CPU work too"
+    assert "hash_local_file" not in io.calls
+
+
+@pytest.mark.asyncio
+async def test_run_hub_upload_surfaces_a_failing_ensure(tmp_path, monkeypatch):
+    """Junction error contract (the split-preflight BUG FIX): a repository
+    ensure() failure (auth revoked mid-session, bad namespace, rate limit)
+    happens BEFORE the first transfer stage, so without the preflight guard it
+    escaped silently through the pool wrapper - the task stayed "running" and
+    the dialog spun forever. The guard must apply the SAME contract as a
+    transfer failure: bookkeeping flips to error, an `hf_upload_error` event
+    surfaces, the task is forgotten, and the exception still propagates to the
+    pool (which only logs it)."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"neo" * 64)
+
+    class FakeEnsureFailBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            raise RuntimeError("Repository creation failed: bad namespace")
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            raise AssertionError("preflight must not run once ensure failed")
+
+        def upload_one(self, api, payload, in_repo):
+            raise AssertionError("no transfer may happen on an ensure failure")
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{repo_id}"
+
+    task_id = "t-ensurefail"
+    upload_hf.HF_UPLOAD_TASKS[task_id] = {"status": "running"}
+    with pytest.raises(RuntimeError, match="bad namespace"):
+        await upload_hf.run_hub_upload(
+            task_id=task_id,
+            token="tok",
+            files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+            repo_id="owner/repo",
+            path_in_repo="m.safetensors",
+            private=False,
+            total_size=path.stat().st_size,
+            backend=FakeEnsureFailBackend(),
+        )
+    errors = [d for ev, d in sent if ev == "hf_upload_error"]
+    assert errors, "an ensure failure must surface as hf_upload_error, not die silently"
+    assert "bad namespace" in errors[0]["error"]
+    assert task_id not in upload_hf.HF_UPLOAD_TASKS, "a failed task must not linger as running"
