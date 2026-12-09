@@ -5,8 +5,7 @@
 to its first frame. preview WebP routes the image leg through the native zenwebp core:
 a WebP input is decoded by zenwebp, a non-WebP input by PIL, and the RGBA is
 re-encoded by zenwebp - stills as still WebP, animated sources as ANIMATED
-WebP (frames + durations preserved). The native core is the rollback unit: a
-failure (or `MM_NATIVE=0`) falls back to the exact pre-preview WebP PIL path.
+WebP (frames + durations preserved).
 
 The parity gate is a BEHAVIOUR contract, not byte-identity (the encoders
 differ): "same dimensions, decodable, size within a tolerance band". These
@@ -408,3 +407,39 @@ def test_webp_decode_rejects_garbage():
             mm.webp_decode(os.urandom(64))
         except RuntimeError:
             pass  # expected for essentially every random input
+
+
+def test_still_preview_keeps_the_icc_profile(tmp_path):
+    """Still (single-frame) previews must carry their ICC profile through the
+    native pipeline - the animation leg is pinned by
+    ``test_animation_icc_profile_is_preserved``; a regression that drops the
+    ``icc`` argument only on the still leg (PIL -> webp_encode, or the
+    webp_decode -> webp_encode round trip) would silently shift colours on
+    wide-gamut model previews and pass every dimension/size assertion above.
+    The contract is pinned at the container-byte level (ICCP chunk)."""
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    icc = b"still-preview-icc-profile-payload"
+
+    # leg 1: non-WebP input (PIL decodes, zenwebp encodes - the icc must come
+    # from PIL's info and be written as an ICCP chunk)
+    png = io.BytesIO()
+    Image.new("RGB", (20, 16), (100, 150, 200)).save(png, "PNG", icc_profile=icc)
+    model_a = tmp_path / "a.safetensors"
+    model_a.write_bytes(b"x")
+    utils._write_preview_content(str(model_a), png.getvalue(), "image/png", "src.png", "")
+    out_a = (tmp_path / "a.webp").read_bytes()
+    assert _webp_iccp(out_a) == icc, "the PIL leg must hand the ICC profile to webp_encode"
+
+    # leg 2: WebP input (zenwebp decodes - the profile must come out of the
+    # native decode and be re-embedded)
+    webp_in = io.BytesIO()
+    Image.open(io.BytesIO(png.getvalue())).save(webp_in, "WEBP", icc_profile=icc)
+    assert _webp_iccp(webp_in.getvalue()) == icc, "PIL must write the ICCP chunk we preserve"
+    model_b = tmp_path / "b.safetensors"
+    model_b.write_bytes(b"x")
+    utils._write_preview_content(str(model_b), webp_in.getvalue(), "image/webp", "src.webp", "")
+    out_b = (tmp_path / "b.webp").read_bytes()
+    assert _webp_iccp(out_b) == icc, "the native decode leg must return the ICC profile"
