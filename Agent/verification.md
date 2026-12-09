@@ -177,3 +177,38 @@ Rust コア、`native/bin/` の出荷バイナリ 10 本、`web/` バンドル�
 | 内部段階識別子の走査                           | 正規化後の追跡ファイル全体で一致 **0**（git grep 実測）                                                                                                                                                                                                        |
 | Axum / utoipa サイズプローブ（現行版・再実測） | pyo3 基準 323,472 B / +utoipa 505,896 B / +axum live 1,675,448 B / swagger-ui 5,769,648 B（実 listen・機能出力検証済み。詳細は MEMO §10.3）                                                                                                                    |
 | ComfyUI master 一次確認                        | `server.py` 1,620 行取得: 単一 aiohttp app（L296）・middlewares（L282–293）・add_routes（L1354）・TLS（L1547–1548）・TCPSite（L1566）                                                                                                                          |
+
+## 10. ツールチェーン系統 厳密再精査セッション（2026-12-09、dev tip `de51e9b` 起点）の実測結果
+
+対象は旧計画書のツールチェーン現代化・設定統合系統（アップロード preflight ハッシュ／
+プレビュー WebP／プレビュー取得 aiohttp／CI ツールチェーン固定／設定統合）。
+変更は `py/`×2・`tests/`×5・`native/`（lock 2・NOTICE・Rust コメント 2）・`pyproject.toml`・
+`.github/dependabot.yml`・README×4・`Agent/*`。出荷バイナリ 10 本・`web/`・`src/`・
+ワークフロー 7 本は無変更。実装修正 3 件と設定/記述同期 5 件の詳細は MEMO §11。
+
+実行環境: Debian 13 / 64 vCPU / 247 GiB RAM（本次セッションのサンドボックス。§8 の
+8 vCPU 機とも別物）。Python 3.13.5（.venv）/ Node 26.10.0 / pnpm 12.8.1 / Rust stable
+1.100.1 / uv 0.12.10（front のゲートは CI ピンと同一版。pytest は 3.13 で実行 —
+abi3-py312 床のため出荷経路は同一）。
+
+| 検査                                    | 結果（実測）                                                                                                                                                                                                                     |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| pytest（成果物あり）                    | **603 passed / 0 failed**（変更前 594。新規 +9: 含 dependabot/mypy/fuzz-lock ガード）                                                                                                                                            |
+| pytest（成果物なしモード）              | **448 passed / 154 skipped**（native/bin を退けて実行。作業ツリーへの空ディレクトリ漏れはフィクスチャ修正で 0 を再実測）                                                                                                         |
+| Ruff check / format                     | 0.17.5（CI ピン）0 件 / 58 ファイル済み整形                                                                                                                                                                                      |
+| mypy                                    | 2.4.1・**18 ソースファイル** 0 件（pyproject へ追記。新設の網羅性ガードと集合一致）                                                                                                                                              |
+| 変異プローブ（本次 16+7 件）            | Python 網: 初回 CAUGHT 11/16・SURVIVED 5 → 充填後 **全 CAUGHT 再実測**（still-ICC は呼び箇所・icc 由来の 2 変異とも）、修正同期テスト 3 件も除去変異 CAUGHT 実測                                                                 |
+| cargo fmt / clippy / check              | stable 1.100.1 で 0 件（clippy は `--workspace --all-targets --all-features -- -D warnings` = native-test と同一呼び出し）                                                                                                       |
+| cargo test -p znn-codec                 | **210 passed / 0 failed**（unit 206 + extended_band 4）— fuzz lock 再解決後も緑                                                                                                                                                  |
+| fuzz ↔ native lock                      | 共有 130 クレート全一致（修正前 17 クレート漂移: zenwebp 0.4.4/0.4.6・serde_json 1.0.151/1.0.157 ほか。`cargo metadata` 解決 OK）                                                                                                |
+| zenwebp 一次確認                        | crates.io API 2026-12-09: 0.4.6 = max_stable/newest（published 2026-10-24）、0.4.5 yanked、`From<u16> for LoopCount`: 0→Forever（ソース実査）                                                                                    |
+| WebP コンテナ相互運用                   | zenwebp 出力 ANMF/ANIM = PIL/libwebp 出力と同バイトレイアウト（dur payload[12:15]・loop payload[4:6] を両者で実測一致）、PIL が zenwebp アニメ出力の全フレーム・色を正しくデコード                                               |
+| vue-tsc / ESLint / Stylelint / Prettier | Node 26.10.0・pnpm 12.8.1（CI と同一）で 0 件（Stylelint は 18.0.0 実版。README の 17 主張を同期）                                                                                                                               |
+| dependency-cruiser / fallow             | 0 件（140 モジュール / 427 依存）/ exit 0（既知の note のみ）                                                                                                                                                                    |
+| Vite production build                   | 成功。差分は `web/version.yaml` build_time のみ → 規程どおり復元（コミット同梱なし）                                                                                                                                             |
+| render-bench（Node 26）                 | gates **PASS**: keystroke p95 1.37 ms ≤ 16 ms・c1 ×3.3・c2 numeric hoist ×25.2・既定 localeCompare 維持 ×2.24・ツリー parity/validator 緑                                                                                        |
+| zizmor 1.31.1（CI ピン）`--offline`     | **No findings（16 ignored / 50 suppressed）** = baseline 同数。dependabot.yml 単体も No findings                                                                                                                                 |
+| actionlint 1.7.7                        | 既知の `windows-11-vs2026-arm` ラベル未収録 5 件のみ（新規 0）                                                                                                                                                                   |
+| actions タグ検証                        | checkout 3d3c42e=v7.0.1 / setup-node 949feb2=v7.1.0 / setup-python 6d4fd22=v7.1.0 / upload-artifact cf430e0=v7.0.2 / download-artifact 9000827=v8.0.2 / pnpm-action 73e4699=v6.1.1 / setup-uv 68559e9=v10.3.3（GitHub API 実測） |
+| Markdown リンク走査                     | 全追跡 .md の相対リンクで実体缺失 0（修正前: MEMO の environment-report-2 のみ）                                                                                                                                                 |
+| GitHub Actions                          | dependabot cargo entry 1 件追加（fuzz ディレクトリ）。ワークフロー無変更のため dev push で CI/native/Security が自動実行。結果確認は次ターン（ユーザー指示）                                                                     |
