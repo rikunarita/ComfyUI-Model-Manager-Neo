@@ -90,6 +90,27 @@ updates:
     commit-message:
       prefix: "deps(native)"
 
+  # ---- Fuzz workspace lock (native/crates/znn-codec/fuzz/Cargo.lock) -------
+  # cargo-fuzz runs in its OWN workspace with its OWN committed lockfile, so
+  # the /native entry above cannot reach it: without this entry the fuzz lock
+  # silently drifts from the shipped build (measured 2026-12-09: 17 crates
+  # differed - the continuous webp_decode fuzz gate was exercising zenwebp
+  # 0.4.4 while the binaries shipped 0.4.6, and the serde_json 1.0.157 fix
+  # never arrived there at all). tests/test_distribution.py
+  # .test_fuzz_lock_matches_the_workspace_lock pins the version equality of
+  # every crate the two graphs share.
+  - package-ecosystem: cargo
+    directory: "/native/crates/znn-codec/fuzz"
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:00"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps(native-fuzz)"
+
   # ---- Python dev/CI layer (pyproject.toml + uv.lock) ----------------------
   # Dependabot's uv ecosystem updates pyproject.toml and uv.lock together
   # (officially supported since 2025-03-13; Astral publishes the guide).

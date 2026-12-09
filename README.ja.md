@@ -40,7 +40,7 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 
 ![ESLint](https://img.shields.io/badge/ESLint-10-4B32C3.svg?logo=eslint&logoColor=white)
 ![Prettier](https://img.shields.io/badge/Prettier-3-F7B93E.svg?logo=prettier&logoColor=black)
-![Stylelint](https://img.shields.io/badge/Stylelint-17-263238.svg?logo=stylelint&logoColor=white)
+![Stylelint](https://img.shields.io/badge/Stylelint-18-263238.svg?logo=stylelint&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-0.17.5-D7FF64.svg?logo=ruff&logoColor=black)
 ![mypy](https://img.shields.io/badge/mypy-static_types-2A6DB2.svg)
 ![Fallow](https://img.shields.io/badge/Fallow-dead_code_%C2%B7_dupes-2E7D32.svg)
@@ -785,7 +785,7 @@ _数ある色からペールターコイズを選んだのは、これが **Neo*
 ### <img src="https://api.iconify.design/lucide/hammer.svg?color=%2365a30d" width="26" height="26" align="middle" alt=""> ツールチェーン
 
 lint/format パイプラインは、フロントエンドに**ESLint 10 flat config** +
-**Prettier** + **Stylelint 17**、Python バックエンドに **Ruff** + **mypy**、
+**Prettier** + **Stylelint 18**、Python バックエンドに **Ruff** + **mypy**、
 Rust ワークスペースに **clippy `-D warnings`** + **rustfmt** を備えた
 標準的な構成で、**dependency-cruiser**（import グラフゲート）と
 [Fallow](https://fallow.tools)（未使用コード・重複解析）が補完します。
@@ -921,7 +921,7 @@ maturin + lipo、Windows は maturin/MSVC）。ワークスペース・テスト
 | `pnpm rebuild`                        | `node_modules/` **と** `web/` を削除し、再インストールして再ビルド        |
 | `pnpm typecheck`                      | `vue-tsc --noEmit` 型チェック                                             |
 | `pnpm lint` / `pnpm lint:fix`         | ESLint（flat config）                                                     |
-| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 17（CSS + Vue SFC スタイルブロック、Tailwind v4 対応）          |
+| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 18（CSS + Vue SFC スタイルブロック、Tailwind v4 対応）          |
 | `pnpm deps`                           | dependency-cruiser: import グラフゲート（Node ≥ 22 が必要）               |
 | `pnpm deps:graph`                     | モジュールグラフを `dependency_graph.svg` へ書き出し                      |
 | `pnpm format` / `pnpm format:check`   | Prettier（Tailwind プラグイン付き）                                       |
@@ -953,7 +953,7 @@ CI は ERROR レベルの指摘で失敗します。
 **ESLint 10** flat config が `typescript-eslint`・`eslint-plugin-vue`・
 `eslint-plugin-import-x`・`eslint-plugin-tailwindcss`・
 `eslint-config-prettier` を組み合わせ、**Prettier** が整形と Tailwind クラスの
-ソート、**Stylelint 17** が `src/style.css` と全 SFC スタイルブロック、
+ソート、**Stylelint 18** が `src/style.css` と全 SFC スタイルブロック、
 **dependency-cruiser 18** が `src/` の import グラフ（循環なし・孤立なし・
 出荷コードからの devDependency / Node core import なし）をゲートします。
 

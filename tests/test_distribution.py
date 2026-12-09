@@ -27,6 +27,7 @@ regress:
 from __future__ import annotations
 
 import json
+import os
 import re
 import tomllib
 
@@ -441,3 +442,39 @@ def test_the_abi3_import_cells_assert_the_interpreter_flavour(tmp_path, job, mat
     assert (proc.returncode == 0) is matches_host, (job, claimed_ft, proc.stdout, proc.stderr)
     if not matches_host:
         assert "cell wants free-threaded=" in proc.stderr, proc.stderr
+
+
+def test_mypy_files_covers_every_backend_module():
+    """Config-consolidation continuity (the mypy config merge): every module
+    under py/ must be listed in [tool.mypy].files. mypy checks EXACTLY the
+    `files` list - a module added later but left out of the config is
+    silently untyped in CI, which is precisely how the config drifts after a
+    consolidation. A new py/ module without a files entry fails here."""
+    listed = {os.path.normpath(str(REPO_ROOT / entry)) for entry in _pyproject()["tool"]["mypy"]["files"]}
+    actual = {str(path) for path in (REPO_ROOT / "py").glob("*.py")}
+    assert listed == actual, f"mypy files drift: {sorted(actual ^ listed)}"
+
+
+def test_fuzz_lock_matches_the_workspace_lock():
+    """The fuzz workspace (native/crates/znn-codec/fuzz — its own workspace
+    root so cargo-fuzz never joins the parent) carries its OWN committed
+    Cargo.lock, and neither the /native lock nor a plain workspace build ever
+    touches it. Without this pin the two silently diverge — measured
+    2026-12-09: 17 crates drifted, the continuous webp_decode fuzz gate was
+    exercising zenwebp 0.4.4 while the shipped binaries ran 0.4.6, and the
+    serde_json 1.0.157 security bump (§ RUSTSEC-2026-0649/0650) had never
+    arrived in the fuzz graph at all. Every crate present in BOTH lockfiles
+    must resolve to the SAME version — otherwise the fuzz targets are not
+    fuzzing what ships. (The dependabot cargo entry for the fuzz directory
+    keeps them fresh together; this test is the fail-safe.)"""
+
+    def lock_versions(path):
+        data = tomllib.load(path.open("rb"))
+        return {pkg["name"]: pkg["version"] for pkg in data.get("package", [])}
+
+    workspace = lock_versions(REPO_ROOT / "native" / "Cargo.lock")
+    fuzz = lock_versions(REPO_ROOT / "native" / "crates" / "znn-codec" / "fuzz" / "Cargo.lock")
+    shared = set(workspace) & set(fuzz)
+    assert shared, "the two lockfiles share no packages - the comparison lost its meaning"
+    drift = {name: (workspace[name], fuzz[name]) for name in sorted(shared) if workspace[name] != fuzz[name]}
+    assert not drift, f"native/Cargo.lock vs fuzz/Cargo.lock drift: {drift}"

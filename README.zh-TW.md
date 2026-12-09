@@ -37,7 +37,7 @@
 
 ![ESLint](https://img.shields.io/badge/ESLint-10-4B32C3.svg?logo=eslint&logoColor=white)
 ![Prettier](https://img.shields.io/badge/Prettier-3-F7B93E.svg?logo=prettier&logoColor=black)
-![Stylelint](https://img.shields.io/badge/Stylelint-17-263238.svg?logo=stylelint&logoColor=white)
+![Stylelint](https://img.shields.io/badge/Stylelint-18-263238.svg?logo=stylelint&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-0.17.5-D7FF64.svg?logo=ruff&logoColor=black)
 ![mypy](https://img.shields.io/badge/mypy-static_types-2A6DB2.svg)
 ![Fallow](https://img.shields.io/badge/Fallow-dead_code_%C2%B7_dupes-2E7D32.svg)
@@ -696,7 +696,7 @@ _為什麼偏偏是淡綠松石？因為這是 **Neo**。_
 ### <img src="https://api.iconify.design/lucide/hammer.svg?color=%2365a30d" width="26" height="26" align="middle" alt=""> 工具鏈
 
 lint 與格式化流水線是一套約定俗成、配置完整的組合：前端 **ESLint 10
-flat config** + **Prettier** + **Stylelint 17**，Python 後端 **Ruff** +
+flat config** + **Prettier** + **Stylelint 18**，Python 後端 **Ruff** +
 **mypy**，Rust 工作區 **clippy `-D warnings`** + **rustfmt**，並由
 **dependency-cruiser**（匯入圖關卡）與 [Fallow](https://fallow.tools)
 （死程式碼與重複）補全。品質由五層測試金字塔保障：Rust 單元測試、golden
@@ -822,7 +822,7 @@ universal2、maturin/MSVC 生成 Windows）；[`native/README.md`](native/README
 | `pnpm rebuild`                        | 刪除 `node_modules/` **與** `web/`，重新安裝後建置            |
 | `pnpm typecheck`                      | `vue-tsc --noEmit` 類型檢查                                   |
 | `pnpm lint` / `pnpm lint:fix`         | ESLint（flat config）                                         |
-| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 17（CSS + Vue SFC style 塊，相容 Tailwind v4）      |
+| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 18（CSS + Vue SFC style 塊，相容 Tailwind v4）      |
 | `pnpm deps`                           | dependency-cruiser：匯入圖關卡（需要 Node ≥ 22）              |
 | `pnpm deps:graph`                     | 輸出模組圖 `dependency_graph.svg`                             |
 | `pnpm format` / `pnpm format:check`   | Prettier（帶 Tailwind 外掛）                                  |
@@ -852,7 +852,7 @@ ESLint + Stylelint + Prettier，後端 Ruff），外加完整的 `pnpm typecheck
 **ESLint 10** flat config 串聯 `typescript-eslint`、`eslint-plugin-vue`、
 `eslint-plugin-import-x`、`eslint-plugin-tailwindcss` 與
 `eslint-config-prettier`；**Prettier** 負責格式化與 Tailwind 類排序；
-**Stylelint 17** 檢查 `src/style.css` 與所有 SFC style 塊；
+**Stylelint 18** 檢查 `src/style.css` 與所有 SFC style 塊；
 **dependency-cruiser 18** 把關 `src/` 的匯入圖（無迴圈、無孤兒、出貨
 程式碼不匯入 devDependency 與 Node core）。
 

@@ -39,7 +39,7 @@ in a **prebuilt pure-Rust core**.
 
 ![ESLint](https://img.shields.io/badge/ESLint-10-4B32C3.svg?logo=eslint&logoColor=white)
 ![Prettier](https://img.shields.io/badge/Prettier-3-F7B93E.svg?logo=prettier&logoColor=black)
-![Stylelint](https://img.shields.io/badge/Stylelint-17-263238.svg?logo=stylelint&logoColor=white)
+![Stylelint](https://img.shields.io/badge/Stylelint-18-263238.svg?logo=stylelint&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-0.17.5-D7FF64.svg?logo=ruff&logoColor=black)
 ![mypy](https://img.shields.io/badge/mypy-static_types-2A6DB2.svg)
 ![Fallow](https://img.shields.io/badge/Fallow-dead_code_%C2%B7_dupes-2E7D32.svg)
@@ -808,7 +808,7 @@ _Why pale turquoise of all colours? Because this is **Neo**._
 ### <img src="https://api.iconify.design/lucide/hammer.svg?color=%2365a30d" width="26" height="26" align="middle" alt=""> Toolchain
 
 The lint and format pipeline is a conventional, fully configured
-**ESLint 10 flat config** + **Prettier** + **Stylelint 17** setup for the
+**ESLint 10 flat config** + **Prettier** + **Stylelint 18** setup for the
 frontend, **Ruff** + **mypy** for the Python backend, and **clippy
 `-D warnings`** + **rustfmt** for the Rust workspace, complemented by
 **dependency-cruiser** (import-graph gate) and [Fallow](https://fallow.tools)
@@ -947,7 +947,7 @@ documents the workspace, the test pyramid and the fuzzing setup.
 | `pnpm rebuild`                        | Remove `node_modules/` **and** `web/`, reinstall, then rebuild          |
 | `pnpm typecheck`                      | `vue-tsc --noEmit` type checking                                        |
 | `pnpm lint` / `pnpm lint:fix`         | ESLint (flat config)                                                    |
-| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 17 (CSS + Vue SFC style blocks, Tailwind v4 aware)            |
+| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 18 (CSS + Vue SFC style blocks, Tailwind v4 aware)            |
 | `pnpm deps`                           | dependency-cruiser: import-graph gate (needs Node ≥ 22)                 |
 | `pnpm deps:graph`                     | write `dependency_graph.svg` of the module graph                        |
 | `pnpm format` / `pnpm format:check`   | Prettier (with the Tailwind plugin)                                     |
@@ -980,7 +980,7 @@ finding.
 **ESLint 10** flat config wires together `typescript-eslint`,
 `eslint-plugin-vue`, `eslint-plugin-import-x`, `eslint-plugin-tailwindcss` and
 `eslint-config-prettier`; **Prettier** formats and sorts Tailwind classes;
-**Stylelint 17** lints `src/style.css` and every SFC style block;
+**Stylelint 18** lints `src/style.css` and every SFC style block;
 **dependency-cruiser 18** gates the import graph of `src/` (no cycles, no
 orphans, no devDependency or Node core imports from shipped code).
 
