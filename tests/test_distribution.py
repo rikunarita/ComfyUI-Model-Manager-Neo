@@ -480,6 +480,27 @@ def test_fuzz_lock_matches_the_workspace_lock():
     assert not drift, f"native/Cargo.lock vs fuzz/Cargo.lock drift: {drift}"
 
 
+def test_dependabot_watches_the_fuzz_workspace_lock():
+    """The lock-equality guard above only holds if SOMETHING keeps the fuzz
+    lock moving with the workspace lock: dependabot reads Cargo.lock files per
+    `directory`, and the fuzz workspace is a separate root that the `/native`
+    entry cannot see (that blind spot is exactly how the 17-crate drift of
+    2026-12-09 happened). Removing the dedicated entry would stay invisible
+    until the NEXT weekly bump actually drifts the two locks apart - this pin
+    fails the moment the wiring itself disappears. Schedule and target branch
+    must match the /native entry so both locks refresh on one cadence."""
+    import yaml
+
+    cfg = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    entries = {(e.get("package-ecosystem"), e.get("directory")): e for e in cfg["updates"]}
+    fuzz_entry = entries.get(("cargo", "/native/crates/znn-codec/fuzz"))
+    native_entry = entries.get(("cargo", "/native"))
+    assert native_entry is not None, "the /native cargo entry must exist"
+    assert fuzz_entry is not None, "the fuzz workspace needs its OWN dependabot cargo entry"
+    assert fuzz_entry["schedule"] == native_entry["schedule"], "same weekly cadence as /native"
+    assert fuzz_entry.get("target-branch") == native_entry.get("target-branch") == "dev"
+
+
 # ---------------------------------------------------------------------------
 # repository hygiene: no internal plan / phase identifiers in the shipped tree
 # ---------------------------------------------------------------------------

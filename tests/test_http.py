@@ -770,6 +770,38 @@ async def test_fetch_preview_returns_body_and_content_type(hub_factory):
 
 
 @pytest.mark.asyncio
+async def test_video_extension_falls_back_through_content_type_then_mp4(hub_factory, model_lib):
+    """The video preview extension chain's OTHER two links (the URL-suffix
+    link is pinned by
+    ``test_video_preview_keeps_the_url_extension_when_the_content_type_is_generic``):
+    a stream URL with NO filename extension must take its extension from the
+    Content-Type map (video/webm -> .webm), and a content type the map does
+    not know (video/mpeg) must fall back to ".mp4". Dropping either link
+    silently renames stored previews - or string-formats ``None`` into the
+    file name ("mNone") - and every other preview test stays green."""
+    import os
+
+    utils = import_ext("utils")
+    checkpoints = str(model_lib / "checkpoints")
+    for name in ("a.safetensors", "b.safetensors"):
+        with open(os.path.join(checkpoints, name), "wb") as f:
+            f.write(b"x")
+    webm = b"\x1aE\xdf\xa3" + b"w" * 64  # EBML magic
+    mpeg = b"\x00\x00\x01\xb3" + b"m" * 64  # a video/* body the map does not know
+    hub = await hub_factory(
+        {
+            "GET /stream": (200, webm, {"Content-Type": "video/webm"}),
+            "GET /other": (200, mpeg, {"Content-Type": "video/mpeg"}),
+        }
+    )
+    await utils.save_model_preview(os.path.join(checkpoints, "a.safetensors"), f"{hub.base}/stream")
+    await utils.save_model_preview(os.path.join(checkpoints, "b.safetensors"), f"{hub.base}/other")
+    assert os.path.isfile(os.path.join(checkpoints, "a.webm")), "the content-type map link picks .webm"
+    assert os.path.isfile(os.path.join(checkpoints, "b.mp4")), "an unmapped video/* falls back to .mp4"
+    assert not os.path.exists(os.path.join(checkpoints, "bNone")), "None must never reach the file name"
+
+
+@pytest.mark.asyncio
 async def test_fetch_preview_non_2xx_keeps_the_requests_wording(hub_factory):
     """A non-2xx raises HttpStatusError with `requests`' raise_for_status text
     and the `.response.status_code` the call sites historically inspected."""
@@ -976,6 +1008,26 @@ def test_preview_timeout_stays_the_historical_budget():
     assert default == http_client.PREVIEW_TIMEOUT
     timeout = http_client.client_timeout(http_client.PREVIEW_TIMEOUT)
     assert timeout.connect == 15.0 and timeout.sock_read == 120.0 and timeout.total is None
+
+
+def test_timeout_table_keeps_the_historical_requests_budgets():
+    """aiohttp parity for the REST of the table: every shared timeout constant
+    is the verbatim (connect, read-between-bytes) pair the replaced
+    `requests.get(timeout=…)` literals used - the pool-exhaustion analysis
+    behind the migration is quantified with THESE budgets. search.py aliases
+    SEARCH_TIMEOUT from the shared policy and identify.py's scalar
+    _LOOKUP_TIMEOUT maps onto the same 12/12 pair (client_timeout duplicates a
+    bare float, exactly like requests does). A silent retune would change the
+    hang behaviour of every hub route while all functional tests stay green."""
+    http_client = import_ext("http_client")
+    search = import_ext("search")
+    identify = import_ext("identify")
+    assert http_client.SEARCH_TIMEOUT == (12.0, 12.0)
+    assert http_client.HUB_TIMEOUT == (10.0, 60.0)
+    assert http_client.AVATAR_TIMEOUT == (8.0, 8.0)
+    assert search.SEARCH_TIMEOUT is http_client.SEARCH_TIMEOUT, "search must alias the shared policy"
+    lookup = http_client.client_timeout(identify._LOOKUP_TIMEOUT)
+    assert (lookup.connect, lookup.sock_read, lookup.total) == (12.0, 12.0, None)
 
 
 @pytest.mark.asyncio

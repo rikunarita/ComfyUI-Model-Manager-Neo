@@ -781,3 +781,27 @@ def test_progress_file_keeps_the_high_water_mark_of_ranged_reads(tmp_path):
         assert reports[0] == (0, 1024, upload_hf.PHASE_UPLOAD), "the transfer announces its own start"
     finally:
         payload.close()
+
+
+def test_progress_file_notify_emits_the_exact_boundaries(tmp_path):
+    """``notify()`` is the manual progress boundary for hubs that consume the
+    payload OPAQUELY (modelscope_hub reads the file-like into bytes before
+    transferring, so ``read()`` never sees the transfer pass —
+    ``MsBackend.upload_one`` reports exactly two honest boundaries through
+    it: "transfer starting" and "transfer finished"). A neutered ``notify``
+    silently freezes the ModelScope dialog on the hash pass's 100% while the
+    transfer is still running — and no read-path test can see it, because the
+    method exists precisely for the reads that never come."""
+    upload_hf = import_ext("upload_hf")
+    path = tmp_path / "blob.bin"
+    path.write_bytes(b"neo" * 2048)
+
+    events: list[tuple[int, int, str]] = []
+    with upload_hf._ProgressFile(str(path), lambda s, t, p: events.append((s, t, p))) as payload:
+        assert payload.size == 6144, "the size property is the file's byte count"
+        payload.notify(0, payload.size, upload_hf.PHASE_UPLOAD)
+        payload.notify(payload.size, payload.size, upload_hf.PHASE_UPLOAD)
+    assert events == [
+        (0, 6144, upload_hf.PHASE_UPLOAD),
+        (6144, 6144, upload_hf.PHASE_UPLOAD),
+    ], "notify() must forward the exact boundaries to the progress callback"
