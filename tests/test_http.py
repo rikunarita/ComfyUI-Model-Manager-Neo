@@ -927,6 +927,8 @@ def test_resolve_local_preview_refuses_traversal(model_lib):
     retrievable over the public preview route. The live
     `GET /model-manager/preview/...` route applies the same realpath guard
     (py/information.py); this closes the mirror image of it."""
+    import os
+
     utils = import_ext("utils")
     (model_lib / "private.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
 
@@ -935,7 +937,15 @@ def test_resolve_local_preview_refuses_traversal(model_lib):
 
     inside = model_lib / "checkpoints" / "ok.webp"
     inside.write_bytes(b"RIFF....WEBP")
-    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/ok.webp") == str(inside)
+    resolved = utils._resolve_local_preview("/model-manager/preview/checkpoints/0/ok.webp")
+    # The resolver returns a join_path()-normalised path (forward slashes -
+    # the same shape the live preview route builds and open() accepts on
+    # every platform), NOT pathlib's OS-native flavour: on Windows a
+    # `str(Path)` comparison would fail on the separators alone (observed on
+    # the native workflow's Windows integration cells). Compare against the
+    # production normalisation and re-check that it really is the file.
+    assert resolved == utils.join_path(str(model_lib / "checkpoints"), "ok.webp")
+    assert resolved is not None and os.path.isfile(resolved)
 
 
 @pytest.mark.asyncio

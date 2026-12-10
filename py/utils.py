@@ -624,6 +624,49 @@ def _resolve_local_preview(url: str) -> str | None:
 _WEBP_QUALITY = 80.0
 _WEBP_METHOD = 4
 
+# ---------------------------------------------------------------------------
+# Animation budget for the frame-materialising legs of the preview encoder.
+#
+# The animated-WebP leg is bounded NATIVELY: znn-codec's webp module guards
+# the per-frame canvas (webp.rs MAX_PIXELS) before allocating, and zenwebp's
+# AnimationDecoder::decode_all enforces its default retained-memory budget
+# (Limits::default().max_memory = 1 GiB) across the accumulated frames.
+# The PIL-walked leg (animated GIF / APNG / other multi-frame inputs) had no
+# equivalent: every frame is materialised as RGBA bytes in Python BEFORE any
+# native guard runs, so a small, highly-compressed multi-frame source could
+# expand into gigabytes and take the whole ComfyUI process down (a ~1600x
+# amplification of the uncapped preview fetch — the pipeline's one unbounded
+# memory point). These caps mirror the native ones so both animation legs
+# share ONE budget policy; tests/test_webp.py pins the mirror mechanically.
+# ---------------------------------------------------------------------------
+#: Per-frame canvas ceiling — the value of webp.rs `MAX_PIXELS` (64 Mpx).
+_MAX_ANIMATION_FRAME_PIXELS = 64 * 1024 * 1024
+#: Total retained RGBA ceiling across all frames — zenwebp's default
+#: `Limits::max_memory` (1 GiB), the same budget `decode_animation` obeys.
+_MAX_ANIMATION_RGBA_BYTES = 1024 * 1024 * 1024
+
+
+def _guard_animation_budget(w: int, h: int, n_frames: int) -> None:
+    """Refuse an animation whose RGBA expansion exceeds the pipeline budget.
+
+    Raises BEFORE the frame walk materialises anything; the caller wraps the
+    failure in the historical "Unsupported or corrupt preview image"
+    RuntimeError, so the tolerant download-completion path warns and skips
+    the preview while the editor path surfaces it — the same contract every
+    other undecodable input follows.
+    """
+    pixels = int(w) * int(h)
+    if pixels > _MAX_ANIMATION_FRAME_PIXELS:
+        raise ValueError(
+            f"animation frame {w}x{h} = {pixels} px exceeds the {_MAX_ANIMATION_FRAME_PIXELS} px codec ceiling"
+        )
+    total = pixels * 4 * int(n_frames)
+    if total > _MAX_ANIMATION_RGBA_BYTES:
+        raise ValueError(
+            f"animation too large: {n_frames} frames x {w}x{h}x4 = {total} B "
+            f"exceeds the {_MAX_ANIMATION_RGBA_BYTES} B budget"
+        )
+
 
 def _is_webp(content: bytes) -> bool:
     """WebP by magic bytes (``RIFF....WEBP``) — the only input the native
@@ -640,9 +683,12 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
     regression this removes). Frame extraction: an animated WebP goes through
     zenwebp's animation decoder (PIL does not surface per-frame WebP durations,
     so native keeps them intact); an animated GIF is walked by PIL (which does
-    report GIF durations and applies disposal). Raises on any failure — the
-    caller wraps it in the historical "Unsupported or corrupt preview image"
-    RuntimeError (the prebuilt distribution: the PIL re-encode fallback is gone with MM_NATIVE).
+    report GIF durations and applies disposal). Both legs are refused up front
+    when their RGBA expansion exceeds the animation budget
+    ([_guard_animation_budget] — the mirror of the native canvas/memory caps).
+    Raises on any failure — the caller wraps it in the historical
+    "Unsupported or corrupt preview image" RuntimeError (the prebuilt
+    distribution: the PIL re-encode fallback is gone with MM_NATIVE).
     """
     from PIL import ImageSequence
 
@@ -651,7 +697,11 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
         n_frames = getattr(image, "n_frames", 1)
         if n_frames > 1:
             # Animated. Every frame is normalised to the canvas the muxer opens
-            # with; durations are preserved from the source.
+            # with; durations are preserved from the source. The budget check
+            # runs BEFORE any frame is materialised (PIL reports the canvas and
+            # frame count from the header alone): the WebP leg would be caught
+            # by the native guards anyway, the PIL leg has no other cap.
+            _guard_animation_budget(image.size[0], image.size[1], n_frames)
             if is_webp:
                 # Animated WebP: decode natively so the per-frame durations
                 # survive (PIL leaves WebP frame durations unset).
@@ -737,8 +787,8 @@ async def _write_preview_content_async(
     source_name: str,
     suffix: str,
 ) -> None:
-    """Run the blocking (PIL re-encode / file write) preview writer on the io
-    executor. aiohttp migration: with the URL fetch moved onto the event loop,
+    """Run the blocking (decode / native WebP encode / file write) preview
+    writer on the io executor. aiohttp migration: with the URL fetch moved onto the event loop,
     only this millisecond-scale leg is handed to a worker, so a slow CDN can no
     longer pin one of the eight io slots for the 120 s read timeout."""
     loop = asyncio.get_running_loop()

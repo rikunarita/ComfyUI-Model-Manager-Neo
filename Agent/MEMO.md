@@ -686,3 +686,154 @@ autouse フィクスチャで「このテストが作った空ディレクトリ
   actionlint 1.7.7 は既知の runner-label 5 件のみ（新規指摘なし）。
 - **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 — dev→main マージ毎に
   dev が自動削除される。off を推奨）。実走結果の確認は次ターン（指示どおり）。
+
+## 12. Phase 7 系統の独立再精査と dev tip の CI 赤解消（2026-12-10・dev tip `9a357b0` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（現在の Phase 7 表記＝T1–T8）を、
+§11 の修正コミット 3 件（`a2532bc` / `6756976` / `766a1fe`）を含む現行ツリーに対して
+独立再精査した。§11 の修正自体が未監査の最新コードだったため、その正当性検証
+（変異プローブ再実測）を主軸に、実コード・テスト・CI 実走結果の 3 面から確認した。
+出荷バイナリ 10 本・`web/` バンドル・`src/` 前端ソース・ワークフロー 7 本は無変更。
+
+### 12.1 本命（dev tip の CI 赤の根因）: 新設トラバーサルテストの Windows 非互換
+
+- **一次事実（GitHub API + ジョブログ実測）**: dev tip `9a357b0` の native run **#509
+  （48304378559）は failure**。26 job 中 Windows integration 3 セル
+  （windows-x86_64/3.12・windows-arm64/3.12・windows-arm64t/3.15t）の
+  「Integration tests (pytest)」段だけで、失敗テストは 3 セルとも同一の 1 件:
+  `tests/test_http.py::test_resolve_local_preview_refuses_traversal`
+  （`1 failed, 593 passed, 9 skipped`）。CI #593 / Security #283 は緑。
+  #508（`de51e9b`）の failure は macOS 2 job の **cancelled**（インフラ側・コード起因
+  ではない。#507 `ab101ba` は run 全体 cancelled）。§11 は「実行結果の確認は次ターン」
+  の規程でこの赤を未確認のままだった。
+- **根因**: `a2532bc` で追加された同テストの肯定側アサーションが
+  `_resolve_local_preview(...) == str(inside)`（pathlib の OS ネイティブ形式）だった。
+  実装の戻り値は `join_path()` 正規化（区切り `/` 固定 — ライブルート
+  `read_model_preview` と同じ形）なので、Windows では
+  `C:/...ok.webp` != `C:\...ok.webp` で必ず落ちる。**実装は正しく、テストだけが
+  非移植**（Linux/macOS のローカル実行では構造的に検出できないクラス）。
+- **修正**: 比較を生産側の正規化そのもの（`utils.join_path(str(checkpoints), "ok.webp")`）
+  へ変更し、加えて `os.path.isfile(resolved)` で実在まで確認。トラバーサル拒否の
+  2 アサーション（`is None`）はプラットフォーム非依存のため不変。
+  Windows での等式は構成上成立（同一の join_path 呼び出し）で、同セルの
+  `test_save_model_preview_local_branch_reads_the_stored_file`（同じ
+  `_resolve_local_preview` を Windows で実行し #509 で green）が実装側の
+  Windows 動作を実証済み。
+- **教訓**: 新規テストの追加時は、パス等値アサーションを
+  「str(Path) との直接比較」ではなく生産側の正規化関数経由で行うこと。
+  Windows integration セルはフル pytest を走らせるので、この種の非移植は
+  dev push 後に必ず露呈する（ローカル Linux では絶対に見えない）。
+
+### 12.2 実装修正（リソース枯渇ガードの穴）: アニメ GIF 脚の無制限フレーム物化
+
+- `py/utils.py::_encode_preview_webp_native` はアニメ入力の全フレームを RGBA で
+  Python 側に物化してから native encode へ渡す。**WebP アニメ脚は native 側で
+  上限済み**（一次確認: zenwebp 0.4.6 `Limits::default()` = max_memory **1 GiB**
+  （`decode_all` の retained 合計チェック、#78 修正）・max_frame_count 10,000・
+  max_total_pixels 100 Mpx・max_file_size 100 MB。znn-codec `guard_canvas` は
+  64 Mpx/辺 16384 でさらに厳しい）。ところが **PIL が歩く GIF/APNG 脚には
+  総量上限が無く**、`n_frames × w × h × 4` バイトを無制限にリストへ積む
+  （PIL の decompression bomb 検査は 1 フレーム ~178 Mpx 警告/~357 Mpx エラー
+  のみで、フレーム数は不問）。数 MB の高圧縮アニメ GIF が数 GiB の RGBA へ
+  展開して ComfyUI プロセスごと OOM させ得る — プレビュー取得自体が無上限
+  （requests parity の既知設計）なのに対し、**圧縮後サイズからの増幅
+  （~1600 倍）が T7 で新規導入された部分**であり、webp.rs 自身の設計目標
+  「唯一の soundness 面はリソース枯渇 — 全入口で割当前に寸法を検証」に
+  反する穴だった。
+- **修正**: 物化前の `_guard_animation_budget()` 新設 — 1 フレーム
+  **64 Mpx**（webp.rs `MAX_PIXELS` の鏡像）× 全フレーム RGBA 合計 **1 GiB**
+  （zenwebp `Limits::default().max_memory` の鏡像）を超えたら ValueError →
+  呼び出し側の historical「Unsupported or corrupt preview image」RuntimeError
+  契約へ合流（ダウンロード完了経路は warn+skip、エディタ経路は surface —
+  他の decode 不能入力と同一扱い）。両脚（GIF/APNG・WebP）の分岐前、
+  `Image.open` のヘッダ情報（`image.size` / `n_frames`）だけで判定するため
+  1 バイトも物化せずに拒否できる。境界意味論は native と同一（`>` 拒否・`==` 通過）。
+  正当なプレビュー（Civitai 実物は ~1000 px 級）は 1 GiB = 1080p フレーム約 123 枚
+  = 余裕を持って影響ゼロ。
+- **恒久テスト 2 件**（tests/test_webp.py）:
+  予算定数を monkeypatch で縮小し実 GIF/WebP で両分岐×両脚の拒否＋ファイル
+  非生成＋復元後の正常エンコードを固定する実行為テストと、
+  **webp.rs の `MAX_PIXELS` をソースから機械抽出して Python 定数との等値を
+  固定する鏡像テスト**（zenwebp 側 1 GiB は registry ソースのため値固定＋
+  出典コメント）。ガード呼び出し除去・定数ドリフト・分岐削除の変異 3 種とも
+  CAUGHT を実測。
+
+### 12.3 テストの甘さ（変異実測）: 転送段エラー契約が未固定だった
+
+§11 修正（preflight 段のエラー契約）の捕捉力を独立再実測した結果、
+preflight 側は新テストで CAUGHT された一方、**その雛形である転送段
+（`_transfer` の try/except: status=error → `hf_upload_error` → Forget → re-raise）
+を除去する変異が全緑で生存**した（実測: tests/test_upload.py 11 passed）。
+契約は preflight テストの docstring が「転送段と同一」と参照するだけで、
+どこにも固定されていなかった。充填:
+`test_run_hub_upload_surfaces_a_failing_transfer` — イベント・エラー文言・
+Forget に加え、**`hf_upload_error` 発火時点の bookkeeping status が "error"
+であること**（＝イベント前反転の順序）と `hf_upload_complete` 非送信まで固定。
+再実測で当該変異＋「status 反転だけ落とす」変異の両方が CAUGHT。
+
+### 12.4 記述同期（§11.2-8 の同型漏れ 3 箇所）
+
+「失敗時は PIL 経路へフォールバック」の旧実記述（MM_NATIVE 撤去で事実と逆）は
+§11.2-8 が webp.rs ×2 と test_http.py docstring を訂正済みだったが、同型が
+3 箇所残存: `py/native.py` の api_version 6 注釈・`native/crates/mm-core/src/lib.rs`
+の `API_VERSION` doc コメント・`py/utils.py::_write_preview_content_async` docstring
+（「PIL re-encode」）。実契約（単一エンコード経路・historical RuntimeError マップ）
+へ訂正した（コメントのみ・挙動不変。lib.rs は doc コメント変更のため成果物への
+影響なし — dev では publish せず、main の publish-bin が次回再ビルドで吸収）。
+リポジトリ全体の機械走査で残存 0（README の「PIL re-encode」は元リポジトリとの
+比較表＝正しい記述、test_webp.py の「PIL fallback is gone」も正しい否定文）。
+
+### 12.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **`fetch_preview` の body 無上限**: requests 時代の挙動 parity として文書化
+  済みの既存設計（http_client.py モジュール docstring）。12.2 の修正は
+  「取得後の増幅」を塞ぐもので、取得自体の上限化は parity 契約の変更になる
+  ため行わない（avatar 経路には `fetch_bytes_capped` が既にある）。
+- **dependabot の native と fuzz の 2 cargo entry が共有クレートを別 PR で
+  違う版へ上げ得る件**: 等値テスト（§11.1-3）が PR を赤くして同時マージを
+  強制する — これは「fail-safe」として設計どおり（dependabot.yml のコメントに
+  明記済み）。cooldown 7 日で頻度も低い。変更しない。
+- **`save_model_preview` の未使用 `platform` 引数**: 歴史的経路の残骸だが
+  署名変更は呼び出し側 3 経路の無用な churn。実害ゼロのため触らない。
+- **`_sniff_kind` が AVI/WMV/FLV の magic を知らない件**: content-type が
+  video/* なら sniff に到達しない。無印 octet-stream の AVI 拒否は
+  T7 以前からの既存挙動で、プレビュー実態（webm/mp4/gif/webp/png/jpg）を
+  カバー済み。拡張は誤修正リスクの方が大きい。
+- **`uv lock --check` のローカル失敗**: 今回のサンドボックスは aliyun PyPI
+  ミラー既定＋uv 0.12.10（lock revision 5 を書いた版より古い）のため、
+  committed lock（pypi.org URL・revision 5）が「要更新」と誤報される。
+  実依存は pyproject と一致（ruff 0.17.5・mypy 2.4.1・filelock 4.3.0 ほか
+  全点照合）。CI は `uv pip install --system -r requirements.txt` 経路で
+  uv.lock を使わず、開発手順の `uv sync --frozen` は revision 5 を読める
+  （実測成功）。**ミラー環境での `uv lock` / `uv lock --check` は lock を
+  汚すため実行禁止**（今回 `uv lock` を誤走させて即时復元した — cp バック
+  アップがあったため無被害。§11.3 の教訓の再確認）。
+- **テスト出力表示の data: URI 置換（環境側の罠）**: 本サンドボックスの
+  ツール出力レンダラはファイル内容中の `data:image/...;base64,...` を
+  プラットフォームの署名付き artifact URL（STS トークン付き）へ置換して
+  表示する。`test_save_model_preview_skips_data_urls` に「クレデンシャル付き
+  実 URL がコミットされた」ように見えたが、**実バイトは
+  `"data:image/png;base64,AAAA"`（hex 実測 76 バイト行）でクリーン**。
+  gitleaks/OSV とも無関係。以後この環境では data: URI を含む行の判定に
+  grep 件数/hex/byte 長を使い、表示テキストを鵜呑みにしないこと。
+
+### 12.6 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7・§9.4・§11.6 と同一結論を再確認）。
+ci / native / security の 3 ワークフローは `push: branches: [main, dev]` で
+本次の dev push を自動受信、web-bundle は main 限定（意図どおり）。
+本次の変更は py/ 2 ファイル・native doc コメント 1・テスト 3 のみで、
+ワークフロー・トリガー・permissions・依存設定は不変（zizmor 再走査不要）。
+action ピン 11 本（checkout v7.0.1 / setup-node v7.1.0 / setup-python v7.1.0 /
+upload-artifact v7.0.2 / download-artifact v8.0.2 / setup-uv v10.3.3 /
+pnpm-action v6.1.1 / rust-cache v2.9.3 / gitleaks v3.0.0 / zizmor-action
+v0.8.1 / osv-scanner v2.7.1）の SHA↔タグ対応を GitHub API で全件再検証 →
+11/11 一致（dtolnay/rust-toolchain の floating は方針どおり・zizmor.yml 記録済み）。
+`delete_branch_on_merge = true` の扱いは引き続きユーザー専任の決定事項（§8.7）。
+
+### 12.7 残件（次ターンの実走確認対象）
+
+- 本次 push での CI / native / Security 緑（特に native #510+ の Windows
+  integration 3 セル — 12.1 の修正の直接検証になる）。
+- main マージ後の web-bundle `pyproject.toml` 起点初実走（§8.8 から継承）。
+- code-scanning #188 / #189 の main 再スキャンでのクローズ（§10.4 から継承）。

@@ -488,3 +488,71 @@ async def test_run_hub_upload_surfaces_a_failing_ensure(tmp_path, monkeypatch):
     assert errors, "an ensure failure must surface as hf_upload_error, not die silently"
     assert "bad namespace" in errors[0]["error"]
     assert task_id not in upload_hf.HF_UPLOAD_TASKS, "a failed task must not linger as running"
+
+
+@pytest.mark.asyncio
+async def test_run_hub_upload_surfaces_a_failing_transfer(tmp_path, monkeypatch):
+    """Transfer-stage error contract — the TEMPLATE the preflight-stage guard
+    (``test_run_hub_upload_surfaces_a_failing_ensure``) was modelled on. A
+    mutation probe (2026-12-10 audit) removed the whole try/except around the
+    ``_transfer`` executor call and the ENTIRE suite stayed green: the contract
+    was documented in the preflight test's docstring but pinned nowhere. An
+    ``upload_one`` failure (token revoked mid-transfer, hub 5xx, network drop)
+    must flip the bookkeeping to error BEFORE the event fires, surface
+    ``hf_upload_error``, forget the task, and still re-raise to the pool
+    wrapper (which only logs it)."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    task_id = "t-transferfail"
+    sent: list[tuple] = []
+    status_at_event: list = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+        if event == "hf_upload_error":
+            entry = upload_hf.HF_UPLOAD_TASKS.get(task_id)
+            status_at_event.append(entry.get("status") if entry is not None else None)
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"neo" * 64)
+
+    class FakeTransferFailBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            return None  # "go": no hash stage, straight to the transfer
+
+        def upload_one(self, api, payload, in_repo):
+            raise RuntimeError("transfer exploded")
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{repo_id}"
+
+    upload_hf.HF_UPLOAD_TASKS[task_id] = {"status": "running"}
+    with pytest.raises(RuntimeError, match="transfer exploded"):
+        await upload_hf.run_hub_upload(
+            task_id=task_id,
+            token="tok",
+            files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+            repo_id="owner/repo",
+            path_in_repo="m.safetensors",
+            private=False,
+            total_size=path.stat().st_size,
+            backend=FakeTransferFailBackend(),
+        )
+    errors = [d for ev, d in sent if ev == "hf_upload_error"]
+    assert errors, "a transfer failure must surface as hf_upload_error, not die silently"
+    assert "transfer exploded" in errors[0]["error"]
+    assert status_at_event == ["error"], "the bookkeeping must flip to error BEFORE the event fires"
+    assert task_id not in upload_hf.HF_UPLOAD_TASKS, "a failed task must not linger as running"
+    assert not any(ev == "hf_upload_complete" for ev, _ in sent), "a failed transfer never completes"

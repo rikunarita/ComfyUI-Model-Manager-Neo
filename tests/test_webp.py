@@ -443,3 +443,95 @@ def test_still_preview_keeps_the_icc_profile(tmp_path):
     utils._write_preview_content(str(model_b), webp_in.getvalue(), "image/webp", "src.webp", "")
     out_b = (tmp_path / "b.webp").read_bytes()
     assert _webp_iccp(out_b) == icc, "the native decode leg must return the ICC profile"
+
+
+# ---------------------------------------------------------------------------
+# animation budget: the PIL-walked leg's OOM amplification cap (mirror of the
+# native per-frame canvas ceiling and zenwebp's retained-memory budget)
+# ---------------------------------------------------------------------------
+def _tiny_animated_gif(n_frames: int = 3, size: tuple[int, int] = (24, 18)) -> bytes:
+    from PIL import Image
+
+    colours = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0), (0, 255, 255)]
+    frames = [Image.new("RGB", size, colours[i % len(colours)]) for i in range(n_frames)]
+    buf = io.BytesIO()
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=[100] * n_frames, loop=0)
+    return buf.getvalue()
+
+
+def _tiny_animated_webp(n_frames: int = 2, size: tuple[int, int] = (20, 16)) -> bytes:
+    from PIL import Image
+
+    frames = [Image.new("RGB", size, (i * 40 % 256, 90, 130)) for i in range(n_frames)]
+    buf = io.BytesIO()
+    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=[80] * n_frames, loop=0)
+    return buf.getvalue()
+
+
+def test_animation_budget_refuses_an_explosive_source_before_materialising(tmp_path, monkeypatch):
+    """A multi-frame preview whose RGBA expansion exceeds the animation budget
+    must be refused BEFORE the frame walk materialises anything, with the
+    historical "Unsupported or corrupt preview image" contract (download path
+    warns+skips, editor path surfaces). The real-world shape of the regression:
+    a small, highly-compressed GIF expanding to gigabytes of RGBA and taking
+    the whole ComfyUI process down — the tests shrink the budget constants
+    instead of allocating the real thing. Both branches (per-frame canvas /
+    retained total) and both legs (PIL-walked GIF, native animated WebP) are
+    pinned; removing the guard call from either leg fails here."""
+    _require_native()
+    utils = import_ext("utils")
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    def refuse(content: bytes, content_type: str, needle: str):
+        if out.exists():
+            out.unlink()
+        with pytest.raises(RuntimeError, match="Unsupported or corrupt preview image") as exc:
+            utils._write_preview_content(str(model), content, content_type, "anim.src", "")
+        assert needle in str(exc.value), str(exc.value)
+        assert not out.exists(), "a refused animation must not leave a preview behind"
+
+    # retained-total branch, GIF leg (the PIL walk is the unbounded one)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 16)
+    refuse(_tiny_animated_gif(), "image/gif", "animation too large")
+
+    # per-frame canvas branch, GIF leg
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 1024 * 1024 * 1024)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 10)
+    refuse(_tiny_animated_gif(), "image/gif", "codec ceiling")
+
+    # both branches also gate the animated-WebP leg (budget checked before
+    # the native decode, mirroring the caps zenwebp enforces internally)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 64 * 1024 * 1024)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 16)
+    refuse(_tiny_animated_webp(), "image/webp", "animation too large")
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 1024 * 1024 * 1024)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 10)
+    refuse(_tiny_animated_webp(), "image/webp", "codec ceiling")
+
+    # sanity: with the real budget restored, the same GIF encodes fine
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 64 * 1024 * 1024)
+    utils._write_preview_content(str(model), _tiny_animated_gif(), "image/gif", "anim.gif", "")
+    assert out.exists()
+
+
+def test_animation_budget_mirrors_the_native_caps():
+    """The Python-side budget is a MIRROR of the native guards, not an
+    independent invention: the per-frame ceiling must stay equal to webp.rs
+    `MAX_PIXELS` (parsed from the Rust source so the two cannot drift
+    silently), and the retained total must stay at zenwebp's default
+    `Limits::max_memory` (1 GiB — registry source, provenance documented at
+    the constants in py/utils.py; pinned by value here)."""
+    import re
+
+    utils = import_ext("utils")
+    rust = (REPO_ROOT / "native" / "crates" / "znn-codec" / "src" / "webp.rs").read_text(encoding="utf-8")
+    match = re.search(r"const MAX_PIXELS:\s*u64\s*=\s*([0-9]+(?:\s*\*\s*[0-9]+)*)\s*;", rust)
+    assert match, "webp.rs MAX_PIXELS constant not found - re-pin the mirror deliberately"
+    rust_max_pixels = 1
+    for factor in match.group(1).split("*"):
+        rust_max_pixels *= int(factor.strip())
+    assert rust_max_pixels == utils._MAX_ANIMATION_FRAME_PIXELS, "the per-frame mirror drifted from webp.rs"
+    assert utils._MAX_ANIMATION_RGBA_BYTES == 1024 * 1024 * 1024, "zenwebp Limits::default().max_memory is 1 GiB"
