@@ -12,7 +12,9 @@
  *
  * Run: pnpm deps        (validate)
  *      pnpm deps:graph  (write dependency_graph.svg)
- * Requires Node >= 22 (dependency-cruiser 18); CI runs it on Node 22.
+ * Requires Node >= 22 (dependency-cruiser 18 declares `^22||^24||>=26`);
+ * CI runs it on Node 26.10.0 - the same `setup-node` pin as every other
+ * frontend gate (ci.yml).
  */
 
 const KNOWN_CONFIG_FILE_PATTERNS = [

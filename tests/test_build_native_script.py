@@ -397,8 +397,8 @@ def test_the_uname_fake_survives_a_real_uname_ahead_of_it(tmp_path):
     # whole parent directory first on PATH would promote everything else that
     # lives there as well — on a host with a distro rustc in /usr/bin the REAL
     # rustc would then shadow the faked aarch64 one and the test would fail for
-    # a reason unrelated to the uname ordering under test (the same leak §28.6
-    # fixed for the "no rustc" arm; the CI runners keep their rustc in
+    # a reason unrelated to the uname ordering under test (the same PATH leak
+    # already fixed for the "no rustc" arm; the CI runners keep their rustc in
     # CARGO_HOME/bin, so this only bites developer hosts). The indirection is a
     # one-line `exec` wrapper rather than a copy of the binary: shutil.copy2
     # drags the source's metadata along, and on macOS that means

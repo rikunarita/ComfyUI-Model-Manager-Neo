@@ -478,3 +478,90 @@ def test_fuzz_lock_matches_the_workspace_lock():
     assert shared, "the two lockfiles share no packages - the comparison lost its meaning"
     drift = {name: (workspace[name], fuzz[name]) for name in sorted(shared) if workspace[name] != fuzz[name]}
     assert not drift, f"native/Cargo.lock vs fuzz/Cargo.lock drift: {drift}"
+
+
+# ---------------------------------------------------------------------------
+# repository hygiene: no internal plan / phase identifiers in the shipped tree
+# ---------------------------------------------------------------------------
+# The project's standing rule (Agent/Plan.md, Agent/MEMO.md 1) is that internal
+# plan numbers and work-stage identifiers never appear in code, Actions or
+# documentation: they mean nothing to a reader who was not in the session that
+# coined them, and they rot the moment a plan is renumbered or retired.
+#
+# The patterns are assembled from string fragments so THIS FILE does not match
+# itself (quoting an identifier literally in the comment that forbids it is the
+# trap this scan exists to catch).
+_IDENTIFIER_PATTERNS = (
+    # the work-stage spelling in ANY case, with a space / dash / underscore /
+    # nothing before the digit - an earlier hand sweep only looked for the
+    # capitalised spelling with a space and so missed a lower-case identifier
+    # glued inside a test function name.
+    ("work-stage number", re.compile("pha" + "se[-_ ]?[0-9]", re.IGNORECASE)),
+    # the retired internal plan-document ids (an acronym, a year, a serial)
+    ("internal plan id", re.compile("NEO[-_ ]?PLA" + "N[-_ ]?[0-9]{4}", re.IGNORECASE)),
+    # the retired numbered plan files. ``Agent/Plan.md`` is the CURRENT work
+    # regulation and carries no number, so it is deliberately not matched.
+    ("retired plan document", re.compile(r"\bPla" + r"n-[0-9]+\.md\b")),
+    # the plan's per-item ids: a capital T immediately followed by a one- or
+    # two-digit number (the item labels the retired toolchain stage numbered
+    # its eight deliverables with). These survived the same hand sweep for the
+    # same reason - the sweep's pattern named the STAGE spelling, not the ITEM
+    # spelling. They mean nothing outside the session that coined them: a
+    # docstring must say WHAT the contract is, not which checklist item it was.
+    ("plan item id", re.compile(r"\bT" + r"[0-9]{1,2}\b")),
+)
+
+_SCAN_SKIP_PREFIXES = (
+    "web/",  # committed build output (regenerated from src/)
+    "native/bin/",  # shipped binaries
+    "assets/",  # binary media / user-managed demo material
+    "native/crates/znn-codec/fuzz/corpus/",  # binary fuzz seeds
+    "native/crates/znn-codec/fuzz/artifacts/",
+)
+_SCAN_SKIP_SUFFIXES = (".lock",)  # generated lockfiles: no prose, huge
+_SCAN_MAX_BYTES = 4_000_000
+
+
+def test_no_internal_plan_or_stage_identifiers_survive_in_the_tree():
+    """Mechanical, PERMANENT version of the identifier sweep.
+
+    Sweeping by hand is what let a lower-case work-stage number survive inside
+    a test function name after the sweep that declared "0 residual": the manual
+    pattern was narrower than the rule. This scans every tracked TEXT file
+    (build output, shipped binaries, fuzz corpora and generated lockfiles
+    excluded) so a reintroduced identifier fails pytest instead of waiting for
+    the next audit. Note for whoever adds a record of a fix here: describe the
+    offending identifier, do not quote it literally - the record would trip
+    this very scan.
+    """
+    import subprocess
+
+    listing = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    paths = [p for p in listing.split("\0") if p]
+    assert paths, "git ls-files returned nothing - the scan would silently pass on an empty tree"
+
+    offenders: list[str] = []
+    scanned = 0
+    for rel in paths:
+        if rel.startswith(_SCAN_SKIP_PREFIXES) or rel.endswith(_SCAN_SKIP_SUFFIXES):
+            continue
+        path = REPO_ROOT / rel
+        if not path.is_file() or path.stat().st_size > _SCAN_MAX_BYTES:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue  # binary payload (a fuzz seed, an icon): nothing to read
+        scanned += 1
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for label, pattern in _IDENTIFIER_PATTERNS:
+                if pattern.search(line):
+                    offenders.append(f"{rel}:{lineno}: {label}")
+    # Guard the guard: a scan that silently read nothing proves nothing.
+    assert scanned > 200, f"only {scanned} text files scanned - the file list or the skip rules broke"
+    assert not offenders, f"internal plan/stage identifiers remain: {offenders}"
