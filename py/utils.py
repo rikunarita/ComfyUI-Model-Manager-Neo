@@ -719,7 +719,17 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
                     if frame_img.size != canvas:
                         frame_img = frame_img.resize(canvas)
                     frames.append(frame_img.tobytes())
-                loop = int(image.info.get("loop", 0) or 0)
+                # BUG FIX (loop-count domain): an APNG carries its play count as
+                # a u32 (`num_plays`) and PIL surfaces it verbatim in
+                # `info["loop"]`, while the WebP ANIM chunk stores it as a u16 —
+                # a legal animated PNG above 65535 plays used to die at the PyO3
+                # boundary (`OverflowError: number too large to fit in target
+                # type`) and lose the WHOLE preview. 65535 is the largest finite
+                # loop a WebP can express and 0 means "forever" on both sides,
+                # so clamping is the honest mapping. (A GIF's Netscape loop is
+                # already u16 and the WebP branch above reads a u16 back from
+                # the native decoder, so this only ever binds for APNG.)
+                loop = max(0, min(int(image.info.get("loop", 0) or 0), 0xFFFF))
                 icc = image.info.get("icc_profile", b"") or b""
             webp = mm.webp_encode_animation(frames, w, h, durations, loop, icc, _WEBP_QUALITY, _WEBP_METHOD, False)
         else:

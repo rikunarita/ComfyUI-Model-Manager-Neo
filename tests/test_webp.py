@@ -535,3 +535,149 @@ def test_animation_budget_mirrors_the_native_caps():
         rust_max_pixels *= int(factor.strip())
     assert rust_max_pixels == utils._MAX_ANIMATION_FRAME_PIXELS, "the per-frame mirror drifted from webp.rs"
     assert utils._MAX_ANIMATION_RGBA_BYTES == 1024 * 1024 * 1024, "zenwebp Limits::default().max_memory is 1 GiB"
+
+
+def test_apng_loop_count_beyond_u16_is_clamped_not_fatal(tmp_path):
+    """BUG FIX regression (loop-count domain mismatch).
+
+    An animated PNG stores its play count as a **u32** (`acTL.num_plays`) and
+    PIL surfaces that value verbatim in ``info["loop"]``, while the WebP ANIM
+    chunk stores the loop count as a **u16**. Handing the APNG value straight
+    to ``webp_encode_animation`` made PyO3 raise
+    ``OverflowError: number too large to fit in target type``, which the caller
+    wrapped in the historical "Unsupported or corrupt preview image" wording -
+    i.e. a perfectly legal animated-PNG preview was silently dropped on the
+    download path (warn + skip) and turned into a user-facing error on the
+    editor path. The clamp keeps every representable value exact and maps the
+    unrepresentable tail onto 65535, the largest finite loop a WebP can express.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    def apng(loop: int) -> bytes:
+        frames = [Image.new("RGB", (8, 6), c) for c in [(255, 0, 0), (0, 255, 0), (0, 0, 255)]]
+        buf = io.BytesIO()
+        frames[0].save(
+            buf,
+            "PNG",
+            save_all=True,
+            append_images=frames[1:],
+            duration=[30, 40, 50],
+            loop=loop,
+        )
+        return buf.getvalue()
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out_path = tmp_path / "m.webp"
+
+    def remux(loop: int) -> int | None:
+        if out_path.exists():
+            out_path.unlink()
+        utils._write_preview_content(str(model), apng(loop), "image/png", "anim.png", "")
+        return _webp_anim_loop_count(out_path.read_bytes())
+
+    # in-domain values must survive EXACTLY (a blanket "clamp to 0" would
+    # silently turn every finite-loop APNG into an infinite one)
+    assert remux(0) == 0, "APNG num_plays 0 = loop forever, same meaning in WebP"
+    assert remux(3) == 3
+    assert remux(65535) == 65535, "the u16 ceiling is representable and must stay exact"
+    # out-of-domain values are clamped, not fatal
+    assert remux(65536) == 65535
+    assert remux(70000) == 65535
+    assert remux(0xFFFFFFFF) == 65535, "the full u32 range must not reach the PyO3 boundary"
+    assert _webp_anmf_durations(out_path.read_bytes()) == [30, 40, 50], "durations intact too"
+
+
+def test_gif_frame_duration_zero_becomes_the_documented_100ms(tmp_path):
+    """A GIF frame delay of 0 means "as fast as possible", which in a WebP
+    container becomes a 1 ms frame (the encoder's ``.max(1)`` floor) - a
+    runaway. ``_encode_preview_webp_native`` therefore maps a falsy duration to
+    the 100 ms browser convention (the same value PIL's own GIF writer uses as
+    its default, and zenwebp clamps a second time). Dropping the ``or 100``
+    guard leaves frame 0 at 100 ms (PIL does not surface a duration for the
+    first GIF frame) while every following 0-delay frame collapses to 1 ms."""
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    frames = [Image.new("RGB", (10, 8), c) for c in [(255, 0, 0), (0, 255, 0), (0, 0, 255)]]
+    buf = io.BytesIO()
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=[0, 0, 0], loop=0)
+    content = buf.getvalue()
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    utils._write_preview_content(str(model), content, "image/gif", "zero.gif", "")
+    out = (tmp_path / "m.webp").read_bytes()
+    assert _webp_anmf_durations(out) == [100, 100, 100]
+
+
+def test_preview_webp_encoder_settings_match_the_pil_defaults(tmp_path, monkeypatch):
+    """The documented size-parity contract of the preview WebP pipeline is
+    "quality 80 / method 4, mirroring PIL's ``Image.save(..., "WEBP")``
+    defaults" - that is what keeps pre/post-native preview sizes in the same
+    band (the parity gate is a size BAND, not byte identity, so a silent
+    quality change passes every other test in this module). Pin both the
+    constants AND the wiring: a recorder around the native core proves the two
+    knobs are the values actually handed to ``webp_encode`` /
+    ``webp_encode_animation`` (and that ``lossless`` stays off)."""
+    real = _require_native().core_if_enabled()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    assert (utils._WEBP_QUALITY, utils._WEBP_METHOD) == (80.0, 4)
+
+    seen: dict[str, tuple] = {}
+
+    class _Recorder:
+        def webp_decode(self, data):
+            return real.webp_decode(data)
+
+        def webp_decode_animation(self, data):
+            return real.webp_decode_animation(data)
+
+        def webp_encode(self, rgba, w, h, icc, quality, method, lossless):
+            seen["still"] = (quality, method, lossless)
+            return real.webp_encode(rgba, w, h, icc, quality, method, lossless)
+
+        def webp_encode_animation(self, frames, w, h, durations, loop, icc, quality, method, lossless):
+            seen["anim"] = (quality, method, lossless)
+            return real.webp_encode_animation(frames, w, h, durations, loop, icc, quality, method, lossless)
+
+    monkeypatch.setattr(utils, "_native_core", lambda: _Recorder())
+
+    png = io.BytesIO()
+    Image.new("RGB", (16, 12), (120, 60, 200)).save(png, "PNG")
+    still_model = tmp_path / "s.safetensors"
+    still_model.write_bytes(b"x")
+    utils._write_preview_content(str(still_model), png.getvalue(), "image/png", "s.png", "")
+    assert (tmp_path / "s.webp").read_bytes()[:4] == b"RIFF"
+    assert seen["still"] == (80.0, 4, False), "the still leg must pass the documented knobs"
+
+    frames = [Image.new("RGB", (12, 10), c) for c in [(255, 0, 0), (0, 0, 255)]]
+    gif = io.BytesIO()
+    frames[0].save(gif, "GIF", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    anim_model = tmp_path / "a.safetensors"
+    anim_model.write_bytes(b"x")
+    utils._write_preview_content(str(anim_model), gif.getvalue(), "image/gif", "a.gif", "")
+    assert (tmp_path / "a.webp").read_bytes()[:4] == b"RIFF"
+    assert seen["anim"] == (80.0, 4, False), "the animation leg must pass the documented knobs"
+
+
+def test_is_webp_requires_the_webp_fourcc():
+    """``_is_webp`` is the DECODER DISPATCH for the still/animated legs: a true
+    answer sends the bytes to zenwebp, a false one to PIL. RIFF is a container
+    format shared with AVI / WAV, so matching on ``RIFF`` alone would route a
+    non-WebP RIFF payload into the WebP decoder (and, on the animated leg, into
+    ``webp_decode_animation``) instead of the decoder that can actually read
+    it."""
+    utils = import_ext("utils")
+    assert utils._is_webp(b"RIFF\x24\x00\x00\x00WEBPVP8 ")
+    assert utils._is_webp(b"RIFF\x00\x00\x00\x00WEBPVP8X")
+    assert not utils._is_webp(b"RIFF\x00\x00\x00\x00AVI LIST"), "a RIFF/AVI container is not a WebP"
+    assert not utils._is_webp(b"RIFF\x00\x00\x00\x00WAVEfmt "), "a RIFF/WAVE container is not a WebP"
+    assert not utils._is_webp(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d")
+    assert not utils._is_webp(b"\xff\xd8\xff\xe0\x00\x00\x00\x00\x00\x00")
+    assert not utils._is_webp(b"")
