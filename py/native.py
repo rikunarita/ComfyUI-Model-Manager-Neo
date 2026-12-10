@@ -51,8 +51,9 @@ from . import config, utils
 #   pre-grouping) that py/utils.py serves to the model-detail
 #   route, plus the optional library watcher (watch_start/watch_poll/
 #   watch_stop/watch_diagnostics) that py/watcher.py drives.
-# * 6 — the preview WebP codec (webp_decode / webp_encode /
-#   webp_encode_animation, the zenwebp-backed pure-Rust encode/decode/animation)
+# * 6 — the preview WebP codec (webp_decode / webp_decode_animation /
+#   webp_encode / webp_encode_animation, the zenwebp-backed pure-Rust
+#   encode/decode/animation)
 #   that py/utils.py's preview pipeline calls as the SINGLE encode path: a
 #   failure maps to the historical "Unsupported or corrupt preview image"
 #   RuntimeError (the download-completion path warns and skips, the editor

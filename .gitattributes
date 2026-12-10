@@ -1,5 +1,8 @@
-# Vendored prebuilt ZipNN core binaries are true binaries: never apply
-# end-of-line conversion or textual diffs to them.
+# Prebuilt native core binaries (native/bin/ — the mm_core Rust artifacts;
+# the vendored ZipNN C core they replaced is gone) are true binaries: never
+# apply end-of-line conversion or textual diffs to them. The *.dll / *.dylib
+# rules are insurance for future artifact shapes (nothing tracked uses them
+# today: Linux/macOS ship .so, Windows ships .pyd).
 *.so binary
 *.so -text -diff
 *.pyd binary
