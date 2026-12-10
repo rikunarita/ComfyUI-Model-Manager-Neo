@@ -1103,3 +1103,142 @@ native.yml の当該ブロック本文を一次資料として、記録をここ
   ガードが**履歴記録も含めて**適用されるためで、§10.2-3 の教訓（「識別子除去の走査は
   その記録を書く文書自身も含める」）どおり。**過去記録の改変であることをここに明示する**
   （原文は git 履歴 `c8ed6d6` に保存）。
+
+## 14. 第 3 並行セッション統合と最終ギャップ充填（2026-12-10・dev tip `317f4f3` 起点）
+
+本セッションは §12（`c8ed6d6`）および §13（`90ba498` / `67a5708` / `317f4f3`）の
+2 並行セッションと**同時に走っていた第 3 のセッション**（同一の依頼テンプレート・
+同一サンドボックス規格・同一起点 `9a357b0`）。push 準備のたびに remote dev の前進を
+検知し（1 回目 `c8ed6d6`、2 回目 `317f4f3`）、§10 の先例どおり**重複実装を放棄して
+両セッションの版を尊重**、独自修正のみを最終 tip 上へ再適用した。変更は `tests/`×3・
+設定コメント 2 ファイル・api-6 注記の列挙補完 2 ファイル・`Agent/*` のみ。Rust ソースの
+ロジック・出荷バイナリ 10 本・`web/`・`src/`・ワークフロー 7 本・dependabot 設定は
+無変更（§12/§13 の実装修正はそのまま継承）。
+
+### 14.1 重複の放棄と尊重（実測一覧）
+
+旧 base（`9a357b0`）上で本セッションが独立に実施していた修正のうち、§12/§13 と
+重複したものは**すべて相手版を尊重して放棄**した:
+
+- Windows 非移植テストの修正（native run #509 の 3 セル赤。両版とも実装不変・
+  期待値側修正で等価 — §12.1 版を採用）。
+- 「PIL フォールバック」旧実記述 3 箇所（py/native.py・mm-core lib.rs・utils.py
+  docstring — §12.4 版を採用）。
+- .dependency-cruiser.mjs の「CI runs it on Node 22」訂正（§13.5 版を採用）。
+- 内部計画識別子の正規化 7 箇所と走査（§13.3 の恒久ガード＋正規化を採用。
+  本セッションの手動正規化は同内容だったため放棄）。
+- テスト充填 6 件: 過大ギャラリーガード（除去/**remove 後への移動**の両変異）・
+  スロット超過分岐・GIF 0 遅延の 100 ms 床・avatar cap 境界・`_ProgressFile` の
+  high-water／無音ハッシュ段／rewind 切替・エンコーダ設定（quality 80/method 4）—
+  いずれも §13.4 の充填（`test_gallery_slot_boundaries_are_exact` ほか）と等価以上
+  （相手の版は境界の**両方向**変異や呼び箇所レコーダを含む）のため放棄。
+
+### 14.2 相手修正の独立デューデリジェンス（再実測・一次照合）
+
+- **変異再実測 10 件 → 全件 CAUGHT**（§12/§13 の新規テストに対する本セッション
+  独立の捕捉力確認）: ギャラリーガード除去／remove 後への移動／スロット超過分岐
+  除去／GIF 0 遅延床除去／cap 境界 `>=` 化／`_ProgressFile` rewind 切替除去／
+  high-water 解除／ハッシュ段報告化／エンコーダ quality 変更／**APNG ループ
+  u16 クランプ除去**（§13.1 の実装修正）。
+- **zenwebp 0.4.6 `Limits::default()` の registry ソース独立照合**
+  （decoder/limits.rs 実査）: max_memory **1 GiB** / max_frame_count **10,000** /
+  max_total_pixels **100 Mpx** / max_file_size **100 MB** / 16384×16384 —
+  §12.2 の主張と逐語一致。webp.rs `MAX_PIXELS` = 64 Mpx も実査一致。
+- **#508（48171373591）のインフラ帰属**: macOS 2 job cancelled の annotation 逐語を
+  API 取得（"The job was not acquired by Runner of type hosted even after multiple
+  attempts" ＋ macOS arm64 容量注記。22 job success・#509 の macOS 緑）—
+  §12.1 の判断を裏付け。
+- **APNG クランプの意味論**: 65535 = WebP ANIM が表現できる最大の有限ループ、
+  0 = 両形式とも「無限」→ クランプは正直な写像。GIF の Netscape ループは元から
+  u16、WebP アニメ脚は native デコーダが u16 を返すため、クランプが効くのは
+  APNG のみというコメントの主張もコード経路と一致することを確認。
+
+### 14.3 残存ギャップ 6 件の充填（実測 SURVIVED → CAUGHT）
+
+§13 の 42 件キャンペーン後も**生存していた** 6 変異を実測で特定し（充填前の
+SURVIVED を最終 tip で実証済み）、新規 4 本で充填・全件 CAUGHT を再実測した:
+
+1. **ビデオプレビュー拡張子チェーンの残り 2 リンク**（P-E/P-F）: URL 接尾辞リンクは
+   §13.4 が固定済みだが、**中間の Content-Type マップリンク**（拡張子なし URL ＋
+   video/webm → .webm）と**最終 ".mp4" フォールバック**（未収録 video/mpeg）の
+   除去は全緑で生存した（後者の除去は `None` がファイル名へ文字列化される
+   "mNone" を生む）。`test_video_extension_falls_back_through_content_type_then_mp4`
+   で補完（相手の URL 接尾辞テストと相互補完）。
+2. **http_client の timeout 表**（Q2/Q3）: SEARCH/HUB/AVATAR の 3 定数・search.py の
+   **共有ポリシーエイリアス（`is` 同一性）・identify のスカラ `_LOOKUP_TIMEOUT` →
+   (12,12) 写像**（total=None 込み）が無ピンで、密かな再チューニングが
+   全機能テスト緑のままハブルートのハング挙動を変えられる状態だった。
+   `test_timeout_table_keeps_the_historical_requests_budgets` で固定
+   （§13.4 の trust_env / raise_for_status 境界ピンと相互補完）。
+3. **`_ProgressFile.notify()`**（M5）: 不透明消費ハブ（modelscope_hub は file-like を
+   bytes へ読み込んでから転送するため `read()` が転送 pass を見ない）向けの
+   手動進捗境界。read 系テストでは**原理的に見えない**（相手の high-water テストも
+   notify に触れない）ため、無効化変異が全緑で生存した。
+   `test_progress_file_notify_emits_the_exact_boundaries` で固定
+   （size プロパティと 2 境界の逐語転送）。
+4. **dependabot の fuzz ワークスペース entry**（DEP）: §11.1-3 で追加された結線の
+   削除は、lock 等値テストが**次の週次バンプで実際にドリフトするまで**赤にならない
+   （=最大 1 週間無検出）。`test_dependabot_watches_the_fuzz_workspace_lock` で
+   entry 存在＋schedule/target-branch の /native 一致を固定（削除変異 CAUGHT 実測。
+   §12.5 の「2 entry の別版上げは等値テストが fail-safe」という判断はそのまま有効で、
+   本ピンはその等値テストの**前提**を守る）。
+
+### 14.4 記述の同期（相手の走査に含まれていなかった 3 箇所）
+
+1. `eslint.config.js` の ignores コメント: `node_modules/**` を「Vendored
+   third-party code (ZipNN)」としていた（third_party 撤去後は誤り）→ pnpm
+   インストール依存の記述へ（Rust コアは native/ で clippy/rustfmt 担当を明記）。
+2. `.gitattributes` ヘッダ: 「Vendored prebuilt ZipNN core binaries」→ native/bin の
+   mm_core Rust 成果物が現況（_.dll/_.dylib 規則は将来の成果物形態への保険として
+   保持し、その旨を明記 — 規則自体は無変更）。
+3. **api-6 注記の API 列挙補完**（py/native.py・mm-core lib.rs）: §12.4 の訂正後も
+   列挙は 3 関数のままで、py/utils.py が実際に呼ぶ **`webp_decode_animation` が
+   欠落**していた（アニメ WebP 脚のデコード API）。相手の訂正文言を維持したまま
+   列挙のみ補完（コメントのみ・挙動不変・cargo fmt/clippy 緑再実測）。
+
+### 14.5 プローブ運用の事故と教訓（§11.3 の教訓の再演・自己検出）
+
+旧 base 上の充填検証中、4 系統目の復元にテスト追加**前**の旧バックアップを使い、
+最新テスト 1 本が一時的に消失して 2 件が偽 SURVIVED 判定になった（スイート件数の
+不一致 58→57 で検出）。バックアップ更新後に再実測して全件 CAUGHT。**教訓:
+プローブの復元は cp ベースとし、バックアップはテスト編集の度に更新する**
+（§11.3 が「git checkout 復元が未コミット修正を巻き戻す」事故を記録したのと同じ
+クラスの新変種 — 復元手段ではなく**バックアップの鮮度**が原因）。消失分は
+同内容で再追加し、最終状態は編集前の意図と同一であることを差分で確認した。
+
+### 14.6 精査して「修正しない」と判断した箇所（§12.5/§13.6 に無い own 項目のみ）
+
+- **fallow dupes の「18 lines」表示** — 既知の UI ラッパー 9 行 clone × 2
+  インスタンスの合計表示（§10.1 の記録と一致。ドリフトではない）。
+- **fetch_preview の既定 User-Agent 変化（requests 既定 → aiohttp 既定）** —
+  http_client ヘッダで文書化済みのトランスポート層差分。UA 依存の挙動はなく、
+  ヘッダ追加は parity 契約の変更になる（§12.5 の body 無上限の項と同根）。
+- **`fetch_preview` が本文を status 検査より先に読む順序** — requests parity を
+  docstring で明記した設計。入れ替えは機能等価だが意図の削除になる。
+- **`_resolve_local_preview` の負インデックス受理** — ライブルート
+  `read_model_preview` と完全 parity で、解決先は常に folder_paths 内。片側だけの
+  厳格化は両ルートの diverge を生む（§13.6 の等価変異 U12 と同じ接合部の別側面）。
+- （get_session の二重生成競合・data: URI 表示アーティファクト・uv lock 環境誤報・
+  io プール設計選択・調整定数 2 件は §13.6/§13.10 に記録済み — 本セッションも
+  独立に同一事象を検出し同一結論に達したため重複記録しない。）
+
+### 14.7 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7/§11.6/§12.6/§13.8 と同一結論）。本次の
+変更はテスト・コメント・文書のみで、ワークフロー 7 本・dependabot 設定は無変更。
+dev push は既存トリガーで CI / native / Security が自動起動する。action SHA ピン ↔
+タグ注記の GitHub API 照合は本セッションも独立実施し **11/11 一致**（§13.8 の
+10 本＋osv-scanner 再利用ワークフロー参照 v2.7.1）。zizmor **1.31.1**（CI ピン）
+`--offline` → **No findings（16 ignored / 50 suppressed）**、actionlint **1.7.7** →
+既知の runner-label 5 件のみ（新規 0）。**ユーザー専任の残件**:
+`delete_branch_on_merge = true`（§8.7 — off を推奨。本次も変更しない）。
+
+### 14.8 残件（次ターンの実走確認対象）
+
+- 本次 push の CI / native / Security 緑。特に **Windows integration 3 セル**
+  （§12.1 の修正の実走検証）と、本次新規 4 本の跨プラットフォーム性
+  （パス等値比較に OS ネイティブ形式へ依存する箇所が無いことを設計時に確認済み —
+  比較は生産側正規化・名前集合・バイト照合のみ）。
+- macOS ランナー容量起因の cancelled 再発時はインフラ要因として再走
+  （識別方法は §12.1/§14.2 の annotation 証跡参照）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
