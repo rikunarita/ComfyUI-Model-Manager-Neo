@@ -10,3 +10,12 @@
 # every platform (GitHub Windows runners default to core.autocrlf=true, which
 # otherwise flips them to CRLF and breaks the `cargo fmt --check` gate).
 *.rs text eol=lf
+
+# cargo-fuzz seed corpora are BINARY PAYLOADS: the bytes of each seed ARE the
+# test input (a ZipNN/WEBP container the target parses), and git's textual
+# auto-detection is per-file - a seed that happens to contain no NUL byte in
+# its first 8 KB would be treated as text and CRLF-converted on a Windows
+# checkout (core.autocrlf=true), silently turning it into a malformed input.
+# Declaring the whole corpus directory binary makes every seed byte-exact on
+# every platform, and keeps diffs of regenerated seeds out of review.
+native/crates/znn-codec/fuzz/corpus/** binary
