@@ -1242,3 +1242,33 @@ dev push は既存トリガーで CI / native / Security が自動起動する�
 - macOS ランナー容量起因の cancelled 再発時はインフラ要因として再走
   （識別方法は §12.1/§14.2 の annotation 証跡参照）。
 - `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
+
+## 15. main 側 serde_json 修正の記録（2026-12-12）— RUSTSEC-2026-0649/0650（+0659）
+
+- **由来**: 本節は main 側の元の §8（commit 3806d18）。PR #147 の競合（main→dev
+  マージ）を解決するにあたり、dev の §8〜§14 を保全するため §15 へ繰り越して保存した。
+  同一修正の dev 側記録は §8.5（8d7aba6c）を参照。
+
+- **経緯**: main@c38acc9 に対する定期 Security run（#278、2026-12-07 12:25 UTC）が osv-full
+  で失敗。native/Cargo.lock の serde_json 1.0.154 が RUSTSEC-2026-0649（RawValue の
+  Map からのデシリアライズが JSON validation をスキップ、introduced 1.0.131）と
+  RUSTSEC-2026-0650（untrusted input の Value パースでスタックオーバーフローの可能性、
+  introduced 1.0.29）に検出され、**両方とも 1.0.157 で修正**。code scanning アラート
+  #188/#189 が main で open のまま残った。その後 OSV に第3の advisory
+  RUSTSEC-2026-0659（1.0.156 で修正）が追加されたが、1.0.157 は3件すべてをカバーする。
+- **対応**: dev 側の修正コミット **8d7aba6c**（2026-12-08、作者 rikunarita）の
+  **Cargo.lock ハンクのみ**を main へ適用（+2/-2: version と checksum）。同コミットの
+  MEMO/verification ハンクは dev セッション固有の記録のため不採用。checksum は
+  crates.io sparse index で独立検証（1.0.157 = debc07d7…eb9cc、yanked ではない）。
+- **検証**: osv-scanner v2.7.1（CI 同版）で二段構え — 修正前 lock は検出を再現
+  （exit 1、上記 RUSTSEC 3件）、修正後 lock は **No issues found（exit 0）**。
+- **なぜ push イベントが必須か**: プリビルドバイナリ（native/bin）はコンパイル済み
+  成果物であり、lock 更新だけではバイナリ内の脆弱コードは消えない。main への push
+  後の publish-bin 再ビルド&コミットで初めて配布バイナリからも除去される
+  （＝API コミットだけでは完結しない）。
+- **見通し**: Security（osv-full）が緑になればアラート #188/#189 は fixed として
+  auto-close。native のフルマトリクスは 1.0.157 でコンパイルされる。CI は
+  Python のみゲートで影響なし。
+- **注記**: 8d7aba6c（dev）と 3806d18（main）は同一変更（serde_json 1.0.157 + 同一
+  checksum）であり、PR #147（dev→main）へ取り込まれても本記録（§15）は main 側の手順書として
+  残る。将来の再発防止は §8.5 とあわせて osv-full ゲートが担う。
