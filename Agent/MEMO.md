@@ -2,8 +2,8 @@
 
 本ファイルは、設計判断・開発規程・今回の変更を整理した保守用の記録です。
 計測の一次資料は [`../docs/BENCH.md`](../docs/BENCH.md)、環境の一次資料は
-[environment-report.md](environment-report.md) と
-[environment-report-2.md](environment-report-2.md) にあります。
+[environment-report.md](environment-report.md) にあります
+（旧 environment-report-2.md は削除済み（commit 2e79a87）で、内容は git 履歴に保存）。
 過去の詳細な開発経過は git 履歴に保持しています。
 
 ## 1. 恒久規程
@@ -195,7 +195,1059 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
 - native #501（9d14afe）は初回 push で成功（そのウィンドウでは競合なし）。main の
   native/bin は 8d91dcf6 時点で最新。
 
-## 8. main 側 serde_json 修正（2026-12-12）— RUSTSEC-2026-0649/0650（+0659）
+## 8. 配布パイプライン追加精査 — web バンドル入力の結線と検証器・テスト実行系の穴
+
+> 起点は main tip `c38acc9`（`dev` は PR #146 マージ時の GitHub 自動削除で消失していたため
+> 本 tip から再作成した — §8.7）。README×4・`Agent/*`・`native/README.md`・`native/bin/README.md`・
+> ワークフロー 7 本・配布パイプライン系のテスト 9 モジュール（12,547 行）を精読し、
+> ビルド台本／3 形式の検証器／ローダー／CI 契約を**変異プローブで再実測**した
+> （実コード 47・ワークフロー 41・web-bundle 17・追試 11 = **計 116 件**）。
+> 実測で再現できた差分だけを修正し、Rust ソース・出荷バイナリ 10 本・`web/` バンドル・
+> `assets/demo/` は変更していない（§8.5 の依存更新のみ `native/Cargo.lock` を更新）。
+
+### 8.1 本命（実装修正・CI の結線不良）: web-bundle ワークフローが `pyproject.toml` をビルド入力からこぼしていた
+
+- `vite.config.ts` の `createWebVersion()` プラグインは **`fs.readFileSync('pyproject.toml')` で
+  `[project].version` を読み**、`web/version.yaml` の `version:` を書き直す（= `pyproject.toml` は
+  れっきとしたビルド入力）。ところが §7 で新設した `web-bundle.yml` の `on.push.paths` に
+  `pyproject.toml` が**入っていなかった**（コメントで「vite.config.ts と照合して確定」と宣言しながら
+  照合漏れ）。結果、**バージョンだけ上げるコミット**（リリース準備の定型）では web-bundle が
+  起動せず `web/version.yaml` が古いままで、`ci.yml` の `pytest` → `test_distribution.py::
+test_version_triple_is_in_sync` が**赤になる**（＝§7 が解消したはずのドリフトが、
+  ビルド入力的一侧だけ再生していた）。人手回避の実例が `9094682`
+  「chore: v0.4.0 バージョン同期＋web/ 再ビルド」（pyproject+package.json+Cargo.toml+
+  `web/version.yaml` を同一コミットで焼く — web-bundle 新設前の運用）。
+- 修正: `paths` に `pyproject.toml` を追加（理由コメント付き）。version 以外の編集は
+  過剰起動になるが、その再ビルドは**バイト同一＝no-op** でコミットは生まれない。
+- 併せて `assets/**` を **`assets/HashReverse-Icon/**` に狭めた**（機械確認: `src/` 内の
+  `?raw` アセットimportは `HashReverse-icon.svg` の 1 本だけ。`AIModelHub-Logos` /
+  `Folder-Icons` / `NOPREVIEW-Icon` は `py/information.py` の
+  `/model-manager/assets/<name>.svg` ルートで**実行時に配信**される同梱対象外、
+  `assets/demo/` は README 用メディア＝ユーザー管理領域）。`assets/**` のままだと
+  demo 素材の差し替え毎回で再ビルド＋bot commit が走る。
+- 恒久テスト: 新設 `tests/test_web_bundle_contract.py`（14 テスト）。**Trigger 集合を
+  `vite.config.ts` から機械導出した照合**（`fs.readFileSync` の引数集合と `src/` の
+  `?raw` アセットツリーを抽出して `paths` と集合等値を判定）で行ったため、以後は
+  「ビルド入力を増やしたのに paths を忘れる」が pytest で落ちる。
+  変異 16 件（`web/**` を paths に追加／`pyproject.toml` 削除／`assets/**` へ拡散／
+  main 限定解除／`cancel-in-progress: true`／`git add -A web`→`git add web`／
+  `pnpm exec vite build`→`pnpm build`／node 版数ドリフト／`git pull --rebase` 化／
+  no-op 削除／無限リトライ／`--force-with-lease`／action ピンを floating／
+  permissions 拡大／checkout `persist-credentials: false`）**すべて CAUGHT**。
+
+### 8.2 テストの甘さ（捕捉力）: size-budget の `FAT_MAGIC_64` 分岐が一度も走っていなかった
+
+- `native.yml` の `size-budget` は fat Mach-O を**内容判定**（`FAT_MAGIC 0xcafebabe` /
+  `FAT_MAGIC_64 0xcafebabf`）で検知してファイル予算を 2 倍にする。ステップ自身のコメントと
+  検証器（`scripts/verify_native_binary.py`）は両マジックを扱うが、
+  `tests/test_size_budget.py` の fixtures は常に `cafebabe` を焼いていたため
+  **`cafebabf` を case から消す変異が全緑で生存**（実測: 95 passed）。
+  wide-fat（offset/size が u32 を超えた fat）は lipo の仕様上の将来形なので、
+  dorty 化した瞬間に「6 MB の universal2 が 5 MB 予算で落ちる」誤赤になる。
+- 充填: `test_the_wide_fat_magic_gets_the_doubled_budget_too`（abi3/abi3t 2 本分、
+  出力文字列 `magic cafebabf, budget 10485760` まで固定）。逆方向（`cafebabe` を消す）も
+  既存テストが拾うことを再実測 → 両変異 CAUGHT。
+
+### 8.3 テストの甘さ（結線不良）: GitHub の実シェル呼び出しと違う旗で `run:` ステップを実行していた
+
+- `test_size_budget.py` は 2026-12-03 の時点で「GitHub の既定は `bash -e`（pipefail なし）」を
+  docs 確認済みで `-e` だけで実行していたが、**同じ配布テスト群の 2 ヶ所が旧い踏襲を
+  続けていた**: `test_integration_staging.py::_run` と
+  `test_native_workflow_contract.py::test_the_cross_check_leg_fails_closed_on_a_silent_skip`
+  が `--noprofile --norc -e -o pipefail` を使っていた（コメントで「workflow-syntax 上 `shell: bash`
+  は pipefail を足す」と主張）。
+- **一次確認（推測禁止）**: actions/runner の現行ソース `ScriptHandler.RunAsync()` は
+  built-in shell に対し `systemShells.contains(shell)` の分岐で
+  **`shell == "bash"` のとき `GetScriptArgumentsFormat("sh")` = `-e {0}`** を当てる。
+  `--noprofile --norc -e -o pipefail {0}` は `_defaultArguments["bash"]` 側の値で、
+  カスタム shell 文字列（`bash -o pipefail {0}` 等）か action 実行経由でしか届かない
+  （https://github.com/actions/runner の `ScriptHandler.cs` / `ScriptHandlerHelpers.cs` を実取得）。
+  `shell:` 未指定時も Linux では同じ `-e {0}`。
+- 修正: 2 ヶ所を **`bash --norc -e <script>`** に統一（`--norc` は**テスト決定性のためだけの
+  意図的な追加**と明記 — 開発マシンの `~/.bashrc` が干渉してはいけない）。
+  実挙動との差分だった pipefail は、抽出した 3 ステップ（integration staging / cross-check /
+  publish 系）に**左側失敗を握るパイプが存在しない**ことを機械確認してから外したので
+  捕捉力の低下はない（`od|tr`・`find|wc|tr` は右側成功が前提の集計であり、
+  失敗時は `wc`/`tr` 経由あるいは後段の個数照合で赤くなる）。
+  併せて 2 ファイルの主張コメントを実ソース基準に書き換えた。
+
+### 8.4 記述の実測更新・誤りの訂正（実コードは無変更）
+
+- `web-bundle.yml` ヘッダ: 「両 push ステップは **rebase-safe**（fetch + rebase + retry）」が
+  §7 の続報（native run #500 後の reset 化）で**事実と逆**になっていた本文側の記述を
+  **shallow-safe（fetch → reset --hard → 成果物再生成 → retry、rebase は使わない）へ訂正**。
+  実行部は既に reset 形で正しい（＝バグはコメントのみ）。
+- `native.yml` integration staging のコメント: 「windows/macos の単一ファイル成果物は BARE で
+  届く」は §8 の時点で**全 4 ジョブが `<tag>/` 構造付き 2 flavour を上げる**現実に合わない
+  記載だった。bare 形は**フォールバック**として生き続ける旨に更新（コードは無変更）。
+- `native/bin/README.md` と `native.yml` size-budget の「CURRENT REALITY」実測値を
+  **main tip 実測へ更新**: 10 本合計 **43,766,408 B（41.74 MiB）＝ 40 MiB 目安を
+  1,823,368 B（1.74 MiB・4.35 %）超過**（`602ad96` 時 43,775,112 B、run 46445656066 時
+  43,761,800 B と並記。macOS fat 2 本 6,763,312 / 6,763,536 B は不変）。
+  README×4 の「約 41.7 MB」は 41.74 MiB の約数としてなお真なので**無変更**（誤修正防止）。
+- `tests/test_native_workflow_contract.py` の docstring に**内部段階名が残留**していた
+  （§1 の恒久規程「内部計画番号・内部段階名をコード・Actions・文書から除去」に違反）。
+  「the distribution test modules' own tables」へ置換。リポジトリ追跡ファイル全体を
+  grep して `Phase <n>` 表記の残留 0 を確認。
+
+### 8.5 依存セキュリティ: `native/Cargo.lock` の serde_json を 1.0.154 → 1.0.157 へ
+
+- main tip `c38acc9` 起点の**週次 Security スケジュール run 47819876618**（2026-12-07）が
+  `osv-full / osv-scan` で失敗していた。Code Scanning の open alert 実測 2 件
+  （#188 #189）はいずれも 2026-12-06 公表の **RUSTSEC-2026-0649 / RUSTSEC-2026-0650**
+  （`serde_json` の `$serde_json::private::RawValue` 経由の JSON 検証バイパス /
+  nesting depth 128 制限を回避する stack overflow DoS、**どちらも fixed 1.0.157**、
+  深刻度=Unknown / scanner 出力は warning、OSV API で一次確認）。
+- 本リポジトリの Rust 側は `serde_json` を **job_result / job_error の JSON 境界**で使う
+  （mm-core・znn-codec）。RUSTSEC-2026-0649 の Trigger 条件は `RawValue` を
+  `Map<String, Value>` から deserialize する代码で、**本ツリーにその使用は無い**
+  （grep 実測: `RawValue` 0 件）。RUSTSEC-2026-0650 も `RawValue` を含む入力が必要。
+  よって**実 exploitable な影響は現時点でゼロ**だが、`native/Cargo.lock` の
+  1.0.154 は範囲（0649 = 1.0.131〜 / 0650 = 1.0.29〜）に**入っている**ため
+  osv-scanner は毎週赤くなる（＝§6 と同型の「ゲートが鳴り続ける」状態）。
+- 対応（push ではなく**依存更新**で解消した）: `cargo update -p serde_json` で
+  1.0.154 → **1.0.157**（1 パッケージのみ、他 53 依存は不変を cargo 出力で確認）。
+  `native/Cargo.toml` の宣言 `serde_json = "1.0.151"` は caret 範囲内のため無変更で
+  妥当（**最低宣言を上げるのは効かない**: OSV は解決版 1.0.154 を見る）。
+- 検証（CI と同じ osv-scanner **2.7.1** をローカル取得して実測）:
+  更新前 lock = **exit 1**（RUSTSEC-2026-0649 / 0650 の 2 件を报告）、
+  更新後 lock = **exit 0 / No issues found**。CI と同一の呼び出し
+  （`osv-scanner scan --lockfile=…` ×4、config 自動発見＝per-directory 语义）でも
+  **exit 0** を実測。Rust ゲート: `cargo check -p znn-codec` 緑、
+  `cargo test -p znn-codec` 緑、`cargo fmt --check` 指摘 0、`cargo clippy -p znn-codec
+--all-targets` 指摘 0。pytest 594 passed / 0 failed。
+- **出荷バイナリへの反映は main 側の publish-bin 経由**（dev では publish しない規程）。
+  1.0.157 入りでビルドされた 10 本は次に main へ入るビルドで `native/bin/` へ届く
+  （そのときの総量は §8.4 の実測から数 kB 動く — 合計の目安超過は non-blocking）。
+- 併記メモ: ルート `osv-scanner.toml` の `--config` を明示すると
+  `native/osv-scanner.toml` の除外が**適用されない**（config 上書き语义）。CI は
+  config を渡さず per-directory 自动発見に任せているので、ローカル再現時も
+  `--config` を付けないこと（付けた場合の 2 件は §6 と同じ既存トリアージ対象）。
+
+### 8.6 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **PE 遅延ロード記述子の `dlattrRva != 1` 拒否**: `ImgDelayDescr` の MSVC 実挙動を
+  **実 PE で一次確認**した（python-3.13.5-embed-amd64.zip の `_wmi.pyd` は
+  DATA_DIRECTORY[13] の descriptor attributes が **disk 上で 0x1**、dir size 64 = 2 記述子）。
+  「PE format 面の "Must be zero"」は on-disk の旧記述であり、リンクが書く実値は 1
+  （VC7+ 形式）。よって**現行規則は正しい**（変更しない）。出荷 4 本の Windows 成果物は
+  dir 13 自体を持たず、規則は空真であることも実測（`windows-x86_64` のみ 16 dirs、13 番は不在）。
+- **`_pe_imported_dlls` の `dll.decode("ascii")`**: 非 ASCII 名は
+  `UnicodeDecodeError`（**`ValueError` の派生**）として既存の
+  `except ValueError` に捕捉され、JSON レポートへ入ることを実測で確認（traceback 脱出はしない）。
+- **`ntpath.basename` 除去変異の生存（V04）**: §35.5 の N20 と同じ等価変異
+  （path 修飾名は現行実装で「検出→拒否」か「未検出→missing で拒否」のいずれかは fail）。
+- **`cross_check.py` の `if not hasattr(mm_core, "safetensors_tensor_tree")` 除去が生存（C02）**:
+  除去すると `AttributeError` → render-bench が `ran: false`（skip 記録）→
+  **CI では §35.1 の fail-closed 断言が赤くする**ので実運用は安全。ローカルでは「skip は失敗ではない」
+  という文書化された設計どおり。テストはローカル経路を固定しているだけなので追ピンしない。
+- **`extract_from_wheel` の `"-" in n`（スラッシュ規則）除去が生存（B06）**: maturin の wheel
+  layout（`mm_core/mm_core.<suffix>`）では**ルートに拡張モジュールを置く形式が存在しない**ため
+  実質等価。規則は「ディレクトリ内の成員だけ拾う」意図の防御として残す（§35.5 と同じ扱い）。
+- **`build_macos_universal2` の ft wheel glob から `abi3t` トークンを消す変異が生存（B11）**:
+  §35.5 の再確認どおり等価（GIL 側は常に `cp312-abi3` タグで `cp315` を出さない）。
+  fixture が両 flavour を生成するため、現実は glob 收窄がなくても誤マッチしない。
+- **`MM_CORE_COMMIT` の `--short=9` を `--short=7` にする変異が生存（B14）**: 刻印桁数は
+  `build.rs` / `build-native.sh` / CI の 3 箇所で揃っていれば機能する内部表現で、
+  9 桁に機能的意味はない（`native/bin` の core_version 比較は文字列一致のみ）。
+  現行 9 桁を揃えた実測があるため**変更不要**（ピン留めは将来の変更を不必要に縛る）。
+- **`load()` の `_reason = None` 削除（L07）/ `bin_dir not in sys.path` 削除（L09）/
+  `core_version()` の try/except 削除（L11）**: いずれも**到達不能な防御的冗長**。
+  `_attempted` ガードにより 1 プロセス 1 試行で、失敗後は `_module` が立たないため
+  「失敗理由を持ったまま成功する」経路が存在しない。ピン留めは等価挙動を
+  強制する脆弱テストになる（§35.5 の invalidate_caches と同断）。
+- **`cargo clippy --workspace --all-targets --all-features`**: `--all-features` は
+  mm-core で `stable-abi`+`ft` を同時に立てるが、これは**ビルド成果物の flavor を
+  host 依存にする禁止組合せ**そのもの。ただし本ステップは `native-test` ジョブの
+  **静的検査専用**で成果物を出さず、出荷ビルドは排他 feature 集合
+  （`build-native.sh`）を通る。禁止組合せの検査は `Verify the pyo3 feature toggles`
+  step（cargo metadata 由来）が既に固定済みなので、clippy 側の変更は行わない。
+
+### 8.7 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§25.6〜§35.7 と同一結論）。`native.yml` / `ci.yml` /
+`security.yml` は `push: branches: [main, dev]` で dev push を自動受信し、`web-bundle.yml` は
+意図どおり main 限定。本次の変更は paths フィルタ・コメント・テストのみで
+ジョブ構成/トリガー/依存は不変。`zizmor.yml` の行スコープ ignore は
+**native.yml の行数変化（+3）を追って再ポイント**（1209→1211、1449→1452、1543→1546、
+1555→1558）し、CI ピン **zizmor 1.31.1** の `--offline` で **No findings
+（16 ignored / 50 suppressed）** を実測（baseline と同数＝本次の編集で増減なし）。
+
+**ただし 1 件、ユーザー専任の設定要否がある**: リポジトリの
+`delete_branch_on_merge = true`（GitHub API で実測）が原因で、**dev→main を GitHub 上で
+マージするたびに `dev` が自動削除される**（PR #146 マージ後に消失していた事実と一致）。
+`branch-cleanup.yml` の skip-list は「自スクリプトの削除」にしか効かず、GitHub 本体の
+auto-delete は止められない。§1 恒久規程（dev で開発）と衝突するため、
+**恒久対策は `delete_branch_on_merge` を off にする**（または dev→main を UI マージしない）
+しかない —— 設定変更はユーザー専任として本次では行わない。
+
+### 8.8 残件（次ターンの実走確認対象）
+
+- dev push での `ci.yml` / `native.yml` / `security.yml` 緑（新規テスト 14 件の
+  ubuntu / windows×3 / macOS 全セル緑、`native.yml` 編集後の zizmor 0 findings、
+  `verify_native_binary` 系の symlink テストは Windows で skip の設計どおり）。
+- main マージ後の `web-bundle.yml` 初回実走（`pyproject.toml` 起点の起動確認）。
+- §8.7 の `delete_branch_on_merge` の扱い（ユーザー決定）。
+
+## 9. 過去作業の再検証セッション（2026-12-08、dev tip `8d7aba6` 起点）
+
+依頼文が参照する旧計画書の段階番号（safetensors パイプライン／デルタ圧縮の各段階）と
+「進捗マーク凡例」は、2026-09-22 策定の旧計画書（git 履歴 `a771f7f` 等に保存）の識別子で、
+現行 `Agent/Plan.md` は段階も凡例も持たない作業規程へ正規化済み（§1 恒久規程:
+内部計画番号・内部段階名を文書・コードに残さない）。よって本次は再実装ではなく
+**過去作業の最終再検証**として実施し、記録を本節と verification.md §8 に残す
+（Plan.md の構造は変更しない）。旧計画の完了チェックリストは git 履歴から復元して照合した。
+
+### 9.1 fuzz-long run 2 の一次事実（GitHub API 実測 — 依頼の前提の訂正）
+
+- **run 2 = `36114455354`（2026-09-25、head `4cce777`）は「全 5 ターゲット成功」ではなかった**。
+  5 ターゲット中 4 緑、`blob_decompress` が libFuzzer OOM（used 4097 MB / rss_limit 4096 MB、
+  exit 71）で 11:40:19Z に失敗。run 全体は 11:44:31Z（≈11:45 UTC）に完了。
+  依頼文の「run 2 全 5 ターゲット成功確認（~11:45 UTC）」は事実と異なるため、ここに訂正を記録する。
+- 真因はハーネス `threads=1` の per-exec rayon プール churn（OS スレッドの生成/破棄ごとに
+  ASan メタデータ ~35 B/exec が累積。live heap ~25 MB のまま RSS 線形増）。メモリ安全バグではない。
+  修正 = プールキャッシュ化（`de1a153`。現行 `codec.rs` の `CUSTOM_POOLS` +
+  回帰テスト `explicit_thread_counts_reuse_cached_pools`）+ ASan アロケータ調整
+  （`ASAN_OPTIONS=quarantine_size_mb=32:release_to_os_interval_ms=200`、fuzz-long.yml）。
+- **run 3 = `36148521214`（head `de1a153`）で全 5 ターゲット 3h SUCCESS**（14:35→17:36Z。
+  旧計画 §9 の記録: blob_decompress 1.9 億 execs・peak RSS 164 MB・クラッシュ 0）+ l2-full 緑。
+  API の job 一覧（6 job 全 success）で旧計画の記録と一致することを再確認した。
+- 以降の fuzz-long は **#4〜#20 すべて success**（最新 #20 = 2026-12-06、main `c38acc9`、
+  7 ターゲット ×3h）。現行 `native/crates/znn-codec/fuzz/fuzz_targets/blob_decompress.rs` のヘッダコメントが
+  両 OOM run（`36088280583` / `36114455354`）の根因と修正を恒久記録として保持。
+
+### 9.2 過去作業（BENCH §7 / §8 系譜）の現行ツリー再検証
+
+旧計画の完了チェックリスト（git 履歴 `a771f7f`）の全実装マーカーが現行ツリーに存在することを機械確認:
+
+- **safetensors 圧縮/解凍パイプライン**: `safetensors_io.rs`（AtomicWriter = .tmp → fsync →
+  rename → 親ディレクトリ fsync、ENOSPC 処理）、完全性キー 3 種
+  （`znn_neo_src_sha256` / `znn_neo_exact` / `znn_neo_src_meta_absent`）、
+  H_max ヘッダー予約の単一書き込みパス（`hmax_slack<0` フォールバック）、paranoid
+  （`MM_ZNN_PARANOID` / `ModelManager.ZipNN.Paranoid`、既定 OFF）、起動時クリーンアップ
+  （`.tmp` 15 分年齢ガード `_STRAY_TMP_MIN_AGE_S=900`、`.corrupt` は削除せず報告）、
+  ジョブ API（api_version **6** — 2→3→4→5→6 と進化、ローダー範囲 [6,6] 同期）。
+- **デルタ圧縮 + バッチプリミティブ**: `delta.rs`（両側 mmap + 1 MiB ストリーミング XOR +
+  公式 streaming コンテナ連鎖、`ftSha256` インライン検証、`decode_delta` の method ゲート撤去）、
+  verify=false の honest-skip（2026-09-26 第 2 独立セッションの match 腕修正が現行も維持 —
+  `delta/tests.rs::verify_off_skips_the_recorded_sha_with_an_honest_warning`）、
+  SEGFAULT クラス（total%256KiB∈{1,2,3}）の三層回帰
+  （`delta/tests.rs::segfault_class_totals_roundtrip` /
+  `tests/test_delta.py::test_delta_segfault_class_totals_roundtrip_native` / BENCH §8.2 証跡）、
+  `walk_models` / `move_with_sidecars`（GIL 解放テスト `test_walk_models_releases_the_gil` 付き）、
+  エラー文言逐語互換テスト、公式相互運用 D セクション（双方向）。
+- **全ゲート再実行が緑**（実測値は verification.md §8）: pytest 594 / znn-codec 210 /
+  mm-core 5 / L5 GATE PASS（pip zipnn 0.5.4 実 against、D セクション双方向含む）/
+  render-bench `--cross-check` PASS（rustJsTreeIdentical: true）/
+  release ビルド 4,130,096 B ≤ 5 MiB + api 6 ハンドシェーク。
+- 旧計画時点で「参照機再計測待ち」だった K2/K3 は 2026-11-27 のユーザー回答で完了確認済み
+  （BENCH §7.1 に記録済み・結果値はリポジトリ未転記）。実 UI 手動 QA は verification.md §5 の
+  ユーザー側残件として引き続き有効。
+
+### 9.3 README の節配置誤り修正（4 言語・精読で発見）
+
+`954c674` が追加した「バージョンを指定した再ダウンロード」節が **「削除された機能」節の下**に
+配置されていた（内容は追加機能の現行説明。「元版からの変更点」冒頭の削除 4 項目
+〔PrimeVue・バッチスキャン・copy-node・UI パフォーマンスマーク〕に本機能は含まれず、
+USAGE は現行機能として文書化、MEMO §3.2 も追加として記録）。
+→ 本文を一字一句変えずに Features の「モデル情報とメンテナンス」直後の `<details>` ブロックへ
+移動（見出し → summary 化のみ）。4 言語で「削除行 == 追加行（ラッパー除く）」の機械照合が一致、
+Prettier 緑。アンカー `removed-feature` への被リンクは無し（grep 実測）。
+
+### 9.4 Actions と残件
+
+- **新規 Actions 設定は不要**（§8.7 の結論は不変）。dev tip `8d7aba6` の push 実走:
+  CI #590 / native #506（26 job 全 success、publish-bin は main 限定 skip・pgo-measure は設計どおり skip）/
+  Security #280 すべて success（API 実測）。Security #279（`2f72460`）の osv 失敗は
+  §8.5 の serde_json 1.0.157 更新（`8d7aba6`）で解消済み。
+- `delete_branch_on_merge=true` は API 実測でなお有効（ユーザー専任の決定事項、§8.7）。
+  dev→main の UI マージ毎に dev が自動削除されるため、off を推奨（本次も変更しない）。
+- web-bundle の `pyproject.toml` トリガー（§8.1）の main 初実走はユーザーのマージ後（変更なし）。
+- 本次の変更は README×4（節移動）+ 本節 + verification.md §8 のみ。Rust ソース・
+  `native/bin/`・`web/`・`src/`・ワークフローは無変更（Vite 再生成の差分は
+  `web/version.yaml` の build_time のみ → 規程どおり復元）。
+- §8 の記録 prose に旧段階名の表記が 3 箇所残る（§8.4 の「残留 0」主張と同節 prose が
+  不整合）。**歴史記録の叙述であり、コード・Actions の計画識別子ではないため不改変**
+  （過去記録の書き換えは誤修正リスク — §8.6 と同じ「修正しない」判断の記録）。
+  正規化する場合は履歴記録の改変であることを明示して別途実施すること。
+
+## 10. 並行セッション統合と追加修正（2026-12-08 夜・dev tip `ab101ba` 起点）
+
+本セッションは §9 の再検証セッションと**並行して走っていた**（同一の依頼テンプレート・
+同一サンドボックス規格）。push 時に remote dev の `ab101ba`（§9 の記録を含む）を検知し、
+自前のローカルコミット（README 節移動の重複実装 + 下記独自修正）を放棄して
+`ab101ba` 上へ**独自修正のみを再適用**した（節移動・アンカー配置は §9.3 の
+判断をそのまま尊重。重複・再変更はしない）。本節はその統合記録。
+
+### 10.1 最終確認の補足実測（§9 と独立に実行した突合）
+
+- ローカル全ゲート再実行（CI 同一版: Node 26.10.0 / pnpm 12.8.1 / ruff 0.17.5 /
+  rustc 1.100.1）: pytest **594 passed** / mypy 16 files / vue-tsc・ESLint・
+  Stylelint・Prettier / depcruise 140 modules・427 deps 0 violations /
+  fallow dead+dupes exit 0 / vite build 差分 build_time のみ（復元）/
+  render-bench `--cross-check` **gates PASS**（`rustJsTreeIdentical: true`）/
+  cargo fmt・check・clippy `-D warnings` 0 件・`cargo test -p znn-codec` 206+4 緑。
+  §9.2 の実測と一致（独立再実行による突合）。
+- **code-scanning open 2 件（#188 / #189）の参照実測**: most_recent_instance は
+  いずれも `refs/heads/main`（`c38acc9`）。dev の lock は 1.0.157 修正済みで、
+  ユーザーの dev→main マージ後の main 再スキャンで自動クローズされる見込み
+  （§8.5 の main 側反映規程どおり。dev 側の残バグではない）。Dependabot open 0。
+- native #506 の artifact 4 件（bin-linux / bin-macos / bin-windows /
+  bin-windows-arm64 = 5 ターゲット × 2 flavour 10 本）を API で確認。
+- 「run 2」の historical 突合: native run #2 = `35869875819`（2026-09-23 13:50Z）も
+  **failure** であり、native 側の 5 ターゲット全成功は run #4 = `35871253562`
+  （`81854f5`・14:02–14:04Z・BENCH §5）。§9.1 の fuzz-long run 2 訂正と合わせ、
+  「run 2 = 全 5 ターゲット成功」という前提は native / fuzz-long のいずれの
+  解釈でも成立しない（全成功の実在 run は fuzz-long #3 と native #4）。
+
+### 10.2 本次の独自修正（`ab101ba` に無いもののみ）
+
+1. **zh-CN / zh-TW 導入文（`954c674` の編集残骸）**: 削除 4 項目を列挙しながら
+   「三样 / 三樣」（3 つ）としていたのを「四样 / 四樣」へ訂正、余分な「，、」を除去
+   （en/ja は four / 4 つで正確だったため無変更）。
+2. **モジュール数陳腐化**: `py/hf_endpoint.py`（`7c2ac0c`・2026-11-27）と
+   `py/readme.py`（`2fee57f`・2026-11-26）の追加で py/ は 16 → **18 モジュール**に
+   なっていたが README×4 の「16 modules」と構造ツリーが未同期。数を 18 へ訂正し
+   構造ツリーへ両モジュールを追加。**42 routes はデコレータ総数の実測
+   （get 24 / post 14 / put 2 / delete 2 = 42）でなお正確**ため無変更。
+3. **§8 履歴記録の正規化**: §9.4 の処方（「履歴記録の改変であることを明示して
+   別途実施」）に準拠し、旧段階名表記 3 箇所を意味保存の説明文へ置換する
+   **単独コミット**を実施（§9.4 の判断記録自体は不改変。原文は git 履歴 `2f72460` /
+   `ab101ba` に保存）。置換後の追跡ファイル全体で旧段階名・計画番号の機械走査
+   一致 0 を実測（教訓: 識別子除去の走査は**その記録を書く文書自身**も含める —
+   本 §10 の初版草案も引用リテラルで同じ罠を踏み、コミット前に修正した）。
+
+### 10.3 Axum / utoipa 再実測プローブ（2026-12-08・質問回答の根拠）
+
+方法は 2026-11-05 の記録（git 履歴 `c8eb8ce:Agent/MEMO.md` §17）と同一:
+`native/Cargo.toml` と同一 release プロファイル（fat LTO・codegen-units=1・strip・
+panic=unwind）・cdylib・pyo3 **0.29.2**（extension-module + abi3-py312）基準・
+サーバ系は ephemeral port で**実 listen**（DCE 過小評価の回避）。現行版:
+axum **0.8.9** / utoipa **6.0.0** / utoipa-swagger-ui **10.0.2** / tokio 1.54.1 /
+tower-http **0.7.1**（`gzip` feature は `compression-gzip` へ改名済み）/
+reqwest 0.13.5。rustc 1.100.1。
+
+| プローブ                                    | サイズ（strip 後実測）  | Δ 基準                   | 一意 crates |
+| ------------------------------------------- | ----------------------- | ------------------------ | ----------- |
+| pyo3 基準                                   | 323,472 B               | —                        | 12          |
+| + utoipa（schemas 文書生成）                | 505,896 B               | +182,424 B（0.17 MiB）   | 25          |
+| + axum live（5 routes + 静的 + tower-http） | 1,675,448 B             | +1,351,976 B（1.29 MiB） | 76          |
+| swagger-ui 埋め込み                         | 5,769,648 B（5.50 MiB） | —                        | 64          |
+
+- 2026-11-05 記録（321,640 / 514,656 / 1,656,016 / 5,304,616 B）と同オーダーを再現。
+- **utoipa 6 の API 変更**: `ToSchema::schemas()` は**ネスト（nested）型のコレクタ**で、
+  自身のスキーマは `name()` + `PartialSchema::schema()` で得る（registry 実ソースで
+  確認）。初版プローブは空コレクタだったためスキーマ生成コードが DCE され
+  ~107 KB 過小評価していた → 実 API 準拠へ修正し**機能出力（schemas JSON のキー・
+  HTTP 200 応答）まで検証**（教訓: サイズプローブは機能出力の検証まで行って初めて
+  DCE 過小評価を排除できる）。
+- **予算算術（実測値）**: linux-x86_64 出荷 4,129,136 B + axum スタック 1,351,976 B
+  = **5,481,112 B > 本別ハードゲート 5,242,880 B**。Swagger UI 単体 5.50 MiB は
+  5 MiB 予算を単独で超過。10 本合計 43,766,408 B + ~13.5 MB ≈ 57 MB ≫ 40 MiB 目安。
+  **utoipa のみ（+0.17 MiB）は本別ゲート内**（4,311,560 B = 82.2 %）。
+- **アーキテクチャ一次再確認**（ComfyUI master `server.py` 1,620 行を当日取得）:
+  L296 単一 `web.Application(client_max_size=…, middlewares=…)` / L282–293
+  compress_body・CORS・origin-only（cross-site 403）・block_external・Manager
+  middleware / L1354 `self.app.add_routes(self.routes)` / L1547–1548 TLS
+  `load_cert_chain` / L1566 `web.TCPSite`。本リポジトリは `py/config.py` の
+  `routes = serverInstance.routes` で同 app に合流し、フロントは
+  `window.comfyAPI.api.api`（同一 origin クライアント）を使う。
+  reqwest 0.13.5 の `rustls` feature = `__rustls-aws-lc-rs` +
+  `rustls-platform-verifier`（crates.io sparse index 実測）= 「コンパイラ不要」
+  配布哲学との衝突記録（BENCH §10.5）は現行版でも有効。
+- 結論の要旨（詳細はチャット回答）: HTTP 全面置き換えはサイズゲート・配布哲学・
+  ComfyUI 単一 app 構造のいずれとも衝突し不整合。**utoipa をスキーマの正**とする
+  部分導入は整合する。2026-09-27 のユーザー決定（reqwest / axum / utoipa 不採用・
+  BENCH §10.5）は記録済み決定として有効で、本次実測はその再確認材料。
+
+### 10.4 残件（§9.4 を継承・ユーザー専任）
+
+- dev→main マージ後の確認: main 再スキャンでの code-scanning #188 / #189 クローズ、
+  publish-bin の 1.0.157 入りバイナリ再ビルド、web-bundle の `pyproject.toml`
+  起点初回実走（§8.8）。
+- `delete_branch_on_merge = true` の扱い（§8.7・ユーザー決定）。
+- 本次 push（`a1685a8` / `df7b23b` + 本記録）の CI 結果確認は次ターン（ユーザー指示どおり）。
+
+## 11. ツールチェーン系統の厳密再精査（2026-12-09・dev tip `de51e9b` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（アップロード preflight ハッシュ、
+プレビュー WebP パイプライン、プレビュー取得の aiohttp 化、CI ツールチェーン固定、
+設定ファイル統合、Actions/依存設定の見直し）を現行ツリーで再精査した。README×4・
+`Agent/*`・ワークフロー 7 本・dependabot 設定・`py/` の当該接合部・Rust の webp 系統を
+精読し、変異プローブ（Python 16 件）でテスト網の捕捉力を実測した。出荷バイナリ 10 本・
+`web/` バンドル（再生成照合は差分 build_time のみで復元）・`src/` 前端ソースは不変更。
+
+### 11.1 実装修正（機能バグ・捕捉済みの結線不良）
+
+1. **`py/utils.py::_resolve_local_preview` の realpath containment 欠落** —
+   `/model-manager/preview/<type>/<index>/...` 文字列は信頼できない入力源から届く
+   （ダウンロード完了経路は HUB ページのデータ、エディタ経路は POST body）。`..` を
+   通すとモデルフォルダ外の任意読み取りが成立し、プレビュー経由で取り出せた
+   （検証済み: `.../0/../private.png` が解決できていた）。同じ URL 形のライブ
+   ルート `py/information.py::read_model_preview` と `get_full_path` は既に
+   realpath ガードを持っており、この局所読み取りだけが鏡像の穴だった。修正は同型の
+   ガード追加のみ（フォルダ内の正当な往復 URL の挙動は不変）。回帰テスト 3 件
+   （直接解決 ×2・エディタ接合 ×1）を新設し、ガード除去変異が赤くなることを実測。
+2. **`run_hub_upload` の preflight 段が失敗を握りつぶしていた** — アップロード preflight の段分離で
+   最初の `ensure()`（リポジトリ存在確認/作成）と `getsize` がネットワーク段に入ったが、
+   その await は `_transfer` の try/except の外にあり、トークン失効・不正名前空間・
+   rate limit は「WebSocket イベントなし・タスク running のまま永久ハング」となって
+   いた（旧 preflight 一体形からの既往の穴。今回は分離後の接合部として修正）。
+   転送段と同一のエラー契約（status=error・`hf_upload_error`・ Forget・re-raise）へ
+   統一し、回帰テスト 1 件を新設（ガード除去変異 CAUGHT 実測）。
+3. **fuzz ワークスペースの lock が出荷ビルドから 17 クレート漂移** —
+   `native/crates/znn-codec/fuzz/` は専用ワークスペース root + 専用 Cargo.lock（git 管理）で、
+   dependabot の cargo entry は `/native` しか見ていなかった。実測 drift:
+   zenwebp 0.4.4（出荷は 0.4.6 — PR #100 `73daeb8` の bump が fuzz lock に届かず）、
+   serde_json 1.0.151（出荷は 1.0.157 — RUSTSEC-2026-0649/0650 の修正版が fuzz 側に
+   未達）、pyo3 0.29.2→0.29.3、notify/memmap2/ignore/crc32fast/sha2/zerocopy 他。
+   つまり常設 fuzz ゲートは出荷物と違う decoder をファジングしていた。`cargo update
+--precise` で共有 130 クレートを全件一致へ再解決（`cargo metadata` 緑）、
+   恒久テスト `tests/test_distribution.py::test_fuzz_lock_matches_the_workspace_lock`
+   を新設（lock 改変変異 CAUGHT 実測）、dependabot に cargo directory
+   `/native/crates/znn-codec/fuzz`（既存と同一の schedule・7 日 cooldown・prefix
+   deps(native-fuzz)）を追加 — **本次唯一の Actions/依存設定追加**。
+
+### 11.2 設定・記述の同期（実コード不変のところ）
+
+4. **mypy `files` が 16/18** — `py/hf_endpoint.py`・`py/readme.py` を `[tool.mypy].files`
+   へ追加（両ファイルは既存設定で green 実測 → 18 ソースファイル 0 件）。
+   「後から増えたモジュールが設定から漏れて型検査が静かに弱まる」穴は
+   `test_fuzz...` と同じ失敗防止として新設 `test_mypy_files_covers_every_backend_module`
+   （py/ glob と files の集合等値）で機械固定。
+5. **`native/NOTICE` の zenwebp 版数主張** — 「0.4.4 = crates.io max_stable」は現実に
+   合わない（crates.io API 一次確認 2026-12-09: **0.4.6** = max_stable/newest、0.4.5 は
+   yanked 依然真、0.4.6 published 2026-10-24）。lock の解決版と宣言 floor（0.4.4、
+   caret 範囲内なので宣言は変更せず）を区別して記述へ反映。
+6. **README×4 の Stylelint 17 → 18** — package.json は 40a86d8（2026-11-16 dependabot）で
+   stylelint 18.0.0 固定済みだった。badge + 本文 3 箇所 × 4 言語 = 16 箇所を同期
+   （実測 gate: Stylelint 18.0.0・Node 26.10.0 で lint:css 緑）。
+7. **`Agent/MEMO.md` 冒頭の environment-report-2.md 死リンク**（2e79a87 で削除済み）を
+   除去し git 履歴参照へ。リポジトリ全 markdown の相対リンク機械走査で他 0 件。
+8. **Rust コメントの実態合わせ** — `znn-codec/src/webp.rs` と `mm-core/src/webp.rs` の
+   「失敗したら呼び出し側は PIL 経路へフォールバック」はプリビルド配布（MM_NATIVE 撤去）
+   の事実と逆。実際の契約（historical RuntimeError 文言へマップ → ダウンロード完了経路は
+   warn+skip、エディタ経路は surface）へ訂正。`tests/test_http.py::_webp_bytes` の
+   docstring の PIL re-encode 記述も同型に訂正。
+
+### 11.3 テストの甘さ（変異実測で判明した穴 → 充填）
+
+変異プローブ 16 件のうち **SURVIVED 5 件**（→すべて CAUGHT へ充填・再実測）:
+
+| 変異                                        | 充填                                                                                                                                                                         |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| still 経路の ICC を encode 呼びで消す（P6） | `test_still_preview_keeps_the_icc_profile` — ICCP チャンクをバイト照合。呼び箇所と icc 由来（PIL 分岐/webp_decode 分岐）の両変異を CAUGHT 再実測                             |
+| hash 段の cpu/io プール差し替え（P4）       | `test_run_hub_upload_keeps_hash_on_the_cpu_pool_and_net_on_the_io_pool` — executor レコーダで各クロージャの提出先を固定（HF/dedup・HF/go・ModelScope 型 cosmetic の 3 系統） |
+| PREVIEW_TIMEOUT を (15, 12) へ（P13）       | `test_preview_timeout_stays_the_historical_budget` — 定数・fetch_preview の既定引数・aiohttp マッピング（total=None）の 3 点                                                 |
+| blob/data タプルから data: を消す（P11）    | `test_save_model_preview_skips_data_urls` — fetch 不実行 + browser-local 文言（invalid-URL 文言への退化も弾く）                                                              |
+| （上記 11.1/11.2 の各修正）                 | 修正ごとに回帰テストを同コミットで追加・変異 CAUGHT 実測                                                                                                                     |
+
+`git checkout -- py/utils.py` を含む変異スクリプトが未コミットの修正を巻き戻す事故を
+1 件検出し（記録: プロbes の復元は cp ベースに統一 — 実測で再導入し漏れなしを確認）。
+
+### 11.4 テスト台本の作業ツリー汚染
+
+`tests/test_build_native_script.py` は build-native.sh を `cwd=REPO_ROOT` で実走し、
+Windows ビルド路が maturin スタブ失敗の**前**に `native/bin/<tag>` を mkdir するため、
+成果物なしモードでは空の `windows-x86_64/windows-arm64/windows-arm64t` が作業ツリーに
+残る（git は空ディレクトリを追わないので無害に見え、後の loader 検査を欺き得る）。
+autouse フィクスチャで「このテストが作った空ディレクトリだけ」を回収するよう修正し、
+`native/bin` を退けた実走で NO_LEAK を実測。
+
+### 11.5 精査して「修正しない」と判断した箇所（誤修正防止）
+
+- **GIF に NETSCAPE ループ拡張が無い場合 → loop 0（無限）** — PIL 自身の
+  GIF→WebP 変換 `WebPImagePlugin._save_all` が `encoderinfo.get("loop", 0)` で同じ
+  マッピング（一次確認: loop=None 保存で info に loop キー無し → 現行コードは 0）。
+  「一度だけ再生」への厳密化は PIL 参照挙動と diverge するため不採用。
+- **GIF duration=0 → 100 ms** — 0 は「可能な限り速く」の慣用で、そのままでは 1 ms
+  クラップの暴走。100 ms はコード明記の既知の設計選択（zenwebp 側 clamp と二重で安全）。
+- **`decode_animation` の RGB 正規化分岐** — zenwebp 0.4.6 の実測では不透明アニメでも
+  frames は 4 B/px（分岐は防御的冗長）。削除は等価変異の類のため追ピンしない。
+- **`ensure()` 失敗の同期 return ルート（HTTP ハンドラ）** は従来どおり同期エラーで
+  返る（`start_upload` の try/直 re-raise）— 11.1-2 の修正はタスク起動**後**の経路のみ。
+- **ANMF/ANIM コンテナレイアウト** — zenwebp の出力は PIL/libwebp の出力と同バイト
+  （duration は payload[12:15]・ANIM loop は payload[4:6] を実測一致。PIL 側も zenwebp
+  の出力を正しくデコード）で、`LoopCount::from(0)=Forever` も zenwebp 0.4.6 ソースで
+  一次確認。テストのパーサは妥当。
+- **ci.yml の `requests` 明示インストール** — modelscope_hub の推移依存として実体は
+  常駐。削除は不要な挙動変更になるため不変。
+- **fallow informational notes**（entry pattern / ignoreDependencies / ignorePatterns の
+  「今は効いていない」注記）— exit 0 の現状維持。設定削除は将来の glob 変更時の
+  保険を外すため本次では行わない。
+
+### 11.6 GitHub Actions のセッティング
+
+- **追加は dependabot の cargo entry（/native/crates/znn-codec/fuzz）のみ**（§11.1-3）。
+  ワークフロー 7 本・トリガー・ジョブ構成・permissions は不変更。dev push は既存の
+  `push: branches: [main, dev]` で CI / native / Security が自動起動するため、
+  実行セッティングは不要。zizmor 1.31.1（CI ピン）`--offline` は dependabot.yml を
+  含めて **No findings（16 ignored / 50 suppressed）** = baseline と同数、
+  actionlint 1.7.7 は既知の runner-label 5 件のみ（新規指摘なし）。
+- **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 — dev→main マージ毎に
+  dev が自動削除される。off を推奨）。実走結果の確認は次ターン（指示どおり）。
+
+## 12. ツールチェーン系統の独立再精査と dev tip の CI 赤解消（2026-12-10・dev tip `9a357b0` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（8 項目）を、
+§11 の修正コミット 3 件（`a2532bc` / `6756976` / `766a1fe`）を含む現行ツリーに対して
+独立再精査した。§11 の修正自体が未監査の最新コードだったため、その正当性検証
+（変異プローブ再実測）を主軸に、実コード・テスト・CI 実走結果の 3 面から確認した。
+出荷バイナリ 10 本・`web/` バンドル・`src/` 前端ソース・ワークフロー 7 本は無変更。
+
+### 12.1 本命（dev tip の CI 赤の根因）: 新設トラバーサルテストの Windows 非互換
+
+- **一次事実（GitHub API + ジョブログ実測）**: dev tip `9a357b0` の native run **#509
+  （48304378559）は failure**。26 job 中 Windows integration 3 セル
+  （windows-x86_64/3.12・windows-arm64/3.12・windows-arm64t/3.15t）の
+  「Integration tests (pytest)」段だけで、失敗テストは 3 セルとも同一の 1 件:
+  `tests/test_http.py::test_resolve_local_preview_refuses_traversal`
+  （`1 failed, 593 passed, 9 skipped`）。CI #593 / Security #283 は緑。
+  #508（`de51e9b`）の failure は macOS 2 job の **cancelled**（インフラ側・コード起因
+  ではない。#507 `ab101ba` は run 全体 cancelled）。§11 は「実行結果の確認は次ターン」
+  の規程でこの赤を未確認のままだった。
+- **根因**: `a2532bc` で追加された同テストの肯定側アサーションが
+  `_resolve_local_preview(...) == str(inside)`（pathlib の OS ネイティブ形式）だった。
+  実装の戻り値は `join_path()` 正規化（区切り `/` 固定 — ライブルート
+  `read_model_preview` と同じ形）なので、Windows では
+  `C:/...ok.webp` != `C:\...ok.webp` で必ず落ちる。**実装は正しく、テストだけが
+  非移植**（Linux/macOS のローカル実行では構造的に検出できないクラス）。
+- **修正**: 比較を生産側の正規化そのもの（`utils.join_path(str(checkpoints), "ok.webp")`）
+  へ変更し、加えて `os.path.isfile(resolved)` で実在まで確認。トラバーサル拒否の
+  2 アサーション（`is None`）はプラットフォーム非依存のため不変。
+  Windows での等式は構成上成立（同一の join_path 呼び出し）で、同セルの
+  `test_save_model_preview_local_branch_reads_the_stored_file`（同じ
+  `_resolve_local_preview` を Windows で実行し #509 で green）が実装側の
+  Windows 動作を実証済み。
+- **教訓**: 新規テストの追加時は、パス等値アサーションを
+  「str(Path) との直接比較」ではなく生産側の正規化関数経由で行うこと。
+  Windows integration セルはフル pytest を走らせるので、この種の非移植は
+  dev push 後に必ず露呈する（ローカル Linux では絶対に見えない）。
+
+### 12.2 実装修正（リソース枯渇ガードの穴）: アニメ GIF 脚の無制限フレーム物化
+
+- `py/utils.py::_encode_preview_webp_native` はアニメ入力の全フレームを RGBA で
+  Python 側に物化してから native encode へ渡す。**WebP アニメ脚は native 側で
+  上限済み**（一次確認: zenwebp 0.4.6 `Limits::default()` = max_memory **1 GiB**
+  （`decode_all` の retained 合計チェック、#78 修正）・max_frame_count 10,000・
+  max_total_pixels 100 Mpx・max_file_size 100 MB。znn-codec `guard_canvas` は
+  64 Mpx/辺 16384 でさらに厳しい）。ところが **PIL が歩く GIF/APNG 脚には
+  総量上限が無く**、`n_frames × w × h × 4` バイトを無制限にリストへ積む
+  （PIL の decompression bomb 検査は 1 フレーム ~178 Mpx 警告/~357 Mpx エラー
+  のみで、フレーム数は不問）。数 MB の高圧縮アニメ GIF が数 GiB の RGBA へ
+  展開して ComfyUI プロセスごと OOM させ得る — プレビュー取得自体が無上限
+  （requests parity の既知設計）なのに対し、**圧縮後サイズからの増幅
+  （~1600 倍）が zenwebp 導入で新規に生じた部分**であり、webp.rs 自身の設計目標
+  「唯一の soundness 面はリソース枯渇 — 全入口で割当前に寸法を検証」に
+  反する穴だった。
+- **修正**: 物化前の `_guard_animation_budget()` 新設 — 1 フレーム
+  **64 Mpx**（webp.rs `MAX_PIXELS` の鏡像）× 全フレーム RGBA 合計 **1 GiB**
+  （zenwebp `Limits::default().max_memory` の鏡像）を超えたら ValueError →
+  呼び出し側の historical「Unsupported or corrupt preview image」RuntimeError
+  契約へ合流（ダウンロード完了経路は warn+skip、エディタ経路は surface —
+  他の decode 不能入力と同一扱い）。両脚（GIF/APNG・WebP）の分岐前、
+  `Image.open` のヘッダ情報（`image.size` / `n_frames`）だけで判定するため
+  1 バイトも物化せずに拒否できる。境界意味論は native と同一（`>` 拒否・`==` 通過）。
+  正当なプレビュー（Civitai 実物は ~1000 px 級）は 1 GiB = 1080p フレーム約 123 枚
+  = 余裕を持って影響ゼロ。
+- **恒久テスト 2 件**（tests/test_webp.py）:
+  予算定数を monkeypatch で縮小し実 GIF/WebP で両分岐×両脚の拒否＋ファイル
+  非生成＋復元後の正常エンコードを固定する実行為テストと、
+  **webp.rs の `MAX_PIXELS` をソースから機械抽出して Python 定数との等値を
+  固定する鏡像テスト**（zenwebp 側 1 GiB は registry ソースのため値固定＋
+  出典コメント）。ガード呼び出し除去・定数ドリフト・分岐削除の変異 3 種とも
+  CAUGHT を実測。
+
+### 12.3 テストの甘さ（変異実測）: 転送段エラー契約が未固定だった
+
+§11 修正（preflight 段のエラー契約）の捕捉力を独立再実測した結果、
+preflight 側は新テストで CAUGHT された一方、**その雛形である転送段
+（`_transfer` の try/except: status=error → `hf_upload_error` → Forget → re-raise）
+を除去する変異が全緑で生存**した（実測: tests/test_upload.py 11 passed）。
+契約は preflight テストの docstring が「転送段と同一」と参照するだけで、
+どこにも固定されていなかった。充填:
+`test_run_hub_upload_surfaces_a_failing_transfer` — イベント・エラー文言・
+Forget に加え、**`hf_upload_error` 発火時点の bookkeeping status が "error"
+であること**（＝イベント前反転の順序）と `hf_upload_complete` 非送信まで固定。
+再実測で当該変異＋「status 反転だけ落とす」変異の両方が CAUGHT。
+
+### 12.4 記述同期（§11.2-8 の同型漏れ 3 箇所）
+
+「失敗時は PIL 経路へフォールバック」の旧実記述（MM_NATIVE 撤去で事実と逆）は
+§11.2-8 が webp.rs ×2 と test_http.py docstring を訂正済みだったが、同型が
+3 箇所残存: `py/native.py` の api_version 6 注釈・`native/crates/mm-core/src/lib.rs`
+の `API_VERSION` doc コメント・`py/utils.py::_write_preview_content_async` docstring
+（「PIL re-encode」）。実契約（単一エンコード経路・historical RuntimeError マップ）
+へ訂正した（コメントのみ・挙動不変。lib.rs は doc コメント変更のため成果物への
+影響なし — dev では publish せず、main の publish-bin が次回再ビルドで吸収）。
+リポジトリ全体の機械走査で残存 0（README の「PIL re-encode」は元リポジトリとの
+比較表＝正しい記述、test_webp.py の「PIL fallback is gone」も正しい否定文）。
+
+### 12.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **`fetch_preview` の body 無上限**: requests 時代の挙動 parity として文書化
+  済みの既存設計（http_client.py モジュール docstring）。12.2 の修正は
+  「取得後の増幅」を塞ぐもので、取得自体の上限化は parity 契約の変更になる
+  ため行わない（avatar 経路には `fetch_bytes_capped` が既にある）。
+- **dependabot の native と fuzz の 2 cargo entry が共有クレートを別 PR で
+  違う版へ上げ得る件**: 等値テスト（§11.1-3）が PR を赤くして同時マージを
+  強制する — これは「fail-safe」として設計どおり（dependabot.yml のコメントに
+  明記済み）。cooldown 7 日で頻度も低い。変更しない。
+- **`save_model_preview` の未使用 `platform` 引数**: 歴史的経路の残骸だが
+  署名変更は呼び出し側 3 経路の無用な churn。実害ゼロのため触らない。
+- **`_sniff_kind` が AVI/WMV/FLV の magic を知らない件**: content-type が
+  video/* なら sniff に到達しない。無印 octet-stream の AVI 拒否は
+  zenwebp 導入以前からの既存挙動で、プレビュー実態（webm/mp4/gif/webp/png/jpg）を
+  カバー済み。拡張は誤修正リスクの方が大きい。
+- **`uv lock --check` のローカル失敗**: 今回のサンドボックスは aliyun PyPI
+  ミラー既定＋uv 0.12.10（lock revision 5 を書いた版より古い）のため、
+  committed lock（pypi.org URL・revision 5）が「要更新」と誤報される。
+  実依存は pyproject と一致（ruff 0.17.5・mypy 2.4.1・filelock 4.3.0 ほか
+  全点照合）。CI は `uv pip install --system -r requirements.txt` 経路で
+  uv.lock を使わず、開発手順の `uv sync --frozen` は revision 5 を読める
+  （実測成功）。**ミラー環境での `uv lock` / `uv lock --check` は lock を
+  汚すため実行禁止**（今回 `uv lock` を誤走させて即时復元した — cp バック
+  アップがあったため無被害。§11.3 の教訓の再確認）。
+- **テスト出力表示の data: URI 置換（環境側の罠）**: 本サンドボックスの
+  ツール出力レンダラはファイル内容中の `data:image/...;base64,...` を
+  プラットフォームの署名付き artifact URL（STS トークン付き）へ置換して
+  表示する。`test_save_model_preview_skips_data_urls` に「クレデンシャル付き
+  実 URL がコミットされた」ように見えたが、**実バイトは
+  `"data:image/png;base64,AAAA"`（hex 実測 76 バイト行）でクリーン**。
+  gitleaks/OSV とも無関係。以後この環境では data: URI を含む行の判定に
+  grep 件数/hex/byte 長を使い、表示テキストを鵜呑みにしないこと。
+
+### 12.6 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7・§9.4・§11.6 と同一結論を再確認）。
+ci / native / security の 3 ワークフローは `push: branches: [main, dev]` で
+本次の dev push を自動受信、web-bundle は main 限定（意図どおり）。
+本次の変更は py/ 2 ファイル・native doc コメント 1・テスト 3 のみで、
+ワークフロー・トリガー・permissions・依存設定は不変（zizmor 再走査不要）。
+action ピン 11 本（checkout v7.0.1 / setup-node v7.1.0 / setup-python v7.1.0 /
+upload-artifact v7.0.2 / download-artifact v8.0.2 / setup-uv v10.3.3 /
+pnpm-action v6.1.1 / rust-cache v2.9.3 / gitleaks v3.0.0 / zizmor-action
+v0.8.1 / osv-scanner v2.7.1）の SHA↔タグ対応を GitHub API で全件再検証 →
+11/11 一致（dtolnay/rust-toolchain の floating は方針どおり・zizmor.yml 記録済み）。
+`delete_branch_on_merge = true` の扱いは引き続きユーザー専任の決定事項（§8.7）。
+
+### 12.7 残件（次ターンの実走確認対象）
+
+- 本次 push での CI / native / Security 緑（特に native #510+ の Windows
+  integration 3 セル — 12.1 の修正の直接検証になる）。
+- main マージ後の web-bundle `pyproject.toml` 起点初実走（§8.8 から継承）。
+- code-scanning #188 / #189 の main 再スキャンでのクローズ（§10.4 から継承）。
+
+## 13. ツールチェーン系統 第 2 厳密精査（2026-12-10・dev tip `9a357b0` 起点）
+
+§11（2026-12-09）に続く**第 2 パス**。本セッションは §12 の再精査セッションと
+**並行して走っていた**（同一の依頼テンプレート・同一の dev tip `9a357b0` 起点）。
+push 時に remote dev の `c8ed6d6`（§12 の記録と実装修正を含む）を検知し、自前の
+3 コミットをその上へ rebase して**両セッションの修正を統合**した（§13.10）。
+旧計画書（git 履歴 `a771f7f:Agent/Plan.md` §6.2 の
+「ツールチェーン現代化・設定統合」段階 = アップロード preflight ハッシュの native 化／
+Node 26 化／Ruff 更新／uv 導入（開発・CI 層限定）／mypy 設定の pyproject 統合／
+設定ファイル全面見直し／zenwebp によるプレビュー WebP 刷新／`py/utils.py` の残り
+requests 2 箇所の aiohttp 化 — の 8 項目）を全文精読し、README×4・`Agent/*`・ワークフロー 7 本・
+dependabot / zizmor / gitleaks / osv-scanner の各設定・`py/` の当該接合部・Rust の webp 系統を
+再精査した。**変異プローブ 42 件**でテスト網の捕捉力を実測し、生存 20 件＋パターン不一致 3 件
+のうち **16 件を充填**（残る 7 件は等価変異／文書化された設計選択／調整定数として §13.6 に記録）。
+出荷バイナリ 10 本・`web/` バンドル（再生成差分は `build_time` のみ → 復元）・ワークフロー 7 本・
+Rust ソースは無変更。`src/` はコメント 1 箇所のみ（バンドルはバイト同一を実測）。
+
+### 13.1 実装修正（機能バグ）
+
+1. **APNG のループ回数が WebP コンテナの表現域を超えるとプレビュー全体が失われていた** —
+   `py/utils.py::_encode_preview_webp_native`。アニメ PNG の再生回数 `acTL.num_plays` は **u32** で、
+   PIL はそれを `info["loop"]` にそのまま載せる（実測: `loop=70000` の APNG を書いて読むと 70000 が
+   返る）。一方 WebP の ANIM チャンクは **u16** なので、`mm.webp_encode_animation(..., loop, ...)` の
+   PyO3 境界で `OverflowError: number too large to fit in target type` になり、呼び出し側の
+   historical wording（`Unsupported or corrupt preview image (image/png): ...`）に包まれて
+   **ダウンロード完了経路では warn+skip（プレビュー消失）・エディタ経路ではユーザー可见エラー**に
+   なっていた。GIF の Netscape loop は元々 u16、WebP 入力側は native デコーダが u16 を返すため
+   **APNG だけが踏める**（`.png` は `PREVIEW_EXTENSIONS` の成員なので到達可能）。
+   修正は 0..=65535 へのクランプのみ（65535 = WebP が表現できる最大の有限回数、0 = 双方で「無限」）。
+   域内の値は完全に不変であることを回帰テストで固定（0 / 3 / 65535 はそのまま、65536 / 70000 /
+   0xFFFFFFFF は 65535）。クランプ除去変異・`loop = 0` 固定変異とも CAUGHT を実測。
+
+### 13.2 fuzz ゲートの実効性（本命の結線不良）: `webp_decode` だけコミット済みシードコーパスが 0 だった
+
+- zenwebp 採用の**前提条件**は「敵対的 WebP バイト列 → zenwebp デコード経路の L3 fuzz 新ターゲット
+  （fuzz-smoke 60 s / CI 常設 + fuzz-long で長時間バジェット）」だった。ターゲット本体
+  （`fuzz_targets/webp_decode.rs`）・`[[bin]]` 宣言・native.yml の smoke ループ・fuzz-long の
+  matrix は 4 者とも 7 ターゲットで一致していたが、**`fuzz/corpus/webp_decode/` が存在しなかった**
+  （実測: 他の 6 ターゲットは 6〜125 シードをコミット済み。`.gitignore` も「regression seeds are
+  copied into corpus/ and committed」と明記）。
+- **なぜ実効性を失うか（一次推論の根拠）**: どの `cargo fuzz run` にも `-dict=` が渡されておらず
+  （両ワークフローを実査）、空コーパスから始めた libFuzzer は 12 バイトの `RIFF<size>WEBP` 前付けを
+  偶然に合成できて初めてビットストリーム デコーダに到達する。マジック不一致は
+  `ImageInfo::from_webp` が即 Err を返すため**カバレッジ勾配が無く**、変異がそこへ誘導されない
+  （2^-64 の偶然頼み）。つまり 60 s smoke（3 h バジェットでも）が踏むのはヘッダ拒否路だけで、
+  採用前提が名指しした「デコード経路」は一度も走らない。
+- **対応**: シード 18 本（計 12,860 B）を新設。**2 つの独立な生産者**から作った —
+  (a) PIL/libwebp（実 CDN プレビューが実際に運ぶバイト、かつ被検体と別実装）: lossy VP8 /
+  lossless VP8L / alpha / ICC 付き / 3 フレーム アニメ、(b) 本リポジトリ自身の zenwebp エンコーダ
+  （拡張が実際に書き出すバイト）: lossy / lossless / ICC 付き / アニメ 2 種 / 1×1 境界。
+  加えて**敵対的変異** 7 本（ペイロード途中切り詰め・ヘッダのみ・RIFF サイズ過大／過小申告・
+  ANMF 途中切断・ビットストリーム反転・canvas 上限超を主張する VP8X）。
+  有効性を実測で確認: 18 本のうち **13 本が `decode_still` Ok・3 本が `decode_animation` Ok** に
+  到達（PIL も同一にデコード）、残り 5 本は拒否路を踏む。副産物の差分発見: RIFF サイズを
+  過大／過小に偽った 2 本は **zenwebp は Ok・PIL は Err**（デコーダ間の寛容度の差 = ファジングの
+  対象として有望）。
+- **恒久ガード**: `tests/test_native_workflow_contract.py::
+test_every_fuzz_target_is_declared_seeded_and_fuzzed_by_both_fuzz_workflows` を新設。
+  「ディスク上の `fuzz_targets/*.rs`」=「`fuzz/Cargo.toml` の `[[bin]]`」=「native.yml smoke の
+  `for t in ...` ループ」=「fuzz-long.yml の `matrix.target`」の 4 者集合等値に加え、
+  **全ターゲットが空でないコミット済みコーパスを持つこと**を固定。発火確認 4 本
+  （コーパス退避／matrix から 1 本削除／smoke ループから 1 本削除／未宣言ターゲットの追加）
+  すべて CAUGHT を実測し、復元後に 30 passed。
+- **`.gitattributes`**: コーパスディレクトリを `binary` 宣言。シードは「バイト列そのものが入力」で、
+  git のテキスト自動判定はファイル単位（先頭 8 KB に NUL が無いシードは text 扱いになり得る）のため、
+  Windows チェックアウト（`core.autocrlf=true`）で CRLF 変換されると**黙って壊れた入力**になる。
+  既存 6 コーパスへの影響は `git add --renormalize .` で差分 0 を実測（追加シード 18 本も全て
+  先頭近くに NUL を持つことを確認済みだが、宣言はディレクトリ全体を保証する）。
+
+### 13.3 内部計画識別子の残留（恒久規程違反）と機械ガードの新設
+
+`Plan.md`（「内部の計画固有番号や作業段階の識別子は文書・コードに残さない」）と §1 の恒久規程に
+反する残留が**追跡ツリーに残っていた**。過去の除去作業（`a509eab`・§8.4・§10.2-3）は
+「大文字始まり＋空白＋数字」の段階名表記だけを探していたため、**識別子の別の綴り**が全て素通りした:
+
+- `tests/test_native_workflow_contract.py` のテスト関数名 1 本が小文字・空白なしの段階番号を
+  保持していた（`od -c` でバイト確認）。→ 配布テスト表の意味を保った自己完結名へ改名。
+- テスト docstring 4 箇所が計画の**項目番号**（大文字 T ＋数字）を引用していた
+  （`tests/test_http.py` ×3・`tests/test_upload.py` ×1）と、`Agent/MEMO.md` §11.1-2 の 1 箇所。
+  → いずれも「契約が何か」を言う自己完結表現へ置換（意味は不変）。
+- 廃止済み MEMO 節番号への**死んだ参照** 5 箇所（`tests/test_native_workflow_contract.py` の 3 と
+  `tests/test_build_native_script.py` の 1、および上記改名テストの docstring）。MEMO は §1–§11 に
+  改写済みで 20 番台以降の節は存在しない。→ 参照を実在の識別子（テスト関数名）または
+  「git 履歴」へ置換。`tests/` に残る `§` 参照は BENCH の実在節のみであることを再走査で確認。
+- **恒久ガード新設**: `tests/test_distribution.py::
+test_no_internal_plan_or_stage_identifiers_survive_in_the_tree`。`git ls-files` の全追跡
+  **テキスト**ファイル（`web/`・`native/bin/`・`assets/`・fuzz corpus/artifacts・生成 lockfile は
+  除外、UTF-8 デコード失敗は binary として skip）を 4 パターンで走査する:
+  段階番号（大文字小文字・区切り文字を問わず数字が続く形）／旧計画書 ID／廃止済み番号付き計画文書名／
+  計画の項目番号。**パターンは文字列断片から組み立て、このファイル自身が自己一致しない**ようにした
+  （§10.2-3 の教訓そのもの — 初版草案は 2 度ともコメント内の引用リテラルで自己一致し、
+  実測で検出して直した）。空ツリーで空振りしないよう `scanned > 200` の自己検査も入れる。
+  発火確認: 3 パターンそれぞれの植え込みで FAILED、除去後 passed を実測。
+
+### 13.4 テスト網の穴（変異実測 SURVIVED → 充填）
+
+初回実測で生存した 20 件＋パターン不一致 3 件のうち、**実穴 16 件**を充填して CAUGHT を再実測。
+
+| 変異                                                                 | 充填                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| プレビュー WebP の quality 80→55 / method 4→0（U1/U2）               | `test_preview_webp_encoder_settings_match_the_pil_defaults` — 定数だけでなく **native core のレコーダ**で「実際に渡る値」を固定（サイズ帯 parity ゲートは緩く、品質の黙殺的変更を全て通していた）                                                                                      |
+| GIF の duration 0 → 100 ms クランプ除去（U4）                        | `test_gif_frame_duration_zero_becomes_the_documented_100ms` — §11.5 が「既知の設計選択」と記録しながら未固定だった。ANMF バイト照合 [100,100,100]（実測: PIL は先頭フレームの duration を info に出さない）                                                                            |
+| `_is_webp` の WEBP fourcc 検査除去（U5）                             | `test_is_webp_requires_the_webp_fourcc` — RIFF は AVI/WAV と共有するコンテナ。デコーダ**ディスパッチ**なので誤判定は zenwebp への誤送金になる                                                                                                                                          |
+| ギャラリー縮小時の `remove_model_preview` 除去（U14）                | `test_write_resolved_previews_removes_the_slots_a_shrunk_gallery_leaves_behind` — **ユーザー可见の実害**: 3 枚を 1 枚に編集しても旧スロットが残り、カルーセルに出続ける。別拡張子の陈旧サイドカーも対象                                                                                |
+| スロット境界 `>` ↔ `>=`（U9）／`>=` ↔ `>`（U10）                     | `test_gallery_slot_boundaries_are_exact` — ちょうど 20 枚は合法・21 枚目は**削除前に**拒否（既存ギャラリー無傷）、寛容経路は IndexError ではなく "gallery exceeds" 警告                                                                                                                |
+| `_sniff_kind` の BMP マジック除去（U11）                             | `test_sniff_kind_recognises_every_documented_magic` — 8 マジック＋None の全表を固定（content-type が generic なときの唯一の判定）                                                                                                                                                      |
+| 動画 URL の拡張子抽出を無効化（U13）                                 | `test_video_preview_keeps_the_url_extension_when_the_content_type_is_generic` — `application/octet-stream` の `.webm` が `.mp4` で保存される退化                                                                                                                                       |
+| `fetch_bytes_capped` の上限比較を ×4 緩和（H9）                      | `test_fetch_bytes_capped_boundary_is_exact` — 既存テストは 108 B を 16 B 上限で試すだけで「ちょうど上限」を固定していなかった                                                                                                                                                          |
+| `raise_for_status` の境界 `< 400` → `< 300`（H7）                    | `test_raise_for_status_matches_the_requests_boundaries` — 3xx は `requests` 同様エラーではない（304 再検証を 500 にする退化）＋文言/`.response.status_code` の逐語契約                                                                                                                 |
+| 共有セッションの `trust_env=True` → False（H5）                      | `test_the_shared_session_honours_environment_proxies` — **モックハブのテストでは原理的に見えない**（loopback 到達のため）。プロキシ利用者の全ハブ往復が黙って死ぬ                                                                                                                      |
+| ハッシュ段の開始報 progress 除去（P6）                               | `test_the_hash_stage_announces_both_of_its_phase_boundaries` — native ハッシュ化に伴う「チャンク別表示 → フェーズ級表示」契約そのもの。0 と file_size の**両境界**を固定                                                                                                               |
+| `_ProgressFile.transferred_bytes` の high-water mark 化除去（P5）    | `test_progress_file_keeps_the_high_water_mark_of_ranged_reads` — LFS マルチパートは範囲を**順不同**に読むので `tell()` は単調でない。素の代入だと後半の低範囲読みが送信済みバイト数を消す                                                                                              |
+| `deduplicated` の条件緩和（P11）／`no_transfer` の件数条件除去（P4） | `test_a_hub_side_oid_skip_is_reported_skipped_but_not_deduplicated` ＋ `test_a_mixed_batch_that_transferred_nothing_is_not_reported_as_skipped` — 「ハブがコミットを保留した」と「自分の preflight が同一性を証明した」の混同、および 1 本だけ dedup された混在バッチの誤 skipped 報告 |
+
+充填後に残った SURVIVED 7 件は §13.6 に「修正しない」判断として記録した。
+
+### 13.5 記述の実測更新（実コード不変のところ）
+
+- **`.dependency-cruiser.mjs` ヘッダ**: 「CI runs it on Node 22」は Node 26.10.0 化で
+  事実と逆になっていた。engines 主張（`^22||^24||>=26`）は dependency-cruiser 18.7.2 の
+  package.json を実査して正しいことを確認し、CI 側だけ ci.yml の実ピンへ訂正。
+- **`src/utils/modelFilter.ts` の comparator 注释**: 「this repository's V8 (Node 20 …)」は
+  測定当時の表記であり、現行 CI の Node と食い違っていた。数値表は**元の Node 20 実測**として
+  明示的にラベルし直したうえで、**現行ツールチェーンでの再実測**（Node 26.10.0・
+  `scripts/bench/front/render-bench.mjs`・2026-12-10: 既定 localeCompare p50 0.77 ms vs
+  hoisted collator 1.82 ms = ×2.35 で builtin 維持、numeric は 105.67 ms vs 4.17 ms = ×25.3、
+  gates PASS）を追記。設計判断（既定は builtin・numeric のみ Collator）は**両方向とも不変**。
+  コメントのみの変更で `manager.js` はバイト同一（vite build 差分は `web/version.yaml` の
+  `build_time` のみ → 規程どおり復元）。
+- **`.gitleaks.toml` の誤陽性サイト表記**: `dtype.rs:49` は実位置（`KeyError: torch.complex128`
+  を引用する `//!` モジュール doc）から 1 行ずれていた。行番号を落として自己完結表現にし、
+  存在しなくなった MEMO 側の引用サイトを「同じ error 文言を引用する文書一般」へ一般化。
+  検出器が拾う文字列の出現数は編集前後で 3 のまま不変（allowlist の実効性に影響なし）。
+
+### 13.6 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **プレビュー書き込みの executor（io プール）** — `cpu_executor()` の docstring は
+  「WebP encoding, sha256 passes」を掲げ、配信側 `information._encode_preview` は実際に cpu プール
+  だが、`_write_preview_content_async` は io プール。**aiohttp 化コミット自身のコメントが「ミリ秒級の
+  PIL/書き込み脚だけを worker に渡す」と明記した設計選択**であり、エディタ経路
+  （`write_resolved_previews`）は呼び出し元の `update_model` 自体が io プールなので、
+  片方だけ動かすと 2 経路の非対称がむしろ増える。実害の実測もないため**変更しない**
+  （変異 U8 が生存するのは正しい状態）。
+- **`http_client.get_session()` の二重生成競合** — ループが変わった直後に 2 コルーチンが同時進入
+  すると、`await close_session()` の前後で各々がセッションを作り片方が unclosed で残る。
+  ただし**本番ではループが変わらない**（ComfyUI はプロセス内でループを差し替えない）ため
+  到達せず、テストは autouse フィクスチャで直列に閉じている。ロック追加は到達不能路のための
+  複雑化なので**行わない**（§8.6 の「到達不能な防御的冗長は追ピンしない」と同断）。
+- **`vite.config.ts::createWebVersion()` の `fs.readFileSync('pyproject.toml')` が cwd 相対** —
+  書き込み先は `import.meta.dirname` 基準なのに読み取りだけ cwd 基準で非対称。ただし CI・
+  web-bundle・ローカルいずれもリポジトリ直下から vite を起動し、version の不一致は
+  `test_version_triple_is_in_sync` が赤くする。**さらに `test_web_bundle_contract.py` は
+  trigger path 集合を「`readFileSync` のリテラル引数」から機械導出している**ため、
+  `path.join(...)` 形へ直すと契約テストごと作り直しになる。実バグなし・変更コストのみ →**不変**。
+- **`Agent/MEMO.md` を「恒久記録」として指す 16 箇所超の参照**（dependabot.yml・ci.yml・
+  native.yml・security.yml・zizmor.yml・.gitleaks.toml・osv-scanner.toml×2・native/bin/README.md・
+  scripts/pgo/train.py・tests/×4）。MEMO は §1–§11 へ改写済みで、参照先の個別記録は git 履歴にある。
+  **抑止の「理由」自体は各設定ファイルのヘッダ/インラインに全文が残っている**
+  （osv-scanner の `reason =`・zizmor の per-ignore 正当化・gitleaks の firing-test 記録）ため、
+  恒久規程「例外には理由を記録する」は満たされている。16 ファイルの書き換えは誤修正リスクの方が
+  大きいと判断し、**参照先を復活させる側**で対処した（§13.7）。
+- **調整定数の変異生存（H4 `_CONNECTION_LIMIT` 24→1、H10 `ttl_dns_cache` 300→0）** —
+  いずれも挙動契約ではなく容量/キャッシュ調整で、値を固定するテストは将来の正当な調整を縛る
+  脆弱テストになる（§8.6 の `--short=9` 判断と同断）。
+- **等価変異 4 件** — U12（`len(parts) < 5` → `< 4`: 4 要素 URL は `parts[4:]` が空になり
+  `isfile(base_path)` で None、実測で全 URL 形が同一結果）、H2（`or ""` の冗長:
+  `CIMultiDict.get(k, "")` は None を返さない）、P10（dedup 時の `first_url`:
+  HfBackend では preflight の URL と `file_url()` が同一式）、P12（`_set_task_field` の
+  `entry.update`: `HF_UPLOAD_TASKS` の status を読む実行時消費者が 0 件であることを grep で確認 —
+  純粋な簿記で、error 直後に `_forget_task` が pop するため観測不能）。
+
+### 13.7 workflow コメントが参照する記録の復元（UV_MALWARE_CHECK / uv audit）
+
+`ci.yml` と `native.yml`（9 ステップ）は `UV_MALWARE_CHECK: "1"` を「**Trial** (Agent/MEMO.md)」
+「**Rollback rule** (Agent/MEMO.md): ANY failure or stall attributable to this env removes it in
+the same session」「EXPANDED from ci.yml (2026-10-31): the ci.yml observation slot ran 24 days
+clean since 2026-10-07, satisfying the **two-week expansion condition** (Agent/MEMO.md OSV policy)」
+として参照するが、MEMO の改写でその記録自体が消えていた（§13.6 の「参照先を復活させる側で対処」）。
+native.yml の当該ブロック本文を一次資料として、記録をここに復元する:
+
+- **目的**: uv の解決/インストール中に OSV の **MAL（malicious-package）advisory** を問い合わせ、
+  quarantine 済み PyPI 配布物が**実行される前**に止める。uv の opt-in preview 機能
+  （2026-06-08 告知）。sync 系コマンドを対象に発表されたものなので、`uv pip install` への
+  効果は**仮定せず観測する**扱い。
+- **履歴**: 2026-10-07 に ci.yml の 1 ステップで観測開始 → 24 日間 clean だったため
+  2026-10-31 に「2 週間 clean なら拡大」という条件を満たし、native.yml の全 uv ステップ（9 箇所）へ
+  拡大。**拡大条件と rollback 規則は対**: どちらかが機能しなくなったら両方を見直す。
+- **rollback 規則（有効）**: この env に起因する失敗・ストールが 1 件でも出たら、
+  **同一セッション内で**全箇所から除去する。
+- **2026-12-10 の再実測**: サンドボックスの uv **0.12.10** で (a) `UV_MALWARE_CHECK` が
+  実在する env であることを binary 内の文字列とエラー文言
+  （"Malware detected in one or more dependencies that would be installed; aborting sync.
+  Set `UV_MALWARE_CHECK=0` to bypass this check."）で確認、`malware-check` が pip オプション表に
+  存在することも確認。(b) `uv audit --preview-features audit-command` は exit 0
+  （"Found no known vulnerabilities and no adverse project statuses in 60 packages"）。
+  フラグ無しでは "experimental and may change without warning" 警告が出る＝**依然 preview** なので、
+  ci.yml の「non-blocking のまま／preview を抜けたら blocking へ昇格」記述は現行も正しい。
+- **`uv lock --check`**: `pyproject.toml` に対し exit 0（uv 導入時の lock 整合は現行も真）。
+
+### 13.8 GitHub Actions のセッティング
+
+- **新規の Actions 設定追加は不要**（§8.7／§9.4／§11.6 と同一結論）。ワークフロー 7 本・トリガー・
+  ジョブ構成・permissions・dependabot 5 エントリは本次**無変更**。dev push は既存の
+  `push: branches: [main, dev]` で CI / native / Security が自動起動する。
+- 変更したのは fuzz **コーパス**（`native/crates/znn-codec/fuzz/corpus/webp_decode/` の 18 本）と
+  `.gitattributes` のみで、ジョブ定義・行番号は動いていない → `.github/zizmor.yml` の行スコープ
+  ignore は再ポイント不要。**CI ピン zizmor 1.31.1 をローカル取得して `--offline .github` を実走**:
+  **No findings（16 ignored / 50 suppressed）** = §11.6 の baseline と同数。
+- **action ピン 10 本の SHA↔タグ対応を GitHub API で本日再検証**（全件一致）:
+  checkout `3d3c42e`=v7.0.1 / setup-node `949feb2`=v7.1.0 / setup-python `6d4fd22`=v7.1.0 /
+  upload-artifact `cf430e0`=v7.0.2 / download-artifact `9000827`=v8.0.2 /
+  pnpm-action `73e4699`=v6.1.1 / setup-uv `68559e9`=v10.3.3 / rust-cache `d1527c8`=v2.9.3 /
+  gitleaks-action `e0c47f4`=v3.0.0 / zizmor-action `45d7276`=v0.8.1。
+  floating は `dtolnay/rust-toolchain@nightly` のみ（zizmor.yml に記録された方針どおり）。
+- **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 — dev→main を UI マージするたびに
+  dev が自動削除される。off を推奨、本次も変更しない）。
+- **サンドボックス環境の注意（次回セッション向け）**: (a) ミラー index を指す
+  `UV_INDEX_URL` / `PIP_INDEX_URL` が設定された環境で `uv sync` を実行すると **`uv.lock` の
+  `source`/`revision` が書き換わる**（実測: pypi.org → mirror、revision 5 → 3）。lock に触れたら
+  `git checkout -- uv.lock` で戻すこと。`uv lock --check` は書き換えない。(b) ツールの**テキスト
+  出力チャネルに偽の内容が注入される事象**を 1 件検出した（実在しない「漏洩クレデンシャル URL」が
+  `cat` / `grep` / `git show` / Python の `print` の表示上だけ現れる）。`od -c`・`wc -c`・
+  `sha256sum`・base64・`ast.literal_eval` の長さが**すべて別値**を示すことで否定を確認した
+  （該当行の実体は 26 バイトの data URL で、テストも正しい）。**表示を鵜呑みにせず
+  バイトレベルで照合すること。** リポジトリ側には漏洩クレデンシャルは存在しない。
+
+### 13.9 残件（次ターンの実走確認対象）
+
+- dev push での `ci.yml` / `native.yml` / `security.yml` 緑（新規テスト 17 件の
+  ubuntu / windows×3 / macOS 全セル緑、fuzz-smoke が新コーパスを replay して 7 ターゲット緑、
+  gitleaks が `.gitleaks.toml` のコメント変更後も緑）。
+- fuzz-long の週次 run で `webp_decode` が**シードあり**でどれだけ深く入るか（初回は
+  カバレッジ増が期待できる。crash が出たら `artifacts/` から corpus へ取り込む既定手順）。
+- §13.8 の `delete_branch_on_merge` の扱い（ユーザー決定）。
+
+### 13.10 並行セッション（§12）との統合記録
+
+- **検知と手順**: push 時に remote dev が `9a357b0` → **`c8ed6d6`**（§12 のセッション）へ
+  進んでいた（non-fast-forward で rejected）。§10 と同じ手順で、自前の 3 コミットを
+  `c8ed6d6` 上へ **rebase** して両セッションの修正を統合した（自前コミットの放棄はしない —
+  §10 と違い本次は**修正対象が重複していなかった**ため）。
+- **内容の重複なし（実測）**: §12 の実装修正は (a) `test_resolve_local_preview_refuses_traversal`
+  の Windows 非移植（native run #509 の 3 セル赤の根因）、(b) `_guard_animation_budget()`
+  新設（PIL が歩く GIF/APNG 脚の RGBA 無制限物化 = OOM 増幅）、(c) 転送段エラー契約の固定、
+  (d) 「PIL フォールバック」旧実記述 3 箇所。§13 の実装修正は APNG ループ回数の u16 クランプ
+  と fuzz コーパスの未シード解消で、**接合部は同一ファイル・同一関数だが同一行ではない**。
+  `py/utils.py` は git の auto-merge が成立し、`_guard_animation_budget(...)`（§12）と
+  `loop = max(0, min(..., 0xFFFF))`（§13.1）が**両方**入ったことを grep で確認。
+  `tests/test_webp.py`（双方が末尾へ追記）と `tests/test_upload.py`（双方が別のテストを追記）は
+  両側を保持する形で解決し、`Agent/*` は節番号をずらして両方を保持した
+  （§12 = 並行セッション、§13 = 本セッション／verification は §11 / §12）。
+  テスト名の衝突 0、rebase 後の pytest で双方の新規テストが同時に緑になることを実測。
+- **判断の一致（独立再確認）**: §12 と §13 は別々に同じ 2 件の環境事象を検出し、同じ結論に
+  達した — (i) ツール出力チャネルへの偽クレデンシャル注入（`data:` URI の表示だけが
+  1.8 KB の Aliyun STS URL に化ける。`od -c` / `wc -c` / `sha256sum` / base64 / AST の長さが
+  すべて別値を示すことで**リポジトリ側に実体が無い**ことを確認）、(ii) ミラー index を指す
+  `UV_INDEX_URL` 下で `uv sync` / `uv lock --check` が `uv.lock` を書き換える／失敗する件。
+  §12 が「修正しない」と判断した `_sniff_kind` の AVI/WMV/FLV 未対応についても結論は一致
+  （§13.4 の新規テストは**既存 8 マジックの表を固定するだけ**で、magic を増やしていない）。
+- **履歴記録の正規化（§9.4 の処方準拠）**: §12 / verification §11 の見出しと本文に残っていた
+  旧計画書の段階名・項目番号 6 箇所を、意味保存の自己完結表現へ置換した
+  （「ツールチェーン系統」「8 項目」「zenwebp 導入」）。これは §13.3 で新設した全ツリー走査
+  ガードが**履歴記録も含めて**適用されるためで、§10.2-3 の教訓（「識別子除去の走査は
+  その記録を書く文書自身も含める」）どおり。**過去記録の改変であることをここに明示する**
+  （原文は git 履歴 `c8ed6d6` に保存）。
+
+## 14. 第 3 並行セッション統合と最終ギャップ充填（2026-12-10・dev tip `317f4f3` 起点）
+
+本セッションは §12（`c8ed6d6`）および §13（`90ba498` / `67a5708` / `317f4f3`）の
+2 並行セッションと**同時に走っていた第 3 のセッション**（同一の依頼テンプレート・
+同一サンドボックス規格・同一起点 `9a357b0`）。push 準備のたびに remote dev の前進を
+検知し（1 回目 `c8ed6d6`、2 回目 `317f4f3`）、§10 の先例どおり**重複実装を放棄して
+両セッションの版を尊重**、独自修正のみを最終 tip 上へ再適用した。変更は `tests/`×3・
+設定コメント 2 ファイル・api-6 注記の列挙補完 2 ファイル・`Agent/*` のみ。Rust ソースの
+ロジック・出荷バイナリ 10 本・`web/`・`src/`・ワークフロー 7 本・dependabot 設定は
+無変更（§12/§13 の実装修正はそのまま継承）。
+
+### 14.1 重複の放棄と尊重（実測一覧）
+
+旧 base（`9a357b0`）上で本セッションが独立に実施していた修正のうち、§12/§13 と
+重複したものは**すべて相手版を尊重して放棄**した:
+
+- Windows 非移植テストの修正（native run #509 の 3 セル赤。両版とも実装不変・
+  期待値側修正で等価 — §12.1 版を採用）。
+- 「PIL フォールバック」旧実記述 3 箇所（py/native.py・mm-core lib.rs・utils.py
+  docstring — §12.4 版を採用）。
+- .dependency-cruiser.mjs の「CI runs it on Node 22」訂正（§13.5 版を採用）。
+- 内部計画識別子の正規化 7 箇所と走査（§13.3 の恒久ガード＋正規化を採用。
+  本セッションの手動正規化は同内容だったため放棄）。
+- テスト充填 6 件: 過大ギャラリーガード（除去/**remove 後への移動**の両変異）・
+  スロット超過分岐・GIF 0 遅延の 100 ms 床・avatar cap 境界・`_ProgressFile` の
+  high-water／無音ハッシュ段／rewind 切替・エンコーダ設定（quality 80/method 4）—
+  いずれも §13.4 の充填（`test_gallery_slot_boundaries_are_exact` ほか）と等価以上
+  （相手の版は境界の**両方向**変異や呼び箇所レコーダを含む）のため放棄。
+
+### 14.2 相手修正の独立デューデリジェンス（再実測・一次照合）
+
+- **変異再実測 10 件 → 全件 CAUGHT**（§12/§13 の新規テストに対する本セッション
+  独立の捕捉力確認）: ギャラリーガード除去／remove 後への移動／スロット超過分岐
+  除去／GIF 0 遅延床除去／cap 境界 `>=` 化／`_ProgressFile` rewind 切替除去／
+  high-water 解除／ハッシュ段報告化／エンコーダ quality 変更／**APNG ループ
+  u16 クランプ除去**（§13.1 の実装修正）。
+- **zenwebp 0.4.6 `Limits::default()` の registry ソース独立照合**
+  （decoder/limits.rs 実査）: max_memory **1 GiB** / max_frame_count **10,000** /
+  max_total_pixels **100 Mpx** / max_file_size **100 MB** / 16384×16384 —
+  §12.2 の主張と逐語一致。webp.rs `MAX_PIXELS` = 64 Mpx も実査一致。
+- **#508（48171373591）のインフラ帰属**: macOS 2 job cancelled の annotation 逐語を
+  API 取得（"The job was not acquired by Runner of type hosted even after multiple
+  attempts" ＋ macOS arm64 容量注記。22 job success・#509 の macOS 緑）—
+  §12.1 の判断を裏付け。
+- **APNG クランプの意味論**: 65535 = WebP ANIM が表現できる最大の有限ループ、
+  0 = 両形式とも「無限」→ クランプは正直な写像。GIF の Netscape ループは元から
+  u16、WebP アニメ脚は native デコーダが u16 を返すため、クランプが効くのは
+  APNG のみというコメントの主張もコード経路と一致することを確認。
+
+### 14.3 残存ギャップ 6 件の充填（実測 SURVIVED → CAUGHT）
+
+§13 の 42 件キャンペーン後も**生存していた** 6 変異を実測で特定し（充填前の
+SURVIVED を最終 tip で実証済み）、新規 4 本で充填・全件 CAUGHT を再実測した:
+
+1. **ビデオプレビュー拡張子チェーンの残り 2 リンク**（P-E/P-F）: URL 接尾辞リンクは
+   §13.4 が固定済みだが、**中間の Content-Type マップリンク**（拡張子なし URL ＋
+   video/webm → .webm）と**最終 ".mp4" フォールバック**（未収録 video/mpeg）の
+   除去は全緑で生存した（後者の除去は `None` がファイル名へ文字列化される
+   "mNone" を生む）。`test_video_extension_falls_back_through_content_type_then_mp4`
+   で補完（相手の URL 接尾辞テストと相互補完）。
+2. **http_client の timeout 表**（Q2/Q3）: SEARCH/HUB/AVATAR の 3 定数・search.py の
+   **共有ポリシーエイリアス（`is` 同一性）・identify のスカラ `_LOOKUP_TIMEOUT` →
+   (12,12) 写像**（total=None 込み）が無ピンで、密かな再チューニングが
+   全機能テスト緑のままハブルートのハング挙動を変えられる状態だった。
+   `test_timeout_table_keeps_the_historical_requests_budgets` で固定
+   （§13.4 の trust_env / raise_for_status 境界ピンと相互補完）。
+3. **`_ProgressFile.notify()`**（M5）: 不透明消費ハブ（modelscope_hub は file-like を
+   bytes へ読み込んでから転送するため `read()` が転送 pass を見ない）向けの
+   手動進捗境界。read 系テストでは**原理的に見えない**（相手の high-water テストも
+   notify に触れない）ため、無効化変異が全緑で生存した。
+   `test_progress_file_notify_emits_the_exact_boundaries` で固定
+   （size プロパティと 2 境界の逐語転送）。
+4. **dependabot の fuzz ワークスペース entry**（DEP）: §11.1-3 で追加された結線の
+   削除は、lock 等値テストが**次の週次バンプで実際にドリフトするまで**赤にならない
+   （=最大 1 週間無検出）。`test_dependabot_watches_the_fuzz_workspace_lock` で
+   entry 存在＋schedule/target-branch の /native 一致を固定（削除変異 CAUGHT 実測。
+   §12.5 の「2 entry の別版上げは等値テストが fail-safe」という判断はそのまま有効で、
+   本ピンはその等値テストの**前提**を守る）。
+
+### 14.4 記述の同期（相手の走査に含まれていなかった 3 箇所）
+
+1. `eslint.config.js` の ignores コメント: `node_modules/**` を「Vendored
+   third-party code (ZipNN)」としていた（third_party 撤去後は誤り）→ pnpm
+   インストール依存の記述へ（Rust コアは native/ で clippy/rustfmt 担当を明記）。
+2. `.gitattributes` ヘッダ: 「Vendored prebuilt ZipNN core binaries」→ native/bin の
+   mm_core Rust 成果物が現況（_.dll/_.dylib 規則は将来の成果物形態への保険として
+   保持し、その旨を明記 — 規則自体は無変更）。
+3. **api-6 注記の API 列挙補完**（py/native.py・mm-core lib.rs）: §12.4 の訂正後も
+   列挙は 3 関数のままで、py/utils.py が実際に呼ぶ **`webp_decode_animation` が
+   欠落**していた（アニメ WebP 脚のデコード API）。相手の訂正文言を維持したまま
+   列挙のみ補完（コメントのみ・挙動不変・cargo fmt/clippy 緑再実測）。
+
+### 14.5 プローブ運用の事故と教訓（§11.3 の教訓の再演・自己検出）
+
+旧 base 上の充填検証中、4 系統目の復元にテスト追加**前**の旧バックアップを使い、
+最新テスト 1 本が一時的に消失して 2 件が偽 SURVIVED 判定になった（スイート件数の
+不一致 58→57 で検出）。バックアップ更新後に再実測して全件 CAUGHT。**教訓:
+プローブの復元は cp ベースとし、バックアップはテスト編集の度に更新する**
+（§11.3 が「git checkout 復元が未コミット修正を巻き戻す」事故を記録したのと同じ
+クラスの新変種 — 復元手段ではなく**バックアップの鮮度**が原因）。消失分は
+同内容で再追加し、最終状態は編集前の意図と同一であることを差分で確認した。
+
+### 14.6 精査して「修正しない」と判断した箇所（§12.5/§13.6 に無い own 項目のみ）
+
+- **fallow dupes の「18 lines」表示** — 既知の UI ラッパー 9 行 clone × 2
+  インスタンスの合計表示（§10.1 の記録と一致。ドリフトではない）。
+- **fetch_preview の既定 User-Agent 変化（requests 既定 → aiohttp 既定）** —
+  http_client ヘッダで文書化済みのトランスポート層差分。UA 依存の挙動はなく、
+  ヘッダ追加は parity 契約の変更になる（§12.5 の body 無上限の項と同根）。
+- **`fetch_preview` が本文を status 検査より先に読む順序** — requests parity を
+  docstring で明記した設計。入れ替えは機能等価だが意図の削除になる。
+- **`_resolve_local_preview` の負インデックス受理** — ライブルート
+  `read_model_preview` と完全 parity で、解決先は常に folder_paths 内。片側だけの
+  厳格化は両ルートの diverge を生む（§13.6 の等価変異 U12 と同じ接合部の別側面）。
+- （get_session の二重生成競合・data: URI 表示アーティファクト・uv lock 環境誤報・
+  io プール設計選択・調整定数 2 件は §13.6/§13.10 に記録済み — 本セッションも
+  独立に同一事象を検出し同一結論に達したため重複記録しない。）
+
+### 14.7 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7/§11.6/§12.6/§13.8 と同一結論）。本次の
+変更はテスト・コメント・文書のみで、ワークフロー 7 本・dependabot 設定は無変更。
+dev push は既存トリガーで CI / native / Security が自動起動する。action SHA ピン ↔
+タグ注記の GitHub API 照合は本セッションも独立実施し **11/11 一致**（§13.8 の
+10 本＋osv-scanner 再利用ワークフロー参照 v2.7.1）。zizmor **1.31.1**（CI ピン）
+`--offline` → **No findings（16 ignored / 50 suppressed）**、actionlint **1.7.7** →
+既知の runner-label 5 件のみ（新規 0）。**ユーザー専任の残件**:
+`delete_branch_on_merge = true`（§8.7 — off を推奨。本次も変更しない）。
+
+### 14.8 残件（次ターンの実走確認対象）
+
+- 本次 push の CI / native / Security 緑。特に **Windows integration 3 セル**
+  （§12.1 の修正の実走検証）と、本次新規 4 本の跨プラットフォーム性
+  （パス等値比較に OS ネイティブ形式へ依存する箇所が無いことを設計時に確認済み —
+  比較は生産側正規化・名前集合・バイト照合のみ）。
+- macOS ランナー容量起因の cancelled 再発時はインフラ要因として再走
+  （識別方法は §12.1/§14.2 の annotation 証跡参照）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
+
+## 15. main 側 serde_json 修正の記録（2026-12-12）— RUSTSEC-2026-0649/0650（+0659）
+
+- **由来**: 本節は main 側の元の §8（commit 3806d18）。PR #147 の競合（main→dev
+  マージ）を解決するにあたり、dev の §8〜§14 を保全するため §15 へ繰り越して保存した。
+  同一修正の dev 側記録は §8.5（8d7aba6c）を参照。
 
 - **経緯**: main@c38acc9 に対する定期 Security run（#278、2026-12-07 12:25 UTC）が osv-full
   で失敗。native/Cargo.lock の serde_json 1.0.154 が RUSTSEC-2026-0649（RawValue の
@@ -217,5 +1269,6 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
 - **見通し**: Security（osv-full）が緑になればアラート #188/#189 は fixed として
   auto-close。native のフルマトリクスは 1.0.157 でコンパイルされる。CI は
   Python のみゲートで影響なし。
-- **注記**: 将来 dev を main へマージする際、8d7aba6c と本コミットは同一変更のため
-  マージはクリーンに解決される。
+- **注記**: 8d7aba6c（dev）と 3806d18（main）は同一変更（serde_json 1.0.157 + 同一
+  checksum）であり、PR #147（dev→main）へ取り込まれても本記録（§15）は main 側の手順書として
+  残る。将来の再発防止は §8.5 とあわせて osv-full ゲートが担う。

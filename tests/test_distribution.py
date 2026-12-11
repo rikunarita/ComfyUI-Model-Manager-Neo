@@ -27,6 +27,7 @@ regress:
 from __future__ import annotations
 
 import json
+import os
 import re
 import tomllib
 
@@ -441,3 +442,147 @@ def test_the_abi3_import_cells_assert_the_interpreter_flavour(tmp_path, job, mat
     assert (proc.returncode == 0) is matches_host, (job, claimed_ft, proc.stdout, proc.stderr)
     if not matches_host:
         assert "cell wants free-threaded=" in proc.stderr, proc.stderr
+
+
+def test_mypy_files_covers_every_backend_module():
+    """Config-consolidation continuity (the mypy config merge): every module
+    under py/ must be listed in [tool.mypy].files. mypy checks EXACTLY the
+    `files` list - a module added later but left out of the config is
+    silently untyped in CI, which is precisely how the config drifts after a
+    consolidation. A new py/ module without a files entry fails here."""
+    listed = {os.path.normpath(str(REPO_ROOT / entry)) for entry in _pyproject()["tool"]["mypy"]["files"]}
+    actual = {str(path) for path in (REPO_ROOT / "py").glob("*.py")}
+    assert listed == actual, f"mypy files drift: {sorted(actual ^ listed)}"
+
+
+def test_fuzz_lock_matches_the_workspace_lock():
+    """The fuzz workspace (native/crates/znn-codec/fuzz — its own workspace
+    root so cargo-fuzz never joins the parent) carries its OWN committed
+    Cargo.lock, and neither the /native lock nor a plain workspace build ever
+    touches it. Without this pin the two silently diverge — measured
+    2026-12-09: 17 crates drifted, the continuous webp_decode fuzz gate was
+    exercising zenwebp 0.4.4 while the shipped binaries ran 0.4.6, and the
+    serde_json 1.0.157 security bump (§ RUSTSEC-2026-0649/0650) had never
+    arrived in the fuzz graph at all. Every crate present in BOTH lockfiles
+    must resolve to the SAME version — otherwise the fuzz targets are not
+    fuzzing what ships. (The dependabot cargo entry for the fuzz directory
+    keeps them fresh together; this test is the fail-safe.)"""
+
+    def lock_versions(path):
+        data = tomllib.load(path.open("rb"))
+        return {pkg["name"]: pkg["version"] for pkg in data.get("package", [])}
+
+    workspace = lock_versions(REPO_ROOT / "native" / "Cargo.lock")
+    fuzz = lock_versions(REPO_ROOT / "native" / "crates" / "znn-codec" / "fuzz" / "Cargo.lock")
+    shared = set(workspace) & set(fuzz)
+    assert shared, "the two lockfiles share no packages - the comparison lost its meaning"
+    drift = {name: (workspace[name], fuzz[name]) for name in sorted(shared) if workspace[name] != fuzz[name]}
+    assert not drift, f"native/Cargo.lock vs fuzz/Cargo.lock drift: {drift}"
+
+
+def test_dependabot_watches_the_fuzz_workspace_lock():
+    """The lock-equality guard above only holds if SOMETHING keeps the fuzz
+    lock moving with the workspace lock: dependabot reads Cargo.lock files per
+    `directory`, and the fuzz workspace is a separate root that the `/native`
+    entry cannot see (that blind spot is exactly how the 17-crate drift of
+    2026-12-09 happened). Removing the dedicated entry would stay invisible
+    until the NEXT weekly bump actually drifts the two locks apart - this pin
+    fails the moment the wiring itself disappears. Schedule and target branch
+    must match the /native entry so both locks refresh on one cadence."""
+    import yaml
+
+    cfg = yaml.safe_load((REPO_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    entries = {(e.get("package-ecosystem"), e.get("directory")): e for e in cfg["updates"]}
+    fuzz_entry = entries.get(("cargo", "/native/crates/znn-codec/fuzz"))
+    native_entry = entries.get(("cargo", "/native"))
+    assert native_entry is not None, "the /native cargo entry must exist"
+    assert fuzz_entry is not None, "the fuzz workspace needs its OWN dependabot cargo entry"
+    assert fuzz_entry["schedule"] == native_entry["schedule"], "same weekly cadence as /native"
+    assert fuzz_entry.get("target-branch") == native_entry.get("target-branch") == "dev"
+
+
+# ---------------------------------------------------------------------------
+# repository hygiene: no internal plan / phase identifiers in the shipped tree
+# ---------------------------------------------------------------------------
+# The project's standing rule (Agent/Plan.md, Agent/MEMO.md 1) is that internal
+# plan numbers and work-stage identifiers never appear in code, Actions or
+# documentation: they mean nothing to a reader who was not in the session that
+# coined them, and they rot the moment a plan is renumbered or retired.
+#
+# The patterns are assembled from string fragments so THIS FILE does not match
+# itself (quoting an identifier literally in the comment that forbids it is the
+# trap this scan exists to catch).
+_IDENTIFIER_PATTERNS = (
+    # the work-stage spelling in ANY case, with a space / dash / underscore /
+    # nothing before the digit - an earlier hand sweep only looked for the
+    # capitalised spelling with a space and so missed a lower-case identifier
+    # glued inside a test function name.
+    ("work-stage number", re.compile("pha" + "se[-_ ]?[0-9]", re.IGNORECASE)),
+    # the retired internal plan-document ids (an acronym, a year, a serial)
+    ("internal plan id", re.compile("NEO[-_ ]?PLA" + "N[-_ ]?[0-9]{4}", re.IGNORECASE)),
+    # the retired numbered plan files. ``Agent/Plan.md`` is the CURRENT work
+    # regulation and carries no number, so it is deliberately not matched.
+    ("retired plan document", re.compile(r"\bPla" + r"n-[0-9]+\.md\b")),
+    # the plan's per-item ids: a capital T immediately followed by a one- or
+    # two-digit number (the item labels the retired toolchain stage numbered
+    # its eight deliverables with). These survived the same hand sweep for the
+    # same reason - the sweep's pattern named the STAGE spelling, not the ITEM
+    # spelling. They mean nothing outside the session that coined them: a
+    # docstring must say WHAT the contract is, not which checklist item it was.
+    ("plan item id", re.compile(r"\bT" + r"[0-9]{1,2}\b")),
+)
+
+_SCAN_SKIP_PREFIXES = (
+    "web/",  # committed build output (regenerated from src/)
+    "native/bin/",  # shipped binaries
+    "assets/",  # binary media / user-managed demo material
+    "native/crates/znn-codec/fuzz/corpus/",  # binary fuzz seeds
+    "native/crates/znn-codec/fuzz/artifacts/",
+)
+_SCAN_SKIP_SUFFIXES = (".lock",)  # generated lockfiles: no prose, huge
+_SCAN_MAX_BYTES = 4_000_000
+
+
+def test_no_internal_plan_or_stage_identifiers_survive_in_the_tree():
+    """Mechanical, PERMANENT version of the identifier sweep.
+
+    Sweeping by hand is what let a lower-case work-stage number survive inside
+    a test function name after the sweep that declared "0 residual": the manual
+    pattern was narrower than the rule. This scans every tracked TEXT file
+    (build output, shipped binaries, fuzz corpora and generated lockfiles
+    excluded) so a reintroduced identifier fails pytest instead of waiting for
+    the next audit. Note for whoever adds a record of a fix here: describe the
+    offending identifier, do not quote it literally - the record would trip
+    this very scan.
+    """
+    import subprocess
+
+    listing = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=True,
+    ).stdout.decode()
+    paths = [p for p in listing.split("\0") if p]
+    assert paths, "git ls-files returned nothing - the scan would silently pass on an empty tree"
+
+    offenders: list[str] = []
+    scanned = 0
+    for rel in paths:
+        if rel.startswith(_SCAN_SKIP_PREFIXES) or rel.endswith(_SCAN_SKIP_SUFFIXES):
+            continue
+        path = REPO_ROOT / rel
+        if not path.is_file() or path.stat().st_size > _SCAN_MAX_BYTES:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue  # binary payload (a fuzz seed, an icon): nothing to read
+        scanned += 1
+        for lineno, line in enumerate(text.splitlines(), 1):
+            for label, pattern in _IDENTIFIER_PATTERNS:
+                if pattern.search(line):
+                    offenders.append(f"{rel}:{lineno}: {label}")
+    # Guard the guard: a scan that silently read nothing proves nothing.
+    assert scanned > 200, f"only {scanned} text files scanned - the file list or the skip rules broke"
+    assert not offenders, f"internal plan/stage identifiers remain: {offenders}"

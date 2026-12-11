@@ -18,14 +18,16 @@ useDefault = true
 # suppression: exactly one literal string is allowlisted (the quoted CPython
 # dtype name); every other detector finding still reports.
 #
-# Known sites of the false positive:
-#   - native/crates/znn-codec/src/dtype.rs:49 — a //! doc comment QUOTES
+# Known site of the false positive (deliberately cited WITHOUT a line number:
+# the comment above it drifted by one line and a stale line number is worse
+# than none — grep the file for the quoted error text):
+#   - native/crates/znn-codec/src/dtype.rs — its //! module doc QUOTES
 #     `KeyError: torch.complex128` as evidence that complex128/bcomplex32
 #     have no safetensors 0.8 representation (verified against the pip
 #     package 2026-09-26). generic-api-key mistakes the quoted dtype name
 #     for a credential.
-#   - Agent/MEMO.md — quotes that false positive while recording the
-#     firing-test evidence itself.
+#   Any document that quotes the same error text while recording the
+#   firing-test evidence is covered by the same allowlist entry.
 [[rules]]
 id = "generic-api-key"
 

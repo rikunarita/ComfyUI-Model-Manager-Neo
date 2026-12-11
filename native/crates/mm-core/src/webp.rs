@@ -5,8 +5,11 @@
 //! small — a model thumbnail, never a multi-GB payload), every codec call runs
 //! with the GIL released (the input buffer is copied to an owned `Vec` first so
 //! the borrow never outlives the detach), and every [`WebpError`] becomes a
-//! `RuntimeError` — the Python caller (`py/utils.py`) catches it and falls back
-//! to the PIL path, so a native failure degrades, never breaks a preview save.
+//! `RuntimeError` — the Python caller (`py/utils.py`) maps it to the historical
+//! "Unsupported or corrupt preview image" wording: the tolerant
+//! download-completion path warns and skips the preview, the editor path
+//! surfaces the error (the PIL re-encode fallback was retired with the
+//! `MM_NATIVE` switch — zenwebp is the single path).
 //!
 //! Licence: zenwebp is AGPL-3.0-only (see `native/NOTICE`).
 

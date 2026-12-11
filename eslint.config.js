@@ -38,7 +38,9 @@ export default tseslint.config(
       'web/**',
       'demo/**',
       'assets/**',
-      // Vendored third-party code (ZipNN): formatted/linted upstream, not here.
+      // Installed dependencies (pnpm): formatted/linted upstream, not here.
+      // (The vendored ZipNN C core this once covered is gone - the Rust
+      // native core lives in native/, linted by clippy/rustfmt instead.)
       'node_modules/**',
       'dist/**',
       'coverage/**',

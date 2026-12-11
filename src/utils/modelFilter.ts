@@ -169,8 +169,8 @@ export const buildModelRows = <T extends GridModel>(
  * Comparators (shared comparator) — chosen by MEASUREMENT, not by intuition
  * (`scripts/bench/front/render-bench.mjs`, docs/BENCH.md §11).
  *
- * Sorting 5,050 model names on this repository's V8 (Node 20 / Chrome's engine)
- * measured:
+ * Sorting 5,050 model names measured on the V8 this comparator choice was
+ * originally tuned against (Node 20 / Chrome's engine):
  *
  * | comparator                                  | p50     |
  * | ------------------------------------------- | ------- |
@@ -186,6 +186,14 @@ export const buildModelRows = <T extends GridModel>(
  * `Intl.Collator` API by ~3x. Both facts are pinned by the bench's gates, and
  * the two call shapes therefore get the two different implementations below —
  * same semantics, same ordering, fastest measured code path for each.
+ *
+ * Re-measured on the toolchain CI actually runs (Node 26.10.0 — the
+ * `setup-node` pin in ci.yml) with `scripts/bench/front/render-bench.mjs`,
+ * 2026-12-10: both directions still hold. Default `localeCompare` p50 0.77 ms
+ * vs the hoisted collator 1.82 ms (×2.35 — builtin kept) and numeric
+ * `localeCompare` p50 105.67 ms vs the hoisted collator 4.17 ms (×25.3). The
+ * absolute p50s move with the V8 version; the ORDERING this file depends on
+ * does not, which is what the bench's gates assert.
  */
 const numericCollator = new Intl.Collator(undefined, { numeric: true })
 /** Hoisted once: `compare` is a getter returning a bound function, and going

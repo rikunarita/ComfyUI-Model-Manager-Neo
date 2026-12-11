@@ -70,6 +70,33 @@ def _bash_executable() -> str:
 BASH = _bash_executable()
 
 
+@pytest.fixture(autouse=True)
+def _no_working_tree_leak():
+    """The script has no --out flag: it resolves native/bin relative to itself
+    and the Windows build path `mkdir -p`s the target directory BEFORE the
+    (stub-failing) maturin call. With the committed artifacts present the
+    directory already exists and nothing leaks; in artifact-free mode pytest
+    would leave fresh empty `native/bin/<tag>` dirs in the working tree — fake
+    "bin directory present" state for any later loader probe in the same
+    checkout. Removes only what THIS test created, and only when empty:
+    tracked files are never touched.
+    """
+    bin_root = REPO_ROOT / "native" / "bin"
+    existed = bin_root.is_dir()
+    before = {p for p in bin_root.glob("*") if p.is_dir()} if existed else set()
+    yield
+    if not bin_root.is_dir():
+        return
+    for p in bin_root.glob("*"):
+        if p.is_dir() and p not in before:
+            try:
+                p.rmdir()  # only succeeds when the leak is an empty dir
+            except OSError:
+                pass
+    if not existed and not any(bin_root.iterdir()):
+        bin_root.rmdir()
+
+
 def _run(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Invoke the script with a minimal env (no inherited toolchain overrides)."""
     base_env = {
@@ -370,8 +397,8 @@ def test_the_uname_fake_survives_a_real_uname_ahead_of_it(tmp_path):
     # whole parent directory first on PATH would promote everything else that
     # lives there as well — on a host with a distro rustc in /usr/bin the REAL
     # rustc would then shadow the faked aarch64 one and the test would fail for
-    # a reason unrelated to the uname ordering under test (the same leak §28.6
-    # fixed for the "no rustc" arm; the CI runners keep their rustc in
+    # a reason unrelated to the uname ordering under test (the same PATH leak
+    # already fixed for the "no rustc" arm; the CI runners keep their rustc in
     # CARGO_HOME/bin, so this only bites developer hosts). The indirection is a
     # one-line `exec` wrapper rather than a copy of the binary: shutil.copy2
     # drags the source's metadata along, and on macOS that means

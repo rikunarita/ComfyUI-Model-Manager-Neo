@@ -40,7 +40,7 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 
 ![ESLint](https://img.shields.io/badge/ESLint-10-4B32C3.svg?logo=eslint&logoColor=white)
 ![Prettier](https://img.shields.io/badge/Prettier-3-F7B93E.svg?logo=prettier&logoColor=black)
-![Stylelint](https://img.shields.io/badge/Stylelint-17-263238.svg?logo=stylelint&logoColor=white)
+![Stylelint](https://img.shields.io/badge/Stylelint-18-263238.svg?logo=stylelint&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-0.17.5-D7FF64.svg?logo=ruff&logoColor=black)
 ![mypy](https://img.shields.io/badge/mypy-static_types-2A6DB2.svg)
 ![Fallow](https://img.shields.io/badge/Fallow-dead_code_%C2%B7_dupes-2E7D32.svg)
@@ -358,6 +358,25 @@ comfy node install comfyui-model-manager-neo
   （記録済みハッシュを先に試し、なければ 1 パスでハッシュ計算）。
 - すべてモデルを開いたときにオンデマンドで読み込まれます —
   ライブラリ全体のスキャン工程は存在しません。
+
+</details>
+
+<details>
+<summary><b>バージョンを指定した再ダウンロード</b></summary>
+
+モデル詳細の上部バーにある**更新＋ダウンロード**の組み合わせボタンから、
+次の 2 種類を実行できます:
+
+- **最新バージョンを再ダウンロード** — ハブの既定リビジョンを取得し、現在の
+  種別・フォルダ・ファイル名を維持して通常のダウンロードタスクで置き換えます。
+- **バージョンを確認・新規ダウンロード** — Hugging Face / ModelScope では
+  **40 桁のコミットハッシュ**を入力します。CivitAI ではバージョン名の一覧から
+  選択できます。
+
+新しいファイルの取得が成功するまで、既存モデル・プレビュー・
+説明は保持されます。置換はアトミックに行い、失敗時は元のファイル一式を復旧
+します。タスク作成後にファイルが変更されていた場合は上書きせず中止します。
+進捗はダウンロード一覧で確認できます。
 
 </details>
 
@@ -685,7 +704,7 @@ PrimeVue 依存、バッチスキャン機能、ノードコピーボタン、UI
 ### <img src="https://api.iconify.design/lucide/cpu.svg?color=%230ea5e9" width="26" height="26" align="middle" alt=""> バックエンドとエンジン
 
 最も大きな変更は UI の下の層にあります。元版は純 Python（バックエンド 7 モジュール・
-HTTP ルート 19 本）ですが、Neo は 16 モジュール・42 ルートへ増え、
+HTTP ルート 19 本）ですが、Neo は 18 モジュール・42 ルートへ増え、
 すべてのホットパスをプリビルド Rust 拡張（`native/`、Stable ABI 上の PyO3 —
 [エンジンの表](#the-engine)参照）へ移しました。純 Python フォールバックは
 「エラーを返すより、限定的な結果でも答える方がよい」箇所だけに残しています:
@@ -766,7 +785,7 @@ _数ある色からペールターコイズを選んだのは、これが **Neo*
 ### <img src="https://api.iconify.design/lucide/hammer.svg?color=%2365a30d" width="26" height="26" align="middle" alt=""> ツールチェーン
 
 lint/format パイプラインは、フロントエンドに**ESLint 10 flat config** +
-**Prettier** + **Stylelint 17**、Python バックエンドに **Ruff** + **mypy**、
+**Prettier** + **Stylelint 18**、Python バックエンドに **Ruff** + **mypy**、
 Rust ワークスペースに **clippy `-D warnings`** + **rustfmt** を備えた
 標準的な構成で、**dependency-cruiser**（import グラフゲート）と
 [Fallow](https://fallow.tools)（未使用コード・重複解析）が補完します。
@@ -782,22 +801,6 @@ Rust ワークスペースに **clippy `-D warnings`** + **rustfmt** を備え�
 ## <img src="https://api.iconify.design/lucide/trash-2.svg?color=%23ef4444" width="34" height="34" align="middle" alt=""> 削除された機能
 
 <a id="removed-feature"></a>
-
-### バージョンを指定した再ダウンロード
-
-モデル詳細の上部バーにある**更新＋ダウンロード**の組み合わせボタンから、
-次の 2 種類を実行できます:
-
-- **最新バージョンを再ダウンロード** — ハブの既定リビジョンを取得し、現在の
-  種別・フォルダ・ファイル名を維持して通常のダウンロードタスクで置き換えます。
-- **バージョンを確認・新規ダウンロード** — Hugging Face / ModelScope では
-  **40 桁のコミットハッシュ**を入力します。CivitAI ではバージョン名の一覧から
-  選択できます。
-
-新しいファイルの取得が成功するまで、既存モデル・プレビュー・
-説明は保持されます。置換はアトミックに行い、失敗時は元のファイル一式を復旧
-します。タスク作成後にファイルが変更されていた場合は上書きせず中止します。
-進捗はダウンロード一覧で確認できます。
 
 ### UI のパフォーマンスマーク
 
@@ -918,7 +921,7 @@ maturin + lipo、Windows は maturin/MSVC）。ワークスペース・テスト
 | `pnpm rebuild`                        | `node_modules/` **と** `web/` を削除し、再インストールして再ビルド        |
 | `pnpm typecheck`                      | `vue-tsc --noEmit` 型チェック                                             |
 | `pnpm lint` / `pnpm lint:fix`         | ESLint（flat config）                                                     |
-| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 17（CSS + Vue SFC スタイルブロック、Tailwind v4 対応）          |
+| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 18（CSS + Vue SFC スタイルブロック、Tailwind v4 対応）          |
 | `pnpm deps`                           | dependency-cruiser: import グラフゲート（Node ≥ 22 が必要）               |
 | `pnpm deps:graph`                     | モジュールグラフを `dependency_graph.svg` へ書き出し                      |
 | `pnpm format` / `pnpm format:check`   | Prettier（Tailwind プラグイン付き）                                       |
@@ -950,7 +953,7 @@ CI は ERROR レベルの指摘で失敗します。
 **ESLint 10** flat config が `typescript-eslint`・`eslint-plugin-vue`・
 `eslint-plugin-import-x`・`eslint-plugin-tailwindcss`・
 `eslint-config-prettier` を組み合わせ、**Prettier** が整形と Tailwind クラスの
-ソート、**Stylelint 17** が `src/style.css` と全 SFC スタイルブロック、
+ソート、**Stylelint 18** が `src/style.css` と全 SFC スタイルブロック、
 **dependency-cruiser 18** が `src/` の import グラフ（循環なし・孤立なし・
 出荷コードからの devDependency / Node core import なし）をゲートします。
 
@@ -989,6 +992,8 @@ TypeScript/Vue・Python・Rust、そして GitHub Actions ワークフロー自�
 │  ├─ identify.py         #   Civitai ハッシュ逆引き
 │  ├─ native.py           #   プリビルドコア ローダー（プラットフォームタグ・API ハンドシェーク）
 │  ├─ http_client.py      #   すべてのハブ往復用の共有 aiohttp セッション
+│  ├─ hf_endpoint.py      #   Hugging Face エンドポイント選択（hf-mirror.com ミラー）
+│  ├─ readme.py           #   ハブ README の取得・サニタイズ・ノートへのマージ
 │  ├─ watcher.py          #   任意のライブラリ監視（native notify・既定 OFF）
 │  ├─ auth.py · config.py · thread.py · utils.py
 ├─ native/                # Rust ワークスペース（GPL-3.0・帰属は native/NOTICE）

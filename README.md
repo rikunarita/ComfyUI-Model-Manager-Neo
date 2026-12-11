@@ -39,7 +39,7 @@ in a **prebuilt pure-Rust core**.
 
 ![ESLint](https://img.shields.io/badge/ESLint-10-4B32C3.svg?logo=eslint&logoColor=white)
 ![Prettier](https://img.shields.io/badge/Prettier-3-F7B93E.svg?logo=prettier&logoColor=black)
-![Stylelint](https://img.shields.io/badge/Stylelint-17-263238.svg?logo=stylelint&logoColor=white)
+![Stylelint](https://img.shields.io/badge/Stylelint-18-263238.svg?logo=stylelint&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-0.17.5-D7FF64.svg?logo=ruff&logoColor=black)
 ![mypy](https://img.shields.io/badge/mypy-static_types-2A6DB2.svg)
 ![Fallow](https://img.shields.io/badge/Fallow-dead_code_%C2%B7_dupes-2E7D32.svg)
@@ -362,6 +362,27 @@ command palette.
   (recorded hashes first, then a single-pass hash of the file).
 - Everything is loaded on demand when a model is opened — there is no
   library-wide scan step.
+
+</details>
+
+<details>
+<summary><b>Version-aware re-download</b></summary>
+
+The model-detail toolbar has a combined **refresh + download** button next to
+**Open model page** and **Identify by hash**:
+
+- **Re-download latest version** resolves the hub's current default revision,
+  keeps the local type/folder/file name, and replaces the model through the
+  normal Download List task.
+- **Check versions / download a version** asks for a **full 40-character
+  commit hash** on Hugging Face / ModelScope. On CivitAI it lists the model's
+  version names; the selected version becomes a new download task.
+
+The existing model, its previews and its notes are moved aside only after the
+new transfer has completed successfully. Installation uses an atomic replacement;
+if anything fails, the original set is restored. If the file changed after the
+task was created, replacement is refused rather than overwriting the edit.
+The Download List opens with live progress for either action.
 
 </details>
 
@@ -708,7 +729,7 @@ the PrimeVue dependency itself, the batch-scan feature, the copy-node button and
 ### <img src="https://api.iconify.design/lucide/cpu.svg?color=%230ea5e9" width="26" height="26" align="middle" alt=""> Backend & engine
 
 The deepest changes are below the UI. The original is pure Python (7 backend
-modules, 19 HTTP routes); Neo grows to 16 Python modules and 42 routes,
+modules, 19 HTTP routes); Neo grows to 18 Python modules and 42 routes,
 and moves every hot path into a prebuilt Rust extension (`native/`, PyO3 over
 the Stable ABI — see [the engine table](#the-engine)).
 A pure-Python fallback survives only where a degraded answer beats an error:
@@ -787,7 +808,7 @@ _Why pale turquoise of all colours? Because this is **Neo**._
 ### <img src="https://api.iconify.design/lucide/hammer.svg?color=%2365a30d" width="26" height="26" align="middle" alt=""> Toolchain
 
 The lint and format pipeline is a conventional, fully configured
-**ESLint 10 flat config** + **Prettier** + **Stylelint 17** setup for the
+**ESLint 10 flat config** + **Prettier** + **Stylelint 18** setup for the
 frontend, **Ruff** + **mypy** for the Python backend, and **clippy
 `-D warnings`** + **rustfmt** for the Rust workspace, complemented by
 **dependency-cruiser** (import-graph gate) and [Fallow](https://fallow.tools)
@@ -804,24 +825,6 @@ three OSes, and the official-`zipnn` cross-validation (see
 ## <img src="https://api.iconify.design/lucide/trash-2.svg?color=%23ef4444" width="34" height="34" align="middle" alt=""> Removed features
 
 <a id="removed-feature"></a>
-
-### Version-aware re-download
-
-The model-detail toolbar has a combined **refresh + download** button next to
-**Open model page** and **Identify by hash**:
-
-- **Re-download latest version** resolves the hub's current default revision,
-  keeps the local type/folder/file name, and replaces the model through the
-  normal Download List task.
-- **Check versions / download a version** asks for a **full 40-character
-  commit hash** on Hugging Face / ModelScope. On CivitAI it lists the model's
-  version names; the selected version becomes a new download task.
-
-The existing model, its previews and its notes are moved aside only after the
-new transfer has completed successfully. Installation uses an atomic replacement;
-if anything fails, the original set is restored. If the file changed after the
-task was created, replacement is refused rather than overwriting the edit.
-The Download List opens with live progress for either action.
 
 ### UI performance marks
 
@@ -944,7 +947,7 @@ documents the workspace, the test pyramid and the fuzzing setup.
 | `pnpm rebuild`                        | Remove `node_modules/` **and** `web/`, reinstall, then rebuild          |
 | `pnpm typecheck`                      | `vue-tsc --noEmit` type checking                                        |
 | `pnpm lint` / `pnpm lint:fix`         | ESLint (flat config)                                                    |
-| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 17 (CSS + Vue SFC style blocks, Tailwind v4 aware)            |
+| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 18 (CSS + Vue SFC style blocks, Tailwind v4 aware)            |
 | `pnpm deps`                           | dependency-cruiser: import-graph gate (needs Node ≥ 22)                 |
 | `pnpm deps:graph`                     | write `dependency_graph.svg` of the module graph                        |
 | `pnpm format` / `pnpm format:check`   | Prettier (with the Tailwind plugin)                                     |
@@ -977,7 +980,7 @@ finding.
 **ESLint 10** flat config wires together `typescript-eslint`,
 `eslint-plugin-vue`, `eslint-plugin-import-x`, `eslint-plugin-tailwindcss` and
 `eslint-config-prettier`; **Prettier** formats and sorts Tailwind classes;
-**Stylelint 17** lints `src/style.css` and every SFC style block;
+**Stylelint 18** lints `src/style.css` and every SFC style block;
 **dependency-cruiser 18** gates the import graph of `src/` (no cycles, no
 orphans, no devDependency or Node core imports from shipped code).
 
@@ -1019,6 +1022,8 @@ accepted finding recorded with its reason — see
 │  ├─ identify.py         #   Civitai hash reverse-lookup
 │  ├─ native.py           #   prebuilt-core loader (platform tag, API handshake)
 │  ├─ http_client.py      #   shared aiohttp session for every hub round trip
+│  ├─ hf_endpoint.py      #   Hugging Face endpoint selection (hf-mirror.com mirror)
+│  ├─ readme.py           #   hub README fetch + allowlist sanitize + notes merge
 │  ├─ watcher.py          #   optional library watcher (native notify, default off)
 │  ├─ auth.py · config.py · thread.py · utils.py
 ├─ native/                # Rust workspace (GPL-3.0; attributions in native/NOTICE)

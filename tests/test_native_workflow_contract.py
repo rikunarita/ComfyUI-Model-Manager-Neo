@@ -10,17 +10,18 @@ that no single test owned:
 * ``native.yml`` publish staging         — the ``targets`` dict,
 * ``native.yml`` size-budget             — the shape loop + file-name map,
 * ``native.yml`` integration staging     — the ``need=`` file-name map,
-* the Phase-7 test modules' own tables (script / recipe / verifier /
+* the distribution test modules' own tables (script / recipe / verifier /
   size-budget / publish staging).
 
 A drift between any two of them is the "both ends tested, the JOINT untested"
 gap Agent/MEMO.md keeps recording. The set equality was verified by hand
-once (§26.4); this file makes it permanent, and adds the three CI-side pins
-that hand-check did not cover:
+once (that session is in the git history); this file makes it permanent, and
+adds the three CI-side pins that hand-check did not cover:
 
 1. every ``verify_native_binary.py <tag> <path>`` invocation names ITS OWN
    artifact (a step pointed at the sibling flavour verifies the wrong file and
-   leaves the intended one unchecked — the fail-open family §22 fixed),
+   leaves the intended one unchecked — the fail-open family an earlier
+   distribution audit fixed),
 2. every ARM64 cell installs an ARM64 INTERPRETER (``architecture: arm64`` /
    ``arch: arm64``); without it setup-python falls back to the runner default
    and the cell silently tests x64-under-emulation,
@@ -40,6 +41,7 @@ import ast
 import fnmatch
 import re
 import textwrap
+import tomllib
 
 import pytest
 import yaml
@@ -211,13 +213,13 @@ def test_the_ten_tag_shape_agrees_across_every_writer_and_reader(monkeypatch):
     assert _integration_name_map() == SHAPE, "native.yml integration staging map"
 
 
-def test_the_phase7_test_tables_match_the_shipped_shape():
+def test_the_distribution_test_tables_match_the_shipped_shape():
     """The tests' own tables are the last spelling — they drift too.
 
-    ``test_build_native_recipe.py`` (§30.3) keeps its expectations as tuples
-    per OS family; the tag and file-name columns are the part that must agree
-    with the distribution, and the row key must equal the tag column (a row
-    keyed by one tag but asserting another would test the wrong recipe).
+    ``test_build_native_recipe.py`` keeps its expectations as tuples per OS
+    family; the tag and file-name columns are the part that must agree with
+    the distribution, and the row key must equal the tag column (a row keyed
+    by one tag but asserting another would test the wrong recipe).
     """
     import test_build_native_recipe
     import test_build_native_script
@@ -453,8 +455,9 @@ def test_the_linux_import_matrix_covers_both_flavours_and_both_315_builds():
     An abi3t artifact loads on BOTH 3.15 builds, so pointing the 3.15 cells at
     the plain ``linux-x86_64`` tag still imports successfully — the abi3t
     column of the load table would simply never be exercised. The flavour
-    assertion added in §31 checks the INTERPRETER, not the tag, so the pairing
-    has to be pinned here (measured: the swap survived the whole suite).
+    assertion (``test_the_abi3_import_cells_assert_the_interpreter_flavour``
+    in ``test_distribution.py``) checks the INTERPRETER, not the tag, so the
+    pairing has to be pinned here (measured: the swap survived the whole suite).
     """
     cells = _workflow()["jobs"]["abi3-import"]["strategy"]["matrix"]["include"]
     assert [(c["python-version"], c["freethreaded"], c["tag"]) for c in cells] == [
@@ -739,7 +742,11 @@ out.write_text(json.dumps(report), encoding="utf-8")
     # workflow step itself must export it to the assertion's python3 process.
     env.pop("CROSSCHECK_JSON", None)
     proc = subprocess.run(
-        [_bash_executable(), "--noprofile", "--norc", "-e", "-o", "pipefail", str(script_path)],
+        # The runner's real invocation of a `run:` step with NO `shell:` key on
+        # Linux: `bash -e <script>` (actions/runner ScriptHandler — see
+        # tests/test_integration_staging.py::_run for the same reasoning).
+        # `--norc` is added only so a developer's ~/.bashrc cannot interfere.
+        [_bash_executable(), "--norc", "-e", str(script_path)],
         cwd=str(tmp_path),
         capture_output=True,
         text=True,
@@ -799,3 +806,75 @@ def test_the_build_jobs_dual_flavour_smokes_assert_the_free_threaded_leg(job):
     assert "assert not sys._is_gil_enabled()" in run, f"{job}: the FT smoke lost its flavour assertion"
     assert f'PYTHONPATH=native/bin/{tag} "$PY315T"' in run, (job, tag)
     assert f'PYTHONPATH=native/bin/{tag} "$PY315"' in run, (job, tag)
+
+
+# ---------------------------------------------------------------------------
+# 6. the fuzz surface: every target is declared, seeded and fuzzed by BOTH workflows
+# ---------------------------------------------------------------------------
+FUZZ_DIR = REPO_ROOT / "native" / "crates" / "znn-codec" / "fuzz"
+FUZZ_LONG_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "fuzz-long.yml"
+
+
+def _fuzz_smoke_targets() -> list[str]:
+    """The target list of native.yml's fuzz-smoke ``for t in ...; do`` loop."""
+    for step in _steps("fuzz-smoke"):
+        match = re.search(r"for t in ([^;]+); do", step.get("run") or "")
+        if match:
+            return match.group(1).split()
+    pytest.fail("native.yml's fuzz-smoke job no longer carries a `for t in ...; do` target loop")
+
+
+def _fuzz_long_targets() -> list[str]:
+    workflow = yaml.safe_load(FUZZ_LONG_WORKFLOW.read_text(encoding="utf-8"))
+    return list(workflow["jobs"]["fuzz"]["strategy"]["matrix"]["target"])
+
+
+def test_every_fuzz_target_is_declared_seeded_and_fuzzed_by_both_workflows():
+    """Four spellings of ONE list, hand-synced until now.
+
+    A fuzz target exists in four places that nothing compared:
+
+    * ``fuzz_targets/<name>.rs`` on disk (what ``cargo fuzz`` can build),
+    * the ``[[bin]]`` table in ``fuzz/Cargo.toml`` (what it is allowed to build),
+    * native.yml's fuzz-smoke ``for t in ...`` loop (the per-push 60 s gate),
+    * fuzz-long.yml's ``matrix.target`` (the weekly long-budget gate).
+
+    Adding a target and forgetting a workflow leaves the new hostile-input
+    surface with NO continuous fuzzing while every gate stays green - the exact
+    "both ends tested, the JOINT untested" gap this file exists for. Measured
+    when this pin was added: all four agreed on seven targets, so the drift
+    risk was still latent.
+
+    The committed seed corpus is pinned here too, and it was NOT latent: six of
+    the seven targets carried committed corpora (6-125 seeds) and the seventh -
+    the hostile-WebP decode surface, added as an ADOPTION PRECONDITION for the
+    pure-Rust WebP codec - had none. libFuzzer starting from an empty corpus
+    with no ``-dict=`` has to synthesise the 12-byte ``RIFF<size>WEBP``
+    prologue by chance before it reaches a single line of the bitstream
+    decoder, and a rejected magic gives it no coverage gradient to climb: the
+    60 s smoke (and even the 3 h budget) would exercise the header rejection
+    and never the decoder the precondition was written for.
+    """
+    on_disk = sorted(path.stem for path in (FUZZ_DIR / "fuzz_targets").glob("*.rs"))
+    assert on_disk, "no fuzz targets on disk - every comparison below would pass on an empty set"
+
+    fuzz_toml = tomllib.loads((FUZZ_DIR / "Cargo.toml").read_text(encoding="utf-8"))
+    declared = sorted(binary["name"] for binary in fuzz_toml.get("bin", []))
+    assert declared == on_disk, f"fuzz/Cargo.toml [[bin]] drift: {sorted(set(declared) ^ set(on_disk))}"
+
+    smoke, long_run = _fuzz_smoke_targets(), _fuzz_long_targets()
+    assert sorted(smoke) == on_disk, f"native.yml fuzz-smoke loop drift: {sorted(set(smoke) ^ set(on_disk))}"
+    assert sorted(long_run) == on_disk, f"fuzz-long.yml matrix drift: {sorted(set(long_run) ^ set(on_disk))}"
+    assert len(smoke) == len(set(smoke)), f"duplicate target in the smoke loop: {smoke}"
+
+    seedless = []
+    for target in on_disk:
+        corpus = FUZZ_DIR / "corpus" / target
+        seeds = [p for p in corpus.glob("*") if p.is_file()] if corpus.is_dir() else []
+        if not seeds:
+            seedless.append(target)
+    assert not seedless, (
+        f"fuzz targets with no committed seed corpus: {seedless} - an unseeded libFuzzer run cannot "
+        "reach the format's decoder, so the gate is vacuous. Add hand-designed structural seeds "
+        "(both a valid container and hostile mutations of it) under fuzz/corpus/<target>/."
+    )

@@ -59,7 +59,10 @@ impl Default for WebpEncodeOpts {
 }
 
 /// Every failure mode of the preview WebP codec (mapped to a Python
-/// `RuntimeError` by `mm-core`; the caller falls back to the PIL path).
+/// `RuntimeError` by `mm-core`; `py/utils.py` wraps it in the historical
+/// "Unsupported or corrupt preview image" wording — the download-completion
+/// path warns and skips such a preview, the editor path surfaces it; the
+/// PIL re-encode fallback was retired with the `MM_NATIVE` switch).
 #[derive(thiserror::Error, Debug)]
 pub enum WebpError {
     /// zenwebp could not decode the input (corrupt / truncated / unsupported).

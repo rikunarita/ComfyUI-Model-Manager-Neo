@@ -37,7 +37,7 @@
 
 ![ESLint](https://img.shields.io/badge/ESLint-10-4B32C3.svg?logo=eslint&logoColor=white)
 ![Prettier](https://img.shields.io/badge/Prettier-3-F7B93E.svg?logo=prettier&logoColor=black)
-![Stylelint](https://img.shields.io/badge/Stylelint-17-263238.svg?logo=stylelint&logoColor=white)
+![Stylelint](https://img.shields.io/badge/Stylelint-18-263238.svg?logo=stylelint&logoColor=white)
 ![Ruff](https://img.shields.io/badge/Ruff-0.17.5-D7FF64.svg?logo=ruff&logoColor=black)
 ![mypy](https://img.shields.io/badge/mypy-static_types-2A6DB2.svg)
 ![Fallow](https://img.shields.io/badge/Fallow-dead_code_%C2%B7_dupes-2E7D32.svg)
@@ -324,6 +324,22 @@ Node.js 也不需要編譯器 —— 一次普通的 `import` 即可載入核心
 </details>
 
 <details>
+<summary><b>依版本重新下載</b></summary>
+
+模型詳細頂部欄的**重新整理＋下載**組合按鈕提供兩種操作：
+
+- **重新下載最新版本**：取得儲存庫預設修訂版本，保留目前類型、目錄和檔名，
+  透過普通下載任務替換。
+- **檢查版本 / 下載新版本**：Hugging Face / ModelScope 需要輸入**完整的
+  40 位提交雜湊**；CivitAI 則顯示版本名稱清單供選擇。
+
+只有新檔案下載並通過完整性檢查後，才會移走現有模型、預覽和說明。替換是
+原子的，失敗時復原原檔案；任務建立後檔案若被修改，則拒絕覆寫。進度顯示在
+下載清單中。
+
+</details>
+
+<details>
 <summary><b>設定與 i18n</b></summary>
 
 - **Civitai**、**Hugging Face** 與 **ModelScope** 的 API 金鑰，本地儲存於
@@ -590,8 +606,8 @@ WebP 編解碼使用 zenwebp（AGPL-3.0）—— 全文見
 
 本節按 GPL-3.0 授權的要求明示 fork 的差異。比較基準為
 [`hayden-cn/ComfyUI-Model-Manager`](https://github.com/hayden-cn/ComfyUI-Model-Manager)
-**v2.8.5**。功能被保留並擴展；被_移除_的共有三樣：PrimeVue 相依本身、
-批次掃描功能，、複製節點按鈕和 UI 效能標記 —— 見[被移除的功能](#removed-features)。
+**v2.8.5**。功能被保留並擴展；被_移除_的共有四樣：PrimeVue 相依本身、
+批次掃描功能、複製節點按鈕和 UI 效能標記 —— 見[被移除的功能](#removed-features)。
 
 ### <img src="https://api.iconify.design/lucide/palette.svg?color=%23d946ef" width="26" height="26" align="middle" alt=""> 介面
 
@@ -608,7 +624,7 @@ WebP 編解碼使用 zenwebp（AGPL-3.0）—— 全文見
 ### <img src="https://api.iconify.design/lucide/cpu.svg?color=%230ea5e9" width="26" height="26" align="middle" alt=""> 後端與引擎
 
 最主要的改變在介面之下的層。原版為純 Python（7 個後端模組、19 條 HTTP
-路由）；Neo 增加到 16 個 Python 模組、42 條路由，並把所有熱點路徑移入
+路由）；Neo 增加到 18 個 Python 模組、42 條路由，並把所有熱點路徑移入
 預建置 Rust 擴充套件（`native/`，基於 Stable ABI 的 PyO3 —— 見
 [引擎表](#the-engine-a-prebuilt-pure-rust-core)）。純 Python 回退只保留在
 「降級回答優於報錯」的地方：
@@ -680,7 +696,7 @@ _為什麼偏偏是淡綠松石？因為這是 **Neo**。_
 ### <img src="https://api.iconify.design/lucide/hammer.svg?color=%2365a30d" width="26" height="26" align="middle" alt=""> 工具鏈
 
 lint 與格式化流水線是一套約定俗成、配置完整的組合：前端 **ESLint 10
-flat config** + **Prettier** + **Stylelint 17**，Python 後端 **Ruff** +
+flat config** + **Prettier** + **Stylelint 18**，Python 後端 **Ruff** +
 **mypy**，Rust 工作區 **clippy `-D warnings`** + **rustfmt**，並由
 **dependency-cruiser**（匯入圖關卡）與 [Fallow](https://fallow.tools)
 （死程式碼與重複）補全。品質由五層測試金字塔保障：Rust 單元測試、golden
@@ -695,19 +711,6 @@ flat config** + **Prettier** + **Stylelint 17**，Python 後端 **Ruff** +
 ## <img src="https://api.iconify.design/lucide/trash-2.svg?color=%23ef4444" width="34" height="34" align="middle" alt=""> 被移除的功能
 
 <a id="removed-feature"></a>
-
-### 依版本重新下載
-
-模型詳細頂部欄的**重新整理＋下載**組合按鈕提供兩種操作：
-
-- **重新下載最新版本**：取得儲存庫預設修訂版本，保留目前類型、目錄和檔名，
-  透過普通下載任務替換。
-- **檢查版本 / 下載新版本**：Hugging Face / ModelScope 需要輸入**完整的
-  40 位提交雜湊**；CivitAI 則顯示版本名稱清單供選擇。
-
-只有新檔案下載並通過完整性檢查後，才會移走現有模型、預覽和說明。替換是
-原子的，失敗時復原原檔案；任務建立後檔案若被修改，則拒絕覆寫。進度顯示在
-下載清單中。
 
 ### UI 效能標記
 
@@ -819,7 +822,7 @@ universal2、maturin/MSVC 生成 Windows）；[`native/README.md`](native/README
 | `pnpm rebuild`                        | 刪除 `node_modules/` **與** `web/`，重新安裝後建置            |
 | `pnpm typecheck`                      | `vue-tsc --noEmit` 類型檢查                                   |
 | `pnpm lint` / `pnpm lint:fix`         | ESLint（flat config）                                         |
-| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 17（CSS + Vue SFC style 塊，相容 Tailwind v4）      |
+| `pnpm lint:css` / `pnpm lint:css:fix` | Stylelint 18（CSS + Vue SFC style 塊，相容 Tailwind v4）      |
 | `pnpm deps`                           | dependency-cruiser：匯入圖關卡（需要 Node ≥ 22）              |
 | `pnpm deps:graph`                     | 輸出模組圖 `dependency_graph.svg`                             |
 | `pnpm format` / `pnpm format:check`   | Prettier（帶 Tailwind 外掛）                                  |
@@ -849,7 +852,7 @@ ESLint + Stylelint + Prettier，後端 Ruff），外加完整的 `pnpm typecheck
 **ESLint 10** flat config 串聯 `typescript-eslint`、`eslint-plugin-vue`、
 `eslint-plugin-import-x`、`eslint-plugin-tailwindcss` 與
 `eslint-config-prettier`；**Prettier** 負責格式化與 Tailwind 類排序；
-**Stylelint 17** 檢查 `src/style.css` 與所有 SFC style 塊；
+**Stylelint 18** 檢查 `src/style.css` 與所有 SFC style 塊；
 **dependency-cruiser 18** 把關 `src/` 的匯入圖（無迴圈、無孤兒、出貨
 程式碼不匯入 devDependency 與 Node core）。
 
@@ -887,6 +890,8 @@ Actions 設定本身）、**OSV-Scanner**（全部四個相依面；PR 以新引
 │  ├─ identify.py         #   Civitai 雜湊反查
 │  ├─ native.py           #   預建置核心載入器（平台 tag、API 握手）
 │  ├─ http_client.py      #   所有 hub 往返共享的 aiohttp 會話
+│  ├─ hf_endpoint.py      #   Hugging Face 端點選擇（hf-mirror.com 鏡像）
+│  ├─ readme.py           #   hub README 取得、允許清單淨化與筆記合併
 │  ├─ watcher.py          #   可選的模型庫監視（native notify，預設關閉）
 │  ├─ auth.py · config.py · thread.py · utils.py
 ├─ native/                # Rust 工作區（GPL-3.0；歸屬見 native/NOTICE）

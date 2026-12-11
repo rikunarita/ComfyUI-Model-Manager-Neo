@@ -78,6 +78,9 @@ dev = [
 #
 # The extension directory name contains a dash, so mypy cannot treat it as a
 # package; the backend modules are checked file-wise instead (`files` below).
+# EVERY module under py/ must be listed there — a new py/ module left out of
+# `files` is silently not type-checked (the config-less mypy run would find
+# nothing to complain about).
 # `check_untyped_defs` catches real defects inside bodies even where signatures
 # are still loose; `disallow_untyped_defs` is left off deliberately - annotating
 # ~3k lines of aiohttp handlers is a dedicated follow-up, not part of this pass.
@@ -100,6 +103,8 @@ files = [
     "py/search.py",
     "py/identify.py",
     "py/http_client.py",
+    "py/hf_endpoint.py",
+    "py/readme.py",
     "py/watcher.py",
 ]
 ignore_missing_imports = true

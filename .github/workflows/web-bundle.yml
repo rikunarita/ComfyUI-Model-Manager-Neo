@@ -12,8 +12,9 @@
 # This workflow is the web/ counterpart of native.yml's publish-bin job:
 # on every push to `main` that touches a frontend build input (paths
 # filter below, verified against vite.config.ts + pnpm-workspace.yaml:
-# src/ incl. ?raw asset imports, the index.html entry, the build config
-# files, and the pnpm manifest trio) it rebuilds web/ with the EXACT CI
+# src/, the one bundled asset tree (assets/HashReverse-Icon), the index.html
+# entry, the build config files, the pnpm manifest trio and pyproject.toml
+# (the version stamp)) it rebuilds web/ with the EXACT CI
 # toolchain - same pnpm (via packageManager), same node version, same
 # `pnpm exec vite build` command as ci.yml - and commits the result back
 # as github-actions[bot]; no-op when the rebuild is byte-identical.
@@ -29,12 +30,16 @@
 # bundle - more moving parts for the same guarantee.
 #
 # Race safety - TWO writers to main now: publish-bin (native/bin/) and
-# this job (web/). Both push steps are rebase-safe (fetch + rebase +
-# retry; publish-bin got the same hardening the same day), and the write
-# paths are disjoint, so a rebase can never conflict on content. Token-
-# created commits do not trigger new workflow runs (publish-bin header),
-# and web/ is deliberately NOT in this workflow's own paths filter -
-# belt to the braces against a self-trigger loop.
+# this job (web/). Both push steps are SHALLOW-SAFE: on a rejected push they
+# fetch origin/main, `git reset --hard FETCH_HEAD`, REBUILD the artifact from
+# the fresh tip, re-commit and retry (publish-bin got the same hardening the
+# same day). Rebasing is NOT an option here - the checkout is shallow
+# (actions/checkout default fetch-depth: 1), so a depth-limited fetch cannot
+# produce a merge-base and the rebase replays the grafted root (native run
+# #500). The write paths are disjoint, so the reset can never clobber the
+# other writer's content. Token-created commits do not trigger new workflow
+# runs (publish-bin header), and web/ is deliberately NOT in this workflow's
+# own paths filter - belt to the braces against a self-trigger loop.
 name: web-bundle
 
 on:
@@ -44,9 +49,13 @@ on:
       # Frontend build inputs (verified against vite.config.ts and
       # pnpm-workspace.yaml - everything the build or its gates read):
       - src/** # app sources (bundled, incl. vue/tsc paths)
-      - assets/** # artwork imported into the bundle (e.g. the
-        #   HashReverse-Icon SVG via ?raw in
-        #   src/components/HashReverseIcon.vue)
+      - assets/HashReverse-Icon/** # the ONLY asset bundled into web/: imported
+        #   via `?raw` in src/components/HashReverseIcon.vue. The sibling
+        #   asset trees are NOT build inputs - AIModelHub-Logos,
+        #   Folder-Icons and NOPREVIEW-Icon are served at RUNTIME by
+        #   py/information.py's `/model-manager/assets/<name>.svg` route, and
+        #   assets/demo/ holds the README media - so they stay out of the
+        #   filter (a demo-artwork commit must not trigger a bundle rebuild).
       - index.html # vite entry
       - vite.config.ts # build config: outDir, plugins, defines, aliases
       - postcss.config.js # CSS pipeline (Tailwind v4)
@@ -54,6 +63,15 @@ on:
       - package.json # dependency manifests + the packageManager pin
       - pnpm-lock.yaml # resolved versions (the Dependabot surface)
       - pnpm-workspace.yaml # tree-wide overrides + minimumReleaseAge policy
+      - pyproject.toml # read BY THE BUILD: vite.config.ts's
+        #   createWebVersion() plugin stamps web/version.yaml's `version:`
+        #   from `[project].version` here. Without this entry a version-only
+        #   commit (the release-prep bump) left web/ stale AND made ci.yml's
+        #   version-triple test red until someone rebuilt the bundle by hand
+        #   (which is exactly what 9094682 "chore: v0.4.0 バージョン同期＋web/
+        #   再ビルド" had to do before this workflow existed). A pyproject edit
+        #   outside the version over-triggers, and that rebuild is a
+        #   byte-identical no-op.
       # web/ (the output) is deliberately NOT a trigger path: the bot's own
       # commit must never re-run this workflow (and token-created commits do
       # not trigger push workflows anyway).

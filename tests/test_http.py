@@ -746,7 +746,8 @@ async def test_hf_searcher_uses_the_recursive_tree_for_sizes(hub_factory, monkey
 # plus the "no direct requests in py/" invariant.
 # ---------------------------------------------------------------------------
 def _webp_bytes(rgb=(200, 30, 30), size=(8, 8)) -> bytes:
-    """A real (tiny) WebP so `_write_preview_content`'s PIL re-encode succeeds."""
+    """A real (tiny) WebP so `_write_preview_content`'s native pipeline
+    (zenwebp decode of the WebP input, zenwebp re-encode) succeeds."""
     import io
 
     from PIL import Image
@@ -766,6 +767,38 @@ async def test_fetch_preview_returns_body_and_content_type(hub_factory):
     assert got_body == body
     assert got_ct == "image/webp"
     assert hub.calls == [("GET", "/p.webp")]
+
+
+@pytest.mark.asyncio
+async def test_video_extension_falls_back_through_content_type_then_mp4(hub_factory, model_lib):
+    """The video preview extension chain's OTHER two links (the URL-suffix
+    link is pinned by
+    ``test_video_preview_keeps_the_url_extension_when_the_content_type_is_generic``):
+    a stream URL with NO filename extension must take its extension from the
+    Content-Type map (video/webm -> .webm), and a content type the map does
+    not know (video/mpeg) must fall back to ".mp4". Dropping either link
+    silently renames stored previews - or string-formats ``None`` into the
+    file name ("mNone") - and every other preview test stays green."""
+    import os
+
+    utils = import_ext("utils")
+    checkpoints = str(model_lib / "checkpoints")
+    for name in ("a.safetensors", "b.safetensors"):
+        with open(os.path.join(checkpoints, name), "wb") as f:
+            f.write(b"x")
+    webm = b"\x1aE\xdf\xa3" + b"w" * 64  # EBML magic
+    mpeg = b"\x00\x00\x01\xb3" + b"m" * 64  # a video/* body the map does not know
+    hub = await hub_factory(
+        {
+            "GET /stream": (200, webm, {"Content-Type": "video/webm"}),
+            "GET /other": (200, mpeg, {"Content-Type": "video/mpeg"}),
+        }
+    )
+    await utils.save_model_preview(os.path.join(checkpoints, "a.safetensors"), f"{hub.base}/stream")
+    await utils.save_model_preview(os.path.join(checkpoints, "b.safetensors"), f"{hub.base}/other")
+    assert os.path.isfile(os.path.join(checkpoints, "a.webm")), "the content-type map link picks .webm"
+    assert os.path.isfile(os.path.join(checkpoints, "b.mp4")), "an unmapped video/* falls back to .mp4"
+    assert not os.path.exists(os.path.join(checkpoints, "bNone")), "None must never reach the file name"
 
 
 @pytest.mark.asyncio
@@ -886,6 +919,115 @@ async def test_save_model_preview_local_branch_reads_the_stored_file(model_lib):
 
     await utils.save_model_preview(model_path, "/model-manager/preview/checkpoints/0/src.webp")
     assert os.path.isfile(os.path.join(checkpoints, "m.webp"))
+
+
+@pytest.mark.asyncio
+async def test_save_model_preview_skips_data_urls(model_lib, monkeypatch):
+    """Browser-local exclusion covers `data:` exactly like `blob:` (the
+    aiohttp-migration parity list): never fetched, never written, warned with the historical
+    browser-local wording. A regression that checks only `blob:` falls into
+    the invalid-URL warning - different wording, same skip - so the message
+    class is pinned, not just the absence of a fetch."""
+    _skip_without_native()
+    import os
+
+    utils = import_ext("utils")
+    http_client = import_ext("http_client")
+
+    async def no_fetch(*_a, **_k):
+        raise AssertionError("a data: URL must not reach the HTTP layer")
+
+    monkeypatch.setattr(http_client, "fetch_preview", no_fetch)
+    warned: list[str] = []
+    monkeypatch.setattr(utils, "print_warning", lambda msg, *_a: warned.append(msg))
+
+    model_path = os.path.join(str(model_lib / "checkpoints"), "m.safetensors")
+    with open(model_path, "wb") as f:
+        f.write(b"x")
+    await utils.save_model_preview(model_path, "data:image/png;base64,AAAA")
+    assert not os.path.exists(os.path.join(str(model_lib / "checkpoints"), "m.webp"))
+    assert any("browser-local" in w for w in warned), warned
+
+
+def test_resolve_local_preview_refuses_traversal(model_lib):
+    """Containment at the local-preview read (the aiohttp-migration junction):
+    the preview
+    SOURCE string is not trusted input (the download-completion path feeds it
+    from hub page data, the editor path from a POST body), so a
+    `/model-manager/preview/<type>/<index>/...` URL whose tail leaves the
+    model root with a `..` segment must resolve to NOTHING - reading any file
+    the ComfyUI process can reach would smuggle it into the preview slot,
+    retrievable over the public preview route. The live
+    `GET /model-manager/preview/...` route applies the same realpath guard
+    (py/information.py); this closes the mirror image of it."""
+    import os
+
+    utils = import_ext("utils")
+    (model_lib / "private.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/../private.png") is None
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/a/b/../../../private.png") is None
+
+    inside = model_lib / "checkpoints" / "ok.webp"
+    inside.write_bytes(b"RIFF....WEBP")
+    resolved = utils._resolve_local_preview("/model-manager/preview/checkpoints/0/ok.webp")
+    # The resolver returns a join_path()-normalised path (forward slashes -
+    # the same shape the live preview route builds and open() accepts on
+    # every platform), NOT pathlib's OS-native flavour: on Windows a
+    # `str(Path)` comparison would fail on the separators alone (observed on
+    # the native workflow's Windows integration cells). Compare against the
+    # production normalisation and re-check that it really is the file.
+    assert resolved == utils.join_path(str(model_lib / "checkpoints"), "ok.webp")
+    assert resolved is not None and os.path.isfile(resolved)
+
+
+@pytest.mark.asyncio
+async def test_resolve_preview_sources_refuses_traversal(model_lib):
+    """Editor-path junction: an escaping local preview URL must fail to
+    resolve (surfaced in the historical `invalid preview url` failure), and
+    the bytes outside the model root must NEVER be staged."""
+    utils = import_ext("utils")
+    (model_lib / "private.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    staged, failures = await utils.resolve_preview_sources(["/model-manager/preview/checkpoints/0/../private.png"])
+    assert staged == [], "a file outside the model root must not be staged as a preview"
+    assert len(failures) == 1
+
+
+def test_preview_timeout_stays_the_historical_budget():
+    """aiohttp-migration parity: the preview fetch keeps the exact (connect,
+    read) pair the
+    removed `requests.get(timeout=(15, 120))` literals used - the
+    pool-exhaustion analysis behind the aiohttp migration depends on THIS
+    budget being bounded, so the constant, the fetch_preview default binding
+    and the aiohttp timeout mapping (no overall deadline) are all pinned."""
+    import inspect
+
+    http_client = import_ext("http_client")
+    assert http_client.PREVIEW_TIMEOUT == (15.0, 120.0)
+    default = inspect.signature(http_client.fetch_preview).parameters["timeout"].default
+    assert default == http_client.PREVIEW_TIMEOUT
+    timeout = http_client.client_timeout(http_client.PREVIEW_TIMEOUT)
+    assert timeout.connect == 15.0 and timeout.sock_read == 120.0 and timeout.total is None
+
+
+def test_timeout_table_keeps_the_historical_requests_budgets():
+    """aiohttp parity for the REST of the table: every shared timeout constant
+    is the verbatim (connect, read-between-bytes) pair the replaced
+    `requests.get(timeout=…)` literals used - the pool-exhaustion analysis
+    behind the migration is quantified with THESE budgets. search.py aliases
+    SEARCH_TIMEOUT from the shared policy and identify.py's scalar
+    _LOOKUP_TIMEOUT maps onto the same 12/12 pair (client_timeout duplicates a
+    bare float, exactly like requests does). A silent retune would change the
+    hang behaviour of every hub route while all functional tests stay green."""
+    http_client = import_ext("http_client")
+    search = import_ext("search")
+    identify = import_ext("identify")
+    assert http_client.SEARCH_TIMEOUT == (12.0, 12.0)
+    assert http_client.HUB_TIMEOUT == (10.0, 60.0)
+    assert http_client.AVATAR_TIMEOUT == (8.0, 8.0)
+    assert search.SEARCH_TIMEOUT is http_client.SEARCH_TIMEOUT, "search must alias the shared policy"
+    lookup = http_client.client_timeout(identify._LOOKUP_TIMEOUT)
+    assert (lookup.connect, lookup.sock_read, lookup.total) == (12.0, 12.0, None)
 
 
 @pytest.mark.asyncio
@@ -1166,3 +1308,183 @@ async def test_preview_without_native_core_degrades_per_path(model_lib, monkeypa
     # editor path: the failure surfaces with the historical prefix
     with pytest.raises(RuntimeError, match="Failed to save preview entries"):
         utils.write_resolved_previews(model_path, [("up.png", "image/png", png)])
+
+
+def test_sniff_kind_recognises_every_documented_magic():
+    """Magic-byte classification is the ONLY kind detection a preview gets when
+    the hub answers with a generic/empty content-type (multipart uploads and
+    proxied CDN responses routinely do). Each magic decides whether the bytes
+    are stored verbatim (video) or re-encoded (image), so a dropped entry does
+    not merely change an error message - it turns a working preview into
+    ``FileTypeError: expected image or video``."""
+    utils = import_ext("utils")
+    assert utils._sniff_kind(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d") == "image"
+    assert utils._sniff_kind(b"\xff\xd8\xff\xe0\x00\x00\x00\x00\x00\x00") == "image"
+    assert utils._sniff_kind(b"GIF87a\x00\x00\x00\x00\x00\x00") == "image"
+    assert utils._sniff_kind(b"GIF89a\x00\x00\x00\x00\x00\x00") == "image"
+    assert utils._sniff_kind(b"RIFF\x24\x00\x00\x00WEBPVP8 ") == "image"
+    assert utils._sniff_kind(b"BM\x36\x00\x00\x00\x00\x00\x00\x00") == "image", "BMP is a supported preview format"
+    assert utils._sniff_kind(b"\x00\x00\x00\x18ftypmp42") == "video"
+    assert utils._sniff_kind(b"\x00\x00\x00\x1cftypisom") == "video"
+    assert utils._sniff_kind(b"\x1aE\xdf\xa3\x00\x00\x00\x00\x00\x00") == "video"
+    assert utils._sniff_kind(b"\x00" * 12) is None
+    assert utils._sniff_kind(b"") is None
+
+
+@pytest.mark.asyncio
+async def test_fetch_bytes_capped_boundary_is_exact(hub_factory):
+    """The avatar/preview byte cap must be enforced at EXACTLY ``max_bytes``:
+    a body of that size is the last acceptable one, one byte more is refused.
+    A loosened comparison (``> max_bytes * N``, or dropping the check while
+    streaming) still passes a test whose body is comfortably oversized, which
+    is how an in-memory cache guard silently stops being one."""
+    http_client = import_ext("http_client")
+    body = b"x" * 64
+    hub = await hub_factory({"GET /exact": (200, body, {"Content-Type": "image/png"})})
+    assert await http_client.fetch_bytes_capped(f"{hub.base}/exact", max_bytes=64) == body
+    assert await http_client.fetch_bytes_capped(f"{hub.base}/exact", max_bytes=63) is None
+
+
+@pytest.mark.asyncio
+async def test_video_preview_keeps_the_url_extension_when_the_content_type_is_generic(hub_factory, model_lib):
+    """A video preview is stored VERBATIM, so its extension is the only record
+    of what the bytes actually are. The extension comes from the URL first and
+    the content-type map second (``.mp4`` last): a CDN that serves
+    ``application/octet-stream`` for a ``.webm`` must not have the clip filed as
+    an ``.mp4`` (which no player would then treat as Matroska)."""
+    import os
+
+    utils = import_ext("utils")
+    video = b"\x1aE\xdf\xa3" + b"v" * 2048  # EBML head -> _sniff_kind says "video"
+    hub = await hub_factory({"GET /clip.webm": (200, video, {"Content-Type": "application/octet-stream"})})
+    checkpoints = str(model_lib / "checkpoints")
+    model_path = os.path.join(checkpoints, "m.safetensors")
+    with open(model_path, "wb") as f:
+        f.write(b"x")
+
+    await utils.save_model_preview(model_path, f"{hub.base}/clip.webm")
+
+    out = os.path.join(checkpoints, "m.webm")
+    assert os.path.isfile(out), "the URL's .webm must decide the stored extension"
+    assert not os.path.isfile(os.path.join(checkpoints, "m.mp4")), "it must not fall through to the .mp4 default"
+    with open(out, "rb") as f:
+        assert f.read() == video
+
+
+def test_write_resolved_previews_removes_the_slots_a_shrunk_gallery_leaves_behind(model_lib):
+    """Editor-path junction: shrinking a gallery must DELETE the freed slots.
+    ``write_resolved_previews`` writes into positional slots, so without the
+    ``remove_model_preview`` pass a 3-preview gallery edited down to 1 keeps
+    ``m.preview.webp`` / ``m.preview2.webp`` on disk - the listing still finds
+    them, the carousel still shows them, and the user's deletion silently did
+    not happen. A stale sibling of a DIFFERENT extension (left by an older
+    gallery) must go too."""
+    _skip_without_native()
+    import os
+
+    utils = import_ext("utils")
+    checkpoints = str(model_lib / "checkpoints")
+    model_path = os.path.join(checkpoints, "m.safetensors")
+    with open(model_path, "wb") as f:
+        f.write(b"x")
+
+    three = [(f"{i}.webp", "image/webp", _webp_bytes((i * 40 + 9, 10, 10))) for i in range(3)]
+    assert utils.write_resolved_previews(model_path, three) == 3
+    for name in ("m.webp", "m.preview.webp", "m.preview2.webp"):
+        assert os.path.isfile(os.path.join(checkpoints, name)), name
+
+    # a leftover of another extension, as an older gallery would leave behind
+    png_buf = io.BytesIO()
+    from PIL import Image
+
+    Image.new("RGB", (6, 5), (1, 2, 3)).save(png_buf, "PNG")
+    stale = os.path.join(checkpoints, "m.preview3.png")
+    with open(stale, "wb") as f:
+        f.write(png_buf.getvalue())
+
+    assert utils.write_resolved_previews(model_path, [("a.webp", "image/webp", _webp_bytes((9, 9, 9)))]) == 1
+    assert os.path.isfile(os.path.join(checkpoints, "m.webp"))
+    for name in ("m.preview.webp", "m.preview2.webp", "m.preview3.png"):
+        assert not os.path.exists(os.path.join(checkpoints, name)), f"{name} must be removed when the gallery shrinks"
+
+
+@pytest.mark.asyncio
+async def test_gallery_slot_boundaries_are_exact(model_lib, monkeypatch):
+    """The naming scheme has exactly ``len(_PREVIEW_SUFFIXES)`` slots. Both
+    gallery writers must treat that number as INCLUSIVE: a full gallery is
+    legal, one entry past it is refused - and refused on the write path BEFORE
+    anything is deleted (a size check after ``remove_model_preview`` would
+    destroy the existing gallery and then raise). On the tolerant download
+    path the over-the-limit entry is dropped with the "gallery exceeds"
+    warning, never with an IndexError leaking out of the slot lookup."""
+    _skip_without_native()
+    import os
+
+    utils = import_ext("utils")
+    slots = len(utils._PREVIEW_SUFFIXES)
+    assert slots == 20, "the scheme is primary + .preview + .preview2..19"
+
+    checkpoints = str(model_lib / "checkpoints")
+    model_path = os.path.join(checkpoints, "m.safetensors")
+    with open(model_path, "wb") as f:
+        f.write(b"x")
+
+    full = [(f"{i}.webp", "image/webp", _webp_bytes((i + 1, 2, 3), size=(4, 4))) for i in range(slots)]
+    assert utils.write_resolved_previews(model_path, full) == slots
+    assert os.path.isfile(os.path.join(checkpoints, f"m{utils._PREVIEW_SUFFIXES[slots - 1]}.webp"))
+
+    with pytest.raises(RuntimeError, match=r"Too many preview entries: 21 \(max 20\)"):
+        utils.write_resolved_previews(
+            model_path, [*full, ("x.webp", "image/webp", _webp_bytes((1, 2, 3), size=(4, 4)))]
+        )
+    # the refused call must not have touched the gallery it was about to rewrite
+    assert os.path.isfile(os.path.join(checkpoints, "m.webp"))
+    assert os.path.isfile(os.path.join(checkpoints, f"m{utils._PREVIEW_SUFFIXES[slots - 1]}.webp"))
+
+    warned: list[str] = []
+    monkeypatch.setattr(utils, "print_warning", lambda msg, *_a: warned.append(msg))
+    items = [_file_field(f"u{i}.png", _png_bytes(), "image/png") for i in range(slots + 1)]
+    written = await utils.save_model_previews(model_path, items)
+    assert written == slots, "the first `slots` entries are written"
+    assert any("gallery exceeds" in w for w in warned), warned
+    assert not any("out of range" in w for w in warned), f"the slot lookup must be guarded, not raised: {warned}"
+
+
+def _png_bytes(rgb=(5, 6, 7), size=(4, 4)) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, rgb).save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_the_shared_session_honours_environment_proxies():
+    """aiohttp migration parity: `requests` reads ``HTTP(S)_PROXY`` /
+    ``NO_PROXY`` by DEFAULT, aiohttp only opts in - so the shared session must
+    be constructed with ``trust_env=True`` or every hub round trip silently
+    stops working behind a corporate or CI proxy. No mock-hub test can see
+    this (the mock is reached over loopback), so the flag itself is pinned."""
+    http_client = import_ext("http_client")
+    session = await http_client.get_session()
+    assert session.trust_env is True
+
+
+def test_raise_for_status_matches_the_requests_boundaries():
+    """`requests`' ``raise_for_status`` raises for 4xx/5xx ONLY: a 3xx that
+    reaches the call (a 304 revalidation, a redirect aiohttp was told not to
+    follow) is not an error. Tightening the boundary to ``< 300`` would turn
+    those into 500s, and the wording/attribute contract the call sites read
+    (``str(exc)`` verbatim + ``exc.response.status_code`` for the Civitai 401
+    guidance) is pinned here alongside it."""
+    http_client = import_ext("http_client")
+    for status in (200, 204, 301, 302, 304, 399):
+        http_client.raise_for_status(status, "reason", "https://hub.example/x")
+    with pytest.raises(http_client.HttpStatusError) as client_err:
+        http_client.raise_for_status(404, "Not Found", "https://hub.example/x")
+    assert str(client_err.value) == "404 Client Error: Not Found for url: https://hub.example/x"
+    assert client_err.value.response.status_code == 404
+    with pytest.raises(http_client.HttpStatusError) as server_err:
+        http_client.raise_for_status(503, "Service Unavailable", "https://hub.example/x")
+    assert str(server_err.value) == "503 Server Error: Service Unavailable for url: https://hub.example/x"
+    assert server_err.value.response.status_code == 503

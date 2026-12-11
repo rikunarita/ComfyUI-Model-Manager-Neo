@@ -64,11 +64,13 @@ mod webp;
 ///   (`watch_start` / `watch_poll` / `watch_stop` / `watch_diagnostics`,
 ///   the display work). `py/manager.py` and `py/watcher.py` call these directly,
 ///   so a v4 binary must NOT pass the loader handshake of a v5 backend.
-/// * 6 — preview WebP: the WebP codec (`webp_decode` / `webp_encode` /
-///   `webp_encode_animation`, the zenwebp-backed pure-Rust encode/decode/
-///   animation). `py/utils.py` calls these directly (with a
-///   PIL fallback), so a v5 binary must NOT pass the loader handshake of a v6
-///   backend.
+/// * 6 — preview WebP: the WebP codec (`webp_decode` / `webp_decode_animation`
+///   / `webp_encode` / `webp_encode_animation`, the zenwebp-backed pure-Rust
+///   encode/decode/animation). `py/utils.py` calls these directly as the SINGLE encode path
+///   (a failure maps to the historical "Unsupported or corrupt preview image"
+///   `RuntimeError`; the PIL re-encode fallback was retired with the
+///   `MM_NATIVE` switch), so a v5 binary must NOT pass the loader handshake
+///   of a v6 backend.
 const API_VERSION: u32 = 6;
 
 /// `"x.y.z+commit"` — the crate version plus the git commit the binary was

@@ -1060,11 +1060,13 @@ jobs:
     # green. The measured total is recorded in the job summary on EVERY run
     # (the trend is tracked as a follow-up). The old 20 MB hard total is physically
     # unreachable with 8 binaries (the 4 abi3 ones alone measured 18.1 MB).
-    # CURRENT REALITY (the main publish set 602ad96, measured with git ls-tree):
-    # the ten binaries total 43,775,112 B, i.e. the 40 MB guideline is exceeded
-    # by 1,832,072 B (~4 %). The ARM64 pair contributes ~6.93 MB of it. The
+    # CURRENT REALITY (the ten shipped binaries at main tip c38acc9, measured
+    # with `git ls-tree -r -l -- native/bin`): they total 43,766,408 B
+    # = 41.74 MiB, i.e. the 40 MB guideline is exceeded by 1,823,368 B
+    # (1.74 MiB, ~4.35 %). The ARM64 pair contributes ~6.93 MB of it. The
     # total drifts by up to a few kB per rebuild (the commit stamp ships inside
-    # core_version; run 46445656066 measured 43,761,800 B — MEMO). The
+    # core_version; earlier runs measured 43,775,112 B at 602ad96 and
+    # 43,761,800 B at run 46445656066 — MEMO). The
     # guideline stays advisory and the per-binary 5 MB gate (all ten pass)
     # remains the enforced limit; this note exists so the overage is never
     # silently ignored (user decision 2026-10-03 keeps it non-blocking, docs
@@ -1219,11 +1221,12 @@ jobs:
           path: native/bin/_staging
 
       # upload-artifact stores files relative to the least-common ancestor of
-      # the uploaded paths: the linux artifact (two tag dirs) keeps its <tag>/
-      # nesting, while the single-file windows/macos artifacts land BARE. The
-      # loader only accepts bin/<tag>/mm_core.*, so normalize both
-      # shapes here — the publish-bin job solves the same LCA problem
-      # by classifying content instead. On main/PR runs the checkout may
+      # the uploaded paths. All four build jobs upload BOTH flavours WITH
+      # their `<tag>/` directories, so the tag segment survives today (the
+      # linux artifact keeps its nesting exactly like the others); the bare-
+      # file shape below stays as the fallback for whatever a future upload
+      # layout produces — the publish-bin job solves the same LCA problem by
+      # classifying content instead. On main/PR runs the checkout may
       # ALREADY carry committed <tag>/ binaries (publish-bin), so merge
       # FILES into the tag dirs and let the fresh artifact win (this cell must
       # test what THIS run built, exactly like on dev): moving whole

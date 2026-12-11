@@ -325,3 +325,483 @@ async def test_run_hub_upload_degrades_to_go_when_the_hash_stage_fails(tmp_path,
     complete = [d for ev, d in sent if ev == "hf_upload_complete"]
     assert complete and complete[0]["deduplicated"] is False
     assert not any(ev == "hf_upload_error" for ev, _ in sent), "the degradation must not surface an error"
+
+
+class _ExecutorRecorder:
+    """Duck-typed executor that records what was submitted where and defers
+    to the real pool, so run_in_executor keeps its semantics."""
+
+    def __init__(self, real_factory):
+        self._real_factory = real_factory
+        self.calls: list[str] = []
+
+    def submit(self, fn, *args):
+        self.calls.append(getattr(fn, "__name__", repr(fn)))
+        return self._real_factory().submit(fn, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._real_factory(), name)
+
+
+@pytest.mark.asyncio
+async def test_run_hub_upload_keeps_hash_on_the_cpu_pool_and_net_on_the_io_pool(tmp_path, monkeypatch):
+    """Junction pool semantics: the split preflight must keep its documented
+    pools - the NETWORK stage (preflight_remote / transfer) on the io pool,
+    the CPU hash stage on the cpu pool. A swap keeps every behavioural test
+    green (both pools run the same call), so the wiring itself is pinned here
+    by recording which executor each closure was submitted to. The cosmetic
+    ModelScope hash pass (streams_upload_progress False) is CPU work too and
+    must not slide back onto the io pool.
+    """
+    native = _reset_native_loader()
+    if native.core_if_enabled() is None:
+        pytest.skip(f"native core unavailable: {native.reason()}")
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    async def fake_send_json(event, data, sid=None):
+        return None
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    data = os.urandom(512 * 1024 + 13)
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(data)
+    size = len(data)
+
+    cpu = _ExecutorRecorder(utils.cpu_executor)
+    io = _ExecutorRecorder(utils.io_executor)
+    monkeypatch.setattr(utils, "cpu_executor", lambda: cpu)
+    monkeypatch.setattr(utils, "io_executor", lambda: io)
+
+    class FakePoolBackend(upload_hf.HfBackend):
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            # same size, DIFFERENT sha -> "go": the transfer leg must run too
+            return _fake_api("e" * 64, size)
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def upload_one(self, api, payload, in_repo):
+            return (size, False)
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{repo_id}/blob/main/{in_repo}"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-pools-hf",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=size,
+        backend=FakePoolBackend("tok", "owner/repo"),
+    )
+    assert "hash_local_file" in cpu.calls, "the hash stage must be submitted to the cpu pool"
+    assert "hash_local_file" not in io.calls, "the hash stage must not run on the io pool"
+    assert "_preflight_remote" in io.calls, "the network preflight runs on the io pool"
+    assert "_transfer" in io.calls, "the transfer runs on the io pool"
+
+    # ModelScope-shaped backend (no streaming progress callbacks): the explicit
+    # cosmetic hash pass stays on the cpu pool as well.
+    cpu.calls.clear()
+    io.calls.clear()
+
+    class FakeOpaquePoolBackend(FakePoolBackend):
+        streams_upload_progress = False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            return None
+
+    await upload_hf.run_hub_upload(
+        task_id="t-pools-ms",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=size,
+        backend=FakeOpaquePoolBackend("tok", "owner/repo"),
+    )
+    assert "hash_local_file" in cpu.calls, "the cosmetic hash pass is CPU work too"
+    assert "hash_local_file" not in io.calls
+
+
+@pytest.mark.asyncio
+async def test_run_hub_upload_surfaces_a_failing_ensure(tmp_path, monkeypatch):
+    """Junction error contract (the split-preflight BUG FIX): a repository
+    ensure() failure (auth revoked mid-session, bad namespace, rate limit)
+    happens BEFORE the first transfer stage, so without the preflight guard it
+    escaped silently through the pool wrapper - the task stayed "running" and
+    the dialog spun forever. The guard must apply the SAME contract as a
+    transfer failure: bookkeeping flips to error, an `hf_upload_error` event
+    surfaces, the task is forgotten, and the exception still propagates to the
+    pool (which only logs it)."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"neo" * 64)
+
+    class FakeEnsureFailBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            raise RuntimeError("Repository creation failed: bad namespace")
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            raise AssertionError("preflight must not run once ensure failed")
+
+        def upload_one(self, api, payload, in_repo):
+            raise AssertionError("no transfer may happen on an ensure failure")
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{repo_id}"
+
+    task_id = "t-ensurefail"
+    upload_hf.HF_UPLOAD_TASKS[task_id] = {"status": "running"}
+    with pytest.raises(RuntimeError, match="bad namespace"):
+        await upload_hf.run_hub_upload(
+            task_id=task_id,
+            token="tok",
+            files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+            repo_id="owner/repo",
+            path_in_repo="m.safetensors",
+            private=False,
+            total_size=path.stat().st_size,
+            backend=FakeEnsureFailBackend(),
+        )
+    errors = [d for ev, d in sent if ev == "hf_upload_error"]
+    assert errors, "an ensure failure must surface as hf_upload_error, not die silently"
+    assert "bad namespace" in errors[0]["error"]
+    assert task_id not in upload_hf.HF_UPLOAD_TASKS, "a failed task must not linger as running"
+
+
+@pytest.mark.asyncio
+async def test_run_hub_upload_surfaces_a_failing_transfer(tmp_path, monkeypatch):
+    """Transfer-stage error contract — the TEMPLATE the preflight-stage guard
+    (``test_run_hub_upload_surfaces_a_failing_ensure``) was modelled on. A
+    mutation probe (2026-12-10 audit) removed the whole try/except around the
+    ``_transfer`` executor call and the ENTIRE suite stayed green: the contract
+    was documented in the preflight test's docstring but pinned nowhere. An
+    ``upload_one`` failure (token revoked mid-transfer, hub 5xx, network drop)
+    must flip the bookkeeping to error BEFORE the event fires, surface
+    ``hf_upload_error``, forget the task, and still re-raise to the pool
+    wrapper (which only logs it)."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    task_id = "t-transferfail"
+    sent: list[tuple] = []
+    status_at_event: list = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+        if event == "hf_upload_error":
+            entry = upload_hf.HF_UPLOAD_TASKS.get(task_id)
+            status_at_event.append(entry.get("status") if entry is not None else None)
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"neo" * 64)
+
+    class FakeTransferFailBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            return None  # "go": no hash stage, straight to the transfer
+
+        def upload_one(self, api, payload, in_repo):
+            raise RuntimeError("transfer exploded")
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{repo_id}"
+
+    upload_hf.HF_UPLOAD_TASKS[task_id] = {"status": "running"}
+    with pytest.raises(RuntimeError, match="transfer exploded"):
+        await upload_hf.run_hub_upload(
+            task_id=task_id,
+            token="tok",
+            files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+            repo_id="owner/repo",
+            path_in_repo="m.safetensors",
+            private=False,
+            total_size=path.stat().st_size,
+            backend=FakeTransferFailBackend(),
+        )
+    errors = [d for ev, d in sent if ev == "hf_upload_error"]
+    assert errors, "a transfer failure must surface as hf_upload_error, not die silently"
+    assert "transfer exploded" in errors[0]["error"]
+    assert status_at_event == ["error"], "the bookkeeping must flip to error BEFORE the event fires"
+    assert task_id not in upload_hf.HF_UPLOAD_TASKS, "a failed task must not linger as running"
+    assert not any(ev == "hf_upload_complete" for ev, _ in sent), "a failed transfer never completes"
+
+
+@pytest.mark.asyncio
+async def test_the_hash_stage_announces_both_of_its_phase_boundaries(tmp_path, monkeypatch):
+    """The native-hash progress deliverable: replacing the Python 1 MiB hashlib
+    loop with
+    ONE native ``hash_file`` call removed the per-chunk reporting, so the
+    contract became a PHASE-LEVEL one - the hash stage announces itself at its
+    start (0 bytes) and at its end (``file_size``) with ``phase == "hash"``,
+    which is what lets the UI say "hashing" instead of sitting on a motionless
+    bar for the ~8 s a 10 GB model takes. Dropping either boundary keeps every
+    dedup/transfer test green, so the event sequence itself is pinned here."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+    # a hash stage that runs but does NOT match the remote sha: both the hash
+    # phase and the transfer phase must be observable in one run
+    monkeypatch.setattr(upload_hf, "_sha256_of_file", lambda _p: "a" * 64)
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"neo" * 4096)
+    size = path.stat().st_size
+
+    class PhaseBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            return {"needs_hash": True, "remote_sha": "f" * 64, "url": "https://huggingface.co/x"}
+
+        def upload_one(self, api, payload, in_repo):
+            return (size, False)
+
+        def file_url(self, repo_id, in_repo):
+            return "https://huggingface.co/x"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-phase",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=size,
+        backend=PhaseBackend(),
+    )
+    progress = [d for ev, d in sent if ev == "update_hf_upload_progress"]
+    hash_events = [d for d in progress if d["phase"] == upload_hf.PHASE_HASH]
+    assert [d["uploadedSize"] for d in hash_events] == [0.0, float(size)], (
+        f"the hash stage must report its start (0) and end (file_size) boundaries, got {hash_events}"
+    )
+    assert any(d["phase"] == upload_hf.PHASE_UPLOAD for d in progress), "the transfer phase follows"
+
+
+@pytest.mark.asyncio
+async def test_a_hub_side_oid_skip_is_reported_skipped_but_not_deduplicated(tmp_path, monkeypatch):
+    """``deduplicated`` means "our own preflight proved the bytes already exist
+    in the repository"; ``skipped`` only means "nothing transferred and the hub
+    declined to commit". Collapsing the two (dropping the
+    ``skipped_count == 0 and dup_count > 0`` condition from ``deduplicated``)
+    tells the user their file was byte-identical to the remote one when all we
+    actually observed is an unchanged commit oid."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"neo" * 2048)
+    size = path.stat().st_size
+
+    class OidSkipBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            return None  # no duplicate detected up front
+
+        def upload_one(self, api, payload, in_repo):
+            return (0, True)  # nothing transferred, the commit oid did not move
+
+        def file_url(self, repo_id, in_repo):
+            return "https://huggingface.co/x"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-oidskip",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=size,
+        backend=OidSkipBackend(),
+    )
+    complete = [d for ev, d in sent if ev == "hf_upload_complete"]
+    assert complete, "the completion event must be sent"
+    assert complete[0]["skipped"] is True
+    assert complete[0]["skippedCount"] == 1
+    assert complete[0]["deduplicated"] is False, "a hub-side oid skip is NOT a content-level dedup"
+    assert complete[0]["transferredBytes"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_mixed_batch_that_transferred_nothing_is_not_reported_as_skipped(tmp_path, monkeypatch):
+    """``no_transfer`` requires that EVERY file is accounted for as duplicate or
+    oid-skipped - "no bytes travelled" alone is not enough. A batch where one
+    file dedupes and another one really is committed (a hub that reports 0
+    transferred bytes, e.g. the LFS null-action retry path) must still come
+    back as a plain completion; dropping the count condition reports the whole
+    upload as skipped and the user believes nothing was published."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+    monkeypatch.setattr(upload_hf, "_sha256_of_file", lambda _p: "d" * 64)
+
+    a = tmp_path / "a.safetensors"
+    a.write_bytes(b"aaa" * 1024)
+    b = tmp_path / "b.safetensors"
+    b.write_bytes(b"bbb" * 1024)
+    total = a.stat().st_size + b.stat().st_size
+
+    uploaded: list[str] = []
+
+    class MixedBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            if in_repo == "a.safetensors":
+                return {"needs_hash": True, "remote_sha": "d" * 64, "url": "https://huggingface.co/a"}
+            return None
+
+        def upload_one(self, api, payload, in_repo):
+            uploaded.append(in_repo)
+            return (0, False)  # committed, but the wrapper counted no bytes
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{in_repo}"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-mixed",
+        token="tok",
+        files=[
+            {"local_path": str(a), "path_in_repo": "a.safetensors"},
+            {"local_path": str(b), "path_in_repo": "b.safetensors"},
+        ],
+        repo_id="owner/repo",
+        path_in_repo="models",
+        private=False,
+        total_size=total,
+        backend=MixedBackend(),
+    )
+    assert uploaded == ["b.safetensors"], "only the non-duplicate file transfers"
+    complete = [d for ev, d in sent if ev == "hf_upload_complete"]
+    assert complete and complete[0]["fileCount"] == 2
+    assert complete[0]["skipped"] is False, "a batch that really committed something is not 'skipped'"
+    assert complete[0]["deduplicated"] is False
+    assert complete[0]["skippedCount"] == 0
+
+
+def test_progress_file_keeps_the_high_water_mark_of_ranged_reads(tmp_path):
+    """``_ProgressFile.transferred_bytes`` feeds the completion event's
+    ``transferredBytes`` and the ``no_transfer`` / ``deduplicated`` decision, so
+    it must be a HIGH-WATER MARK: an LFS multipart transfer reads byte ranges
+    out of order (``tell()`` is not monotonic across them), and a plain
+    assignment would let a late low-range read erase the bytes an earlier high
+    range had already sent - reporting "nothing transferred" for a full
+    upload. Also pins that the HASHING pass (the first sequential read to EOF)
+    reports nothing at all: its progress is the caller's phase-level report."""
+    upload_hf = import_ext("upload_hf")
+    path = tmp_path / "blob.bin"
+    path.write_bytes(bytes(1024))
+    reports: list[tuple[int, int, str]] = []
+    payload = upload_hf._ProgressFile(str(path), lambda sent, total, phase: reports.append((sent, total, phase)))
+    try:
+        while payload.read(128):
+            pass
+        assert payload.transferred_bytes == 0
+        assert reports == [], "the hashing pass must not emit transfer progress"
+
+        payload.seek(512)
+        assert len(payload.read(128)) == 128  # -> 640, and flips the phase to UPLOAD
+        payload.seek(896)
+        assert len(payload.read(128)) == 128  # -> 1024
+        payload.seek(0)
+        assert len(payload.read(128)) == 128  # -> 128: a plain assignment would regress here
+        assert payload.transferred_bytes == 1024
+        assert reports[0] == (0, 1024, upload_hf.PHASE_UPLOAD), "the transfer announces its own start"
+    finally:
+        payload.close()
+
+
+def test_progress_file_notify_emits_the_exact_boundaries(tmp_path):
+    """``notify()`` is the manual progress boundary for hubs that consume the
+    payload OPAQUELY (modelscope_hub reads the file-like into bytes before
+    transferring, so ``read()`` never sees the transfer pass —
+    ``MsBackend.upload_one`` reports exactly two honest boundaries through
+    it: "transfer starting" and "transfer finished"). A neutered ``notify``
+    silently freezes the ModelScope dialog on the hash pass's 100% while the
+    transfer is still running — and no read-path test can see it, because the
+    method exists precisely for the reads that never come."""
+    upload_hf = import_ext("upload_hf")
+    path = tmp_path / "blob.bin"
+    path.write_bytes(b"neo" * 2048)
+
+    events: list[tuple[int, int, str]] = []
+    with upload_hf._ProgressFile(str(path), lambda s, t, p: events.append((s, t, p))) as payload:
+        assert payload.size == 6144, "the size property is the file's byte count"
+        payload.notify(0, payload.size, upload_hf.PHASE_UPLOAD)
+        payload.notify(payload.size, payload.size, upload_hf.PHASE_UPLOAD)
+    assert events == [
+        (0, 6144, upload_hf.PHASE_UPLOAD),
+        (6144, 6144, upload_hf.PHASE_UPLOAD),
+    ], "notify() must forward the exact boundaries to the progress callback"

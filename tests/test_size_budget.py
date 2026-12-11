@@ -154,11 +154,13 @@ def _run(tmp_path: Path, runner_, layout: dict[str, bytes], *, sizes: dict[str, 
     script_path = tmp_path / "size_budget.sh"
     script_path.write_text(script, encoding="utf-8", newline="\n")
     summary = tmp_path / "summary.md"
-    # GitHub runs a `run: |` step with NO `shell:` key under `bash -e {0}`
-    # (workflow-syntax reference: the explicit `shell: bash` form is the one
-    # that adds `--noprofile --norc -o pipefail`). This step does not set a
-    # shell, so the faithful invocation is `-e` alone — the earlier harness
-    # added pipefail and claimed that was GitHub's default, which it is not.
+    # GitHub runs a `run:` step with NO `shell:` key as `bash -e {0}`, and a
+    # `shell: bash` step through the SAME `-e {0}` format: the runner source
+    # (actions/runner ScriptHandler.RunAsync) maps the built-in `bash` to
+    # `GetScriptArgumentsFormat("sh")`, so the `--noprofile --norc -o pipefail`
+    # shape in `_defaultArguments["bash"]` is only reached through a CUSTOM
+    # shell string. The faithful invocation is therefore `-e` alone — the
+    # earlier harness added pipefail and claimed that was GitHub's default.
     # `$GITHUB_STEP_SUMMARY` is always provided; an unset one would make the
     # summary append fail for a reason unrelated to what is under test.
     proc = subprocess.run(
@@ -322,3 +324,29 @@ def test_an_empty_artifact_does_not_count_as_a_binary(tmp_path, runner):
     code, output = _run(tmp_path, runner, layout)
     assert code == 1, output
     assert "EMPTY ARTIFACT: artifacts/windows-arm64t/mm_core.pyd" in output
+
+
+def test_the_wide_fat_magic_gets_the_doubled_budget_too(tmp_path, runner):
+    """Both on-disk FAT magics mean "two architecture slices".
+
+    ``FAT_MAGIC`` (0xcafebabe) carries 20-byte ``fat_arch`` entries,
+    ``FAT_MAGIC_64`` (0xcafebabf) the 32-byte ``fat_arch_64`` form used once an
+    offset or size exceeds u32. The step's comment names both and the verifier
+    parses both (``scripts/verify_native_binary.py``'s stride-aware branch),
+    but only the first was ever executed here: dropping ``cafebabf`` from the
+    ``case`` survived the entire suite (measured) — a 6 MiB wide-fat universal2
+    binary would then fail a budget that exists precisely for fat files.
+    """
+    if runner is None:
+        pytest.skip("bash with GNU stat/od is required for the size-budget script")
+    layout = _layout()
+    wide = b"\xca\xfe\xba\xbf"
+    layout["macos-universal2/mm_core.abi3.so"] = wide + b"\x00" * 1024
+    code, output = _run(tmp_path, runner, layout, sizes={"macos-universal2/mm_core.abi3.so": 6 * 1024 * 1024})
+    assert code == 0, output
+    assert "macos-universal2/mm_core.abi3.so: 6291456 bytes (magic cafebabf, budget 10485760)" in output
+    # the abi3t sibling takes the same path
+    layout["macos-universal2t/mm_core.abi3t.so"] = wide + b"\x00" * 1024
+    code, output = _run(tmp_path, runner, layout, sizes={"macos-universal2t/mm_core.abi3t.so": 6 * 1024 * 1024})
+    assert code == 0, output
+    assert "(magic cafebabf, budget 10485760)" in output

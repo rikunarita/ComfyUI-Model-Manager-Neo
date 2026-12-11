@@ -323,6 +323,21 @@ def test_linux_pgo_profile_is_passed_through_rustflags(tmp_path, target):
     assert "-Cllvm-args=-pgo-warn-missing-function" in rustflags
 
 
+def test_the_glibc_floor_is_a_documented_override(tmp_path):
+    """``MM_GLIBC_FLOOR`` is the script's only portability knob — and the
+    single place the floor value exists in the build path (nothing else in the
+    recipe reads it, so a broken interpolation lands in the target triple or
+    not at all). The default is pinned by the recipe test above; this pins the
+    override, which is what a future floor raise would use.
+    """
+    proc, calls, _ = _build(
+        tmp_path, "linux-aarch64", "--size-gate", host="linux", extra_env={"MM_GLIBC_FLOOR": "2.31"}
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    argv = next(c for c in calls if c["tool"] == "cargo")["argv"]
+    assert argv[argv.index("--target") + 1] == "aarch64-unknown-linux-gnu.2.31", argv
+
+
 def test_the_per_binary_size_gate_is_five_mib(tmp_path):
     """The script's own hard gate: 5 MiB passes, one byte more does not."""
     proc, _, bin_root = _build(tmp_path, "linux-x86_64", "--size-gate", host="linux", size=SIZE_BUDGET)

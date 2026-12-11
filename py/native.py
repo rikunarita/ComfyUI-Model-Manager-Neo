@@ -51,10 +51,14 @@ from . import config, utils
 #   pre-grouping) that py/utils.py serves to the model-detail
 #   route, plus the optional library watcher (watch_start/watch_poll/
 #   watch_stop/watch_diagnostics) that py/watcher.py drives.
-# * 6 — the preview WebP codec (webp_decode / webp_encode /
-#   webp_encode_animation, the zenwebp-backed pure-Rust encode/decode/animation)
-#   that py/utils.py's preview pipeline calls with a PIL
-#   fallback.
+# * 6 — the preview WebP codec (webp_decode / webp_decode_animation /
+#   webp_encode / webp_encode_animation, the zenwebp-backed pure-Rust
+#   encode/decode/animation)
+#   that py/utils.py's preview pipeline calls as the SINGLE encode path: a
+#   failure maps to the historical "Unsupported or corrupt preview image"
+#   RuntimeError (the download-completion path warns and skips, the editor
+#   path surfaces) — the PIL re-encode fallback was retired with the
+#   MM_NATIVE switch.
 # The range is EXACT (min == max): an older binary would pass a `>=` handshake
 # and then fail with an AttributeError deep inside a compression task — an
 # incompatible binary must be rejected at load time with a clear reason().
