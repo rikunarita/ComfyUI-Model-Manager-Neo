@@ -194,3 +194,28 @@ Hugging Face / ModelScope の README 取得・サニタイズ・front-matter マ
   ションで検証する——今回は本番（#500）で判明したため、今後は必ず事前検証する。
 - native #501（9d14afe）は初回 push で成功（そのウィンドウでは競合なし）。main の
   native/bin は 8d91dcf6 時点で最新。
+
+## 8. main 側 serde_json 修正（2026-12-12）— RUSTSEC-2026-0649/0650（+0659）
+
+- **経緯**: main@c38acc9 に対する定期 Security run（#278、2026-12-07 12:25 UTC）が osv-full
+  で失敗。native/Cargo.lock の serde_json 1.0.154 が RUSTSEC-2026-0649（RawValue の
+  Map からのデシリアライズが JSON validation をスキップ、introduced 1.0.131）と
+  RUSTSEC-2026-0650（untrusted input の Value パースでスタックオーバーフローの可能性、
+  introduced 1.0.29）に検出され、**両方とも 1.0.157 で修正**。code scanning アラート
+  #188/#189 が main で open のまま残った。その後 OSV に第3の advisory
+  RUSTSEC-2026-0659（1.0.156 で修正）が追加されたが、1.0.157 は3件すべてをカバーする。
+- **対応**: dev 側の修正コミット **8d7aba6c**（2026-12-08、作者 rikunarita）の
+  **Cargo.lock ハンクのみ**を main へ適用（+2/-2: version と checksum）。同コミットの
+  MEMO/verification ハンクは dev セッション固有の記録のため不採用。checksum は
+  crates.io sparse index で独立検証（1.0.157 = debc07d7…eb9cc、yanked ではない）。
+- **検証**: osv-scanner v2.7.1（CI 同版）で二段構え — 修正前 lock は検出を再現
+  （exit 1、上記 RUSTSEC 3件）、修正後 lock は **No issues found（exit 0）**。
+- **なぜ push イベントが必須か**: プリビルドバイナリ（native/bin）はコンパイル済み
+  成果物であり、lock 更新だけではバイナリ内の脆弱コードは消えない。main への push
+  後の publish-bin 再ビルド&コミットで初めて配布バイナリからも除去される
+  （＝API コミットだけでは完結しない）。
+- **見通し**: Security（osv-full）が緑になればアラート #188/#189 は fixed として
+  auto-close。native のフルマトリクスは 1.0.157 でコンパイルされる。CI は
+  Python のみゲートで影響なし。
+- **注記**: 将来 dev を main へマージする際、8d7aba6c と本コミットは同一変更のため
+  マージはクリーンに解決される。
