@@ -286,8 +286,11 @@ class HuggingfaceModelSearcher(ModelSearcher):
         name = path_parts[1]
         model_id = f"{space}/{name}"
 
-        # Extract revision and rest_pathname from tree/blob paths
-        revision = "main"
+        # Extract revision and rest_pathname from tree/blob paths. A plain
+        # repository page has no explicit revision: it is resolved to the
+        # hub's CURRENT default-branch commit below, so "re-download latest"
+        # pins the exact revision instead of assuming the branch is `main`.
+        revision = ""
         rest_pathname = ""
         if len(path_parts) >= 4 and path_parts[2] in ("tree", "blob"):
             revision = path_parts[3]
@@ -306,6 +309,9 @@ class HuggingfaceModelSearcher(ModelSearcher):
             headers=headers,
             timeout=http_client.HUB_TIMEOUT,
         )
+
+        if not revision:
+            revision = str(res_data.get("sha") or "main")
 
         # The repo README is the model card: fetch it up front so every file
         # entry of this repository carries it in the notes (the Description tab).

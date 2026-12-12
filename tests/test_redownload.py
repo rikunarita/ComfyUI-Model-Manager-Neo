@@ -179,3 +179,96 @@ def test_task_content_roundtrip_preserves_replacement_options():
     assert restored.replace_existing
     assert restored.replace_signature == "1:2"
     assert restored.revision == "a" * 40
+
+
+@pytest.mark.asyncio
+async def test_failed_first_backup_move_never_deletes_the_original(env, monkeypatch):
+    """If the very first os.replace (model -> backup) fails, rollback must
+    leave the original model and every sidecar exactly where they were."""
+    download, md, utils, dl_path, path, sidecars = env
+    _stage(download, md, utils, dl_path, signature=download._model_signature(path))
+    real_replace = os.replace
+
+    def fail(source, target):
+        if str(source) == path and ".bak" in str(target):
+            raise OSError("simulated backup failure")
+        return real_replace(source, target)
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="simulated backup failure"):
+        await md._download_complete("replacement")
+    with open(path, "rb") as f:
+        assert f.read() == b"old model"
+    assert all(os.path.exists(p) for p in sidecars)
+
+
+@pytest.mark.asyncio
+async def test_sidecar_edited_while_downloading_aborts(env):
+    download, md, utils, dl_path, path, sidecars = env
+    signature = download._model_signature(path)
+    _stage(download, md, utils, dl_path, signature=signature)
+    with open(sidecars[0], "wb") as f:
+        f.write(b"user edited notes")
+    with pytest.raises(RuntimeError, match="changed after"):
+        await md._download_complete("replacement")
+    with open(path, "rb") as f:
+        assert f.read() == b"old model"
+    with open(sidecars[0], "rb") as f:
+        assert f.read() == b"user edited notes"
+
+
+@pytest.mark.asyncio
+async def test_pinned_replacement_rejects_branch_revision(download_env):
+    _download, md, _utils, _download_path = download_env
+    with pytest.raises(RuntimeError, match="full 40-character commit hashes"):
+        await md.create_model_download_task(
+            {
+                "type": "checkpoints",
+                "pathIndex": 0,
+                "fullname": "model.safetensors",
+                "downloadPlatform": "huggingface",
+                "replaceExisting": True,
+                "revision": "main",
+            },
+            None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_mirror_download_uses_http_without_mutating_xet(download_env, monkeypatch):
+    """A mirror transfer must take the classic HTTP path and leave the
+    huggingface_hub Xet constant untouched (no process-wide disable)."""
+    download, md, _utils, _dl_path = download_env
+    hf_endpoint = import_ext("hf_endpoint")
+    monkeypatch.setattr(hf_endpoint, "huggingface_endpoint", lambda: hf_endpoint.MIRROR_ENDPOINT)
+    task_id = "mirror-task"
+    md.set_task_content(
+        task_id,
+        download.TaskContent(
+            type="checkpoints",
+            pathIndex=0,
+            fullname="model.safetensors",
+            description="",
+            downloadPlatform="huggingface",
+            downloadUrl="https://hf-mirror.com/owner/repo/resolve/main/model.safetensors",
+            sizeBytes=1,
+        ),
+    )
+    called = {}
+
+    async def fake_http(task_id, headers, progress_callback, interval=1.0):
+        called["http"] = task_id
+
+    monkeypatch.setattr(md, "download_model_file_http", fake_http)
+
+    async def noop(task_status):
+        pass
+
+    await md.download_model_file_hf(task_id, noop)
+    assert called == {"http": task_id}
+    try:
+        from huggingface_hub import constants
+
+        assert constants.HF_HUB_DISABLE_XET is False
+    except ImportError:
+        pass

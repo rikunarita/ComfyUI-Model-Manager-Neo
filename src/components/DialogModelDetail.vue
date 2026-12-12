@@ -381,7 +381,7 @@ const openRedownload = (mode: 'latest' | 'revision') => {
     title: t(mode === 'latest' ? 'redownloadLatest' : 'downloadVersion'),
     content: DialogRedownload,
     contentProps: { model: modelContent.value, mode },
-    defaultSize: { width: 520, height: 300 },
+    defaultSize: { width: widePanelWidth(), height: 320 },
   })
 }
 

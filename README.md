@@ -127,7 +127,7 @@ in a **prebuilt pure-Rust core**.
 - <img src="https://api.iconify.design/lucide/globe.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **`hf-mirror.com` endpoint** — on networks where huggingface.co is
   unreachable, Settings → Model Manager Neo → Network lets every Hugging Face
   call (search, information, downloads) go through the hf-mirror.com mirror;
-  the Xet transport is then disabled automatically.
+  mirror downloads use the classic HTTP/LFS path directly; the official endpoint's Xet transport is untouched.
 - <img src="https://api.iconify.design/lucide/languages.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **Japanese & Traditional Chinese locales** — complete Japanese and
   Traditional Chinese (zh-TW) bundles join English and Simplified
   Chinese. The UI follows ComfyUI's own language setting; region
@@ -310,7 +310,7 @@ command palette.
 - Hugging Face downloads use `huggingface_hub` (+ `hf_xet` when available).
   If huggingface.co is unreachable, select **hf-mirror.com** under
   Settings → Model Manager Neo → Network — search, information and downloads
-  then go through the mirror (Xet disabled automatically).
+  then go through the mirror (mirror transfers use classic HTTP/LFS directly).
 - Civitai downloads are SHA256-verified on completion, routed by file type,
   and screened for base-model mismatches and executable payload formats.
 

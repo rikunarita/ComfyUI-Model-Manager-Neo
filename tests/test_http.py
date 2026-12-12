@@ -758,6 +758,32 @@ def _webp_bytes(rgb=(200, 30, 30), size=(8, 8)) -> bytes:
 
 
 @pytest.mark.asyncio
+async def test_hf_plain_repo_pins_current_default_commit(hub_factory, monkeypatch):
+    """A plain repository page (no /tree/ or /blob/) must resolve to the
+    hub's CURRENT default-branch commit, not assume `main`."""
+    information = import_ext("information")
+    monkeypatch.setattr(information, "HF_API_BASE", "https://hub.local/api")
+    monkeypatch.setattr(information, "HF_WEB_BASE", "https://hub.local")
+
+    async def fake_json(url, headers=None, timeout=None):
+        return {"sha": "a" * 40, "siblings": [{"rfilename": "model.safetensors"}], "author": "owner"}
+
+    async def fake_status_json(url, headers=None, timeout=None):
+        return 200, [{"type": "file", "path": "model.safetensors", "size": 10}]
+
+    async def fake_readme(url, headers=None):
+        return None
+
+    monkeypatch.setattr(information.http_client, "fetch_json", fake_json)
+    monkeypatch.setattr(information.http_client, "fetch_status_json", fake_status_json)
+    monkeypatch.setattr(information.readme, "fetch_hub_readme", fake_readme)
+    searcher = information.HuggingfaceModelSearcher()
+    models = await searcher.search_by_url("https://huggingface.co/owner/repo")
+    assert models[0]["revision"] == "a" * 40
+    assert "/resolve/" + "a" * 40 + "/" in models[0]["downloadUrl"]
+
+
+@pytest.mark.asyncio
 async def test_fetch_preview_returns_body_and_content_type(hub_factory):
     """200 with a content-type: (body, content-type) come back verbatim."""
     http_client = import_ext("http_client")

@@ -11,9 +11,10 @@ Two properties of hf-mirror.com shape this module:
 
 * it does **not** proxy the Xet content-addressed store that
   ``huggingface_hub`` uses by default for large files (the client would
-  reach ``cas-server.xethub.hf.co`` directly and get HTTP 401), so the Xet
-  transport is force-disabled process-wide whenever a non-default endpoint
-  is selected — classic HTTP/LFS semantics, which the mirror supports;
+  reach ``cas-server.xethub.hf.co`` directly and get HTTP 401). Mirror
+  downloads therefore use the shared classic HTTP/LFS downloader directly;
+  no process-wide ``huggingface_hub`` constant is mutated, so switching back
+  to the official endpoint restores Xet immediately;
 * its resolve endpoints keep the exact ``{endpoint}/{repo}/resolve/{rev}/{file}``
   shape of the official hub, so every URL built from the web base keeps
   working unchanged.
@@ -84,26 +85,3 @@ def hf_web_base(default: str) -> str:
 def page_base() -> str:
     """Base for user-facing repository page links."""
     return huggingface_endpoint()
-
-
-def disable_xet_if_mirror() -> bool:
-    """Force the classic HTTP/LFS transport when a mirror is selected.
-
-    Returns True when the Xet transport was disabled by this call (i.e. a
-    mirror is selected and ``huggingface_hub`` is importable). Mutating the
-    ``huggingface_hub.constants`` attribute — read at transfer time — covers
-    the Xet code paths without requiring ``hf_xet`` to be absent.
-
-    Note: once disabled, Xet stays disabled for the remainder of the
-    process. Restarting ComfyUI with the official endpoint selected
-    re-enables it.
-    """
-    if not using_mirror():
-        return False
-    try:
-        from huggingface_hub import constants
-
-        constants.HF_HUB_DISABLE_XET = True
-        return True
-    except Exception:
-        return False

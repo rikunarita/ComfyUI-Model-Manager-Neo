@@ -4,6 +4,7 @@ import { TooltipArrow, TooltipContent, TooltipPortal, useForwardPropsEmits } fro
 import { type TooltipContentEmits, type TooltipContentProps } from 'reka-ui'
 import { type HTMLAttributes } from 'vue'
 import { cn } from 'utils/cn'
+import { POPOVER_SURFACE_CLASS } from 'utils/popover'
 
 defineOptions({ inheritAttrs: false })
 
@@ -21,11 +22,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
     <TooltipContent
       v-bind="{ ...forwarded, ...$attrs }"
       :class="
-        cn(
-          'mm-glass-light mm-scope z-(--mm-z-popover) overflow-hidden rounded-mm-ctl border border-mm-border px-3 py-1.5 text-xs text-mm-fg shadow-mm-2',
-          'mm-anim-menu',
-          props.class,
-        )
+        cn(POPOVER_SURFACE_CLASS, 'px-3 py-1.5 text-xs text-mm-fg', 'mm-anim-menu', props.class)
       "
     >
       <slot />

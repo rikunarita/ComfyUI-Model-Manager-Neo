@@ -124,7 +124,7 @@ ComfyUI のモデルマネージャーを **Vue 3 + Tailwind CSS v4 + reka-ui** 
 - <img src="https://api.iconify.design/lucide/globe.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **`hf-mirror.com` エンドポイント** — huggingface.co に到達できない
   ネットワークでは、設定 → Model Manager Neo → ネットワーク で Hugging Face
   のすべての通信（検索・情報・ダウンロード）を hf-mirror.com ミラー経由に
-  切り替えられます。Xet 転送は自動的に無効化されます。
+  切り替えられます。ミラー経由のダウンロードは经典 HTTP/LFS を直接使用し、公式エンドポイントの Xet 設定には影響しません。
 - <img src="https://api.iconify.design/lucide/languages.svg?color=%23f59e0b" width="19" height="19" align="middle" alt=""> **日本語・繁體中文ロケール** — English・簡体中文に加え、完全な日本語
   バンドルと繁體中文（zh-TW）バンドルを追加。UI は ComfyUI 自身の言語
   設定に追従し、リージョンサブタグ（`ja-JP` 等）はベース言語として扱われ、
@@ -308,7 +308,7 @@ comfy node install comfyui-model-manager-neo
 - Hugging Face ダウンロードは `huggingface_hub`（+ 利用可能なら `hf_xet`）。
   huggingface.co に到達できない場合は、設定 → Model Manager Neo → ネットワーク
   で **hf-mirror.com** を選択してください — 検索・情報・ダウンロードが
-  ミラー経由になります（Xet は自動的に無効化されます）。
+  ミラー経由になります（ミラー転送は经典 HTTP/LFS を直接使用）。
 - Civitai ダウンロードは完了時に SHA256 検証、ファイル種別に応じた自動振り分け、
   ベースモデル不一致と実行形式ペイロードの警告を備えます。
 
