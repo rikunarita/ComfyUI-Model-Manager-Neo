@@ -188,9 +188,23 @@ def _sha256_of(path: str) -> str | None:
 
 
 def _model_signature(path: str) -> str:
-    """Identity used to avoid overwriting a file changed after task creation."""
+    """Identity of the model AND its sidecars at task-creation time.
+
+    A replacement must not overwrite a model whose notes or previews were
+    edited while the new bytes were downloading, so the signature covers the
+    whole sidecar set, not just the model file.
+    """
     stat = os.stat(path)
-    return f"{stat.st_size}:{stat.st_mtime_ns}"
+    parts = [f"{stat.st_size}:{stat.st_mtime_ns}"]
+    names = set(utils.get_model_all_previews(path)) | set(utils.get_model_all_descriptions(path))
+    directory = os.path.dirname(path)
+    for name in sorted(names):
+        try:
+            s = os.stat(utils.join_path(directory, name))
+            parts.append(f"{name}:{s.st_size}:{s.st_mtime_ns}")
+        except OSError:
+            parts.append(f"{name}:missing")
+    return "|".join(parts)
 
 
 def _replace_model(model_path: str, staged: str, description: str, expected_signature: str | None) -> None:
@@ -208,6 +222,7 @@ def _replace_model(model_path: str, staged: str, description: str, expected_sign
     backup = f"{model_path}.mm-redownload-{uuid.uuid4().hex}.bak"
     sidecars = set(utils.get_model_all_previews(model_path)) | set(utils.get_model_all_descriptions(model_path))
     moved: list[tuple[str, str]] = []
+    model_moved = False
     install_source = staged
     copied_stage: str | None = None
     description_stage: str | None = None
@@ -223,6 +238,7 @@ def _replace_model(model_path: str, staged: str, description: str, expected_sign
     os.makedirs(backup, exist_ok=False)
     try:
         os.replace(model_path, os.path.join(backup, "model"))
+        model_moved = True
         moved.append((os.path.join(backup, "model"), model_path))
         for name in sidecars:
             source = utils.join_path(directory, name)
@@ -243,17 +259,20 @@ def _replace_model(model_path: str, staged: str, description: str, expected_sign
             if suffix not in utils._PREVIEW_SUFFIXES:
                 suffix = ".preview"
             target = os.path.join(directory, f"{model_stem}{suffix}{extension}")
+            installed_previews.append(target)
             if os.stat(source).st_dev != os.stat(directory).st_dev:
                 shutil.copy2(source, target)
                 copied_previews.append(source)
             else:
                 os.replace(source, target)
-            installed_previews.append(target)
         description_stage = f"{description_target}.{uuid.uuid4().hex}.tmp"
         shutil.copy2(description, description_stage)
         os.replace(description_stage, description_target)
     except Exception:
-        if os.path.exists(model_path):
+        # Only remove a model we actually installed. If the very first
+        # backup move failed, the original is still at model_path and must
+        # never be deleted by the rollback.
+        if model_moved and os.path.exists(model_path):
             os.remove(model_path)
         for target in installed_previews:
             if os.path.exists(target):
@@ -508,8 +527,8 @@ class ModelDownload:
         download_platform = task_data.get("downloadPlatform")
         revision = task_data.get("revision")
         if (
-            task_data.get("requireCommit")
-            and download_platform in ("huggingface", "modelscope")
+            download_platform in ("huggingface", "modelscope")
+            and (task_data.get("requireCommit") or (replace_existing and revision))
             and (not isinstance(revision, str) or not re.fullmatch(r"[0-9a-fA-F]{40}", revision))
         ):
             raise RuntimeError("Hugging Face / ModelScope revisions must be full 40-character commit hashes")
@@ -705,7 +724,15 @@ class ModelDownload:
                 )
 
         if task_content.replace_existing:
-            _replace_model(model_path, download_tmp_file, description_file, task_content.replace_signature)
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(
+                utils.io_executor(),
+                _replace_model,
+                model_path,
+                download_tmp_file,
+                description_file,
+                task_content.replace_signature,
+            )
         else:
             utils.rename_model(download_tmp_file, model_path)
 
@@ -1024,13 +1051,6 @@ class ModelDownload:
         interval: float = 1.0,
     ):
         try:
-            from huggingface_hub import hf_hub_download
-        except ImportError as exc:
-            raise RuntimeError(
-                "huggingface_hub is not installed. Please install it with: pip install huggingface_hub hf_xet"
-            ) from exc
-
-        try:
             from tqdm.auto import tqdm as base_tqdm
         except ImportError:
             base_tqdm = None
@@ -1056,17 +1076,34 @@ class ModelDownload:
         # caller's opt-in via Settings is what makes sending the bearer
         # token to the mirror acceptable - the tooltip says so explicitly.
         endpoint = hf_endpoint.huggingface_endpoint()
-        hf_endpoint.disable_xet_if_mirror()
         if endpoint != hf_endpoint.OFFICIAL_ENDPOINT:
+            # hf-mirror.com serves the classic resolve/LFS endpoints but not
+            # the Xet CAS. Use the shared aiohttp HTTP downloader directly so
+            # no process-wide huggingface_hub constant is mutated and official
+            # endpoint downloads keep their Xet transport.
             utils.print_warning(
                 f"Hugging Face endpoint set to {endpoint} (Settings > Model Manager Neo > Network); "
-                "Xet transfer disabled for this process, using the classic HTTP/LFS path"
+                "using the classic HTTP/LFS path for this transfer"
             )
+            await self.download_model_file_http(task_id, fallback_headers, progress_callback, interval)
+            return
 
         if len(path_parts) < 3:
             utils.print_warning(f"HF URL format unexpected, falling back to HTTP: {model_url}")
             await self.download_model_file_http(task_id, fallback_headers, progress_callback, interval)
             return
+
+        # huggingface_hub is required only from here on: the mirror and the
+        # unexpected-URL fallback above are pure aiohttp transfers by design,
+        # so they must keep working (and stay testable) in environments
+        # without the SDK installed - e.g. the loader-regression step of
+        # native.yml, which runs the suite against a minimal dependency set.
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as exc:
+            raise RuntimeError(
+                "huggingface_hub is not installed. Please install it with: pip install huggingface_hub hf_xet"
+            ) from exc
 
         space = path_parts[0]
         name = path_parts[1]

@@ -20,7 +20,7 @@
   // stylelint at runtime through the `stylelint` key in package.json
   // (`customSyntax`) for the same SFC style blocks - also invisible to the
   // import graph.
-  "ignoreDependencies": ["less", "postcss-html", "postcss-less"],
+  "ignoreBinaries": ["ruff", "uv", "python"],
   "rules": {
     "unused-files": "error",
     "unused-exports": "error",

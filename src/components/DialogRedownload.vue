@@ -57,6 +57,7 @@
 import { Download, Loader2 } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import DialogDownload from 'components/DialogDownload.vue'
 import { Button } from 'components/ui/button'
 import { Input } from 'components/ui/input'
 import { useDialog } from 'hooks/dialog'
@@ -65,6 +66,7 @@ import { request } from 'hooks/request'
 import { useToast } from 'hooks/toast'
 import { type Model, type VersionModel } from 'types/typings'
 import { previewUrlToFile } from 'utils/common'
+import { widePanelWidth } from 'utils/panel'
 
 const props = defineProps<{ model: Model; mode: 'latest' | 'revision' }>()
 const { t } = useI18n()
@@ -126,13 +128,7 @@ const loadVersions = async () => {
     )) as VersionModel[]
     if (generation !== loadGeneration) return
     const filename = `${props.model.basename}${props.model.extension}`
-    candidates.value = items.filter(item => {
-      const remote = `${item.basename}${item.extension}`
-      if (remote !== filename) return false
-      // Prefer the same repository sub-path when the hub returned duplicates.
-      const samePath = !props.model.subFolder || item.subFolder === props.model.subFolder
-      return samePath || !items.some(other => `${other.basename}${other.extension}` === filename)
-    })
+    candidates.value = items.filter(item => `${item.basename}${item.extension}` === filename)
     if (props.mode === 'revision' && platform === 'civitai')
       selectedVersion.value = versions.value[0]?.id ?? ''
     if (!candidates.value.length) throw new Error(t('redownloadNoFile'))
@@ -185,6 +181,12 @@ const submit = async () => {
     await request('/model', { method: 'POST', body: formData })
     await refresh()
     dialog.close()
+    dialog.open({
+      key: 'model-manager-download-list',
+      title: t('downloadList'),
+      content: DialogDownload,
+      defaultSize: { width: widePanelWidth() },
+    })
     toast.add({ severity: 'success', summary: t('redownloadStarted'), life: 5000 })
   } catch (error) {
     toast.add({

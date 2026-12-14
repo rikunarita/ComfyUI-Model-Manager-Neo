@@ -4,6 +4,7 @@ import { DropdownMenuContent, DropdownMenuPortal, useForwardPropsEmits } from 'r
 import { type DropdownMenuContentEmits, type DropdownMenuContentProps } from 'reka-ui'
 import { type HTMLAttributes } from 'vue'
 import { cn } from 'utils/cn'
+import { POPOVER_SURFACE_CLASS } from 'utils/popover'
 
 defineOptions({ inheritAttrs: false })
 
@@ -20,13 +21,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
   <DropdownMenuPortal>
     <DropdownMenuContent
       v-bind="{ ...forwarded, ...$attrs }"
-      :class="
-        cn(
-          'mm-glass-light mm-scope z-(--mm-z-popover) min-w-32 overflow-hidden rounded-mm-ctl border border-mm-border p-1 shadow-mm-2',
-          'mm-anim-menu',
-          props.class,
-        )
-      "
+      :class="cn(POPOVER_SURFACE_CLASS, 'min-w-32 p-1', 'mm-anim-menu', props.class)"
     >
       <slot />
     </DropdownMenuContent>

@@ -60,11 +60,10 @@ HF / ModelScope README、ハブの 40 桁コミット検証を確認した。別
 
 ### 3.2 上書きに近い実際の機構
 
-- `py/hf_endpoint.py::disable_xet_if_mirror()` は、Hugging Face ミラー選択時に
-  `huggingface_hub.constants.HF_HUB_DISABLE_XET = True` を設定する。環境変数ではないが、
-  **プロセス全体の SDK 動作を変更し、元に戻さない**。ミラーは Xet のコンテンツストアに
-  対応しないため classic HTTP/LFS へ強制する既存設計。公式エンドポイントへ戻すには
-  ComfyUI の再起動が必要。この挙動は MEMO と README に明記している。
+- Hugging Face ミラー経由のダウンロードは `download_model_file_http()` を直接使用する。
+  ミラーは Xet CAS をプロキシしないため classic HTTP/LFS で取得する設計だが、
+  `huggingface_hub.constants` などのプロセス全体設定は**変更しない**。
+  公式エンドポイントへ戻すと Xet は即座に再び利用される。
 - 認証情報は主に環境変数から読み込み、プロセス内の認証ストアに保持する。UI から設定した値も
   同じストアを経由するため、既存の環境変数由来トークンが UI の更新前後で優先される可能性がある。
   環境変数自体の上書きではなく、認証情報の優先順位として扱う。

@@ -41,7 +41,6 @@ def test_default_is_official(hf_endpoint, monkeypatch):
     assert hf_endpoint.hf_api_base("https://hub.local/api") == "https://hub.local/api"
     assert hf_endpoint.hf_web_base("https://hub.local") == "https://hub.local"
     assert hf_endpoint.page_base() == "https://huggingface.co"
-    assert hf_endpoint.disable_xet_if_mirror() is False
 
 
 def test_mirror_endpoint_rewrites_bases(hf_endpoint, monkeypatch):
@@ -54,7 +53,7 @@ def test_mirror_endpoint_rewrites_bases(hf_endpoint, monkeypatch):
     assert hf_endpoint.page_base() == "https://hf-mirror.com"
 
 
-def test_mirror_disables_xet_transport(hf_endpoint, monkeypatch):
+def test_mirror_does_not_mutate_sdk_constants(hf_endpoint, monkeypatch):
     utils = import_ext("utils")
     monkeypatch.setattr(utils, "get_setting_value", _setting("https://hf-mirror.com"))
     try:
@@ -62,12 +61,8 @@ def test_mirror_disables_xet_transport(hf_endpoint, monkeypatch):
     except ImportError:
         pytest.skip("huggingface_hub is not installed in this environment")
     previous = constants.HF_HUB_DISABLE_XET
-    try:
-        assert hf_endpoint.disable_xet_if_mirror() is True
-        # the Xet code paths read this attribute at transfer time
-        assert constants.HF_HUB_DISABLE_XET is True
-    finally:
-        constants.HF_HUB_DISABLE_XET = previous
+    assert hf_endpoint.using_mirror() is True
+    assert previous == constants.HF_HUB_DISABLE_XET
 
 
 def test_trailing_slash_is_tolerated(hf_endpoint, monkeypatch):
@@ -80,7 +75,6 @@ def test_unknown_endpoint_falls_back_to_official(hf_endpoint, monkeypatch):
     utils = import_ext("utils")
     monkeypatch.setattr(utils, "get_setting_value", _setting("https://example.com"))
     assert hf_endpoint.huggingface_endpoint() == "https://huggingface.co"
-    assert hf_endpoint.disable_xet_if_mirror() is False
 
 
 def test_mirror_urls_resolve_to_hf_searcher():
