@@ -55,7 +55,14 @@ SearchTimeout = tuple[float, float]
 SEARCH_TIMEOUT: SearchTimeout = (12.0, 12.0)
 #: `information.py`'s hub lookups: `timeout=(10, 60)`.
 HUB_TIMEOUT: SearchTimeout = (10.0, 60.0)
-#: The avatar/owner probes: `timeout=8`.
+#: The hub OWNER probes (`search.py` passes `timeout=8` to
+#: `fetch_status_json` for the HF users/organizations avatar endpoints and the
+#: ModelScope owner lookup). NOTE: the avatar BODY download is a different
+#: budget — `search.py::_fetch_avatar_bytes` passes `timeout=10.0` explicitly,
+#: the verbatim parity port of the historical
+#: `requests.get(url, headers=_UA, timeout=10, stream=True)`. This constant is
+#: `fetch_bytes_capped`'s DEFAULT (so a future caller gets the probe budget);
+#: switching `_fetch_avatar_bytes` to it would silently tighten 10 s → 8 s.
 AVATAR_TIMEOUT: SearchTimeout = (8.0, 8.0)
 #: `utils.py`'s preview fetch: `timeout=(15, 120)` - now used by
 #: [fetch_preview] (the aiohttp migration moved the two preview round trips onto the
