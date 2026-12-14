@@ -1051,13 +1051,6 @@ class ModelDownload:
         interval: float = 1.0,
     ):
         try:
-            from huggingface_hub import hf_hub_download
-        except ImportError as exc:
-            raise RuntimeError(
-                "huggingface_hub is not installed. Please install it with: pip install huggingface_hub hf_xet"
-            ) from exc
-
-        try:
             from tqdm.auto import tqdm as base_tqdm
         except ImportError:
             base_tqdm = None
@@ -1099,6 +1092,18 @@ class ModelDownload:
             utils.print_warning(f"HF URL format unexpected, falling back to HTTP: {model_url}")
             await self.download_model_file_http(task_id, fallback_headers, progress_callback, interval)
             return
+
+        # huggingface_hub is required only from here on: the mirror and the
+        # unexpected-URL fallback above are pure aiohttp transfers by design,
+        # so they must keep working (and stay testable) in environments
+        # without the SDK installed - e.g. the loader-regression step of
+        # native.yml, which runs the suite against a minimal dependency set.
+        try:
+            from huggingface_hub import hf_hub_download
+        except ImportError as exc:
+            raise RuntimeError(
+                "huggingface_hub is not installed. Please install it with: pip install huggingface_hub hf_xet"
+            ) from exc
 
         space = path_parts[0]
         name = path_parts[1]
