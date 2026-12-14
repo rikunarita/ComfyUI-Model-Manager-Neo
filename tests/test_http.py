@@ -1021,6 +1021,84 @@ async def test_save_model_preview_skips_data_urls(model_lib, monkeypatch):
     assert any("browser-local" in w for w in warned), warned
 
 
+@pytest.mark.asyncio
+async def test_save_model_preview_skips_a_url_that_is_not_http(model_lib, monkeypatch):
+    """A preview source that is neither our own readable preview file nor an
+    ``http`` URL is SKIPPED with the historical warning — it must never reach
+    the HTTP layer and must never raise.
+
+    Measured hole: deleting the `if not url.startswith("http")` guard survived
+    the whole suite. The reachable shape is exactly what a hub page or a stale
+    editor gallery hands this path — a relative `/model-manager/preview/...`
+    URL whose file is gone (or whose model type/index no longer exists), so
+    `_resolve_local_preview` answers None and the code falls through. Without
+    the guard the URL goes to aiohttp, which raises an invalid-URL error
+    instead of the documented "Ignoring invalid preview URL" skip: the tolerant
+    download-completion contract ("an unusable preview must never fail an
+    otherwise finished download") then depends on the outer per-item
+    `except Exception` rather than on the guard that documents it, and the
+    editor path surfaces a transport error instead of the historical wording.
+    """
+    _skip_without_native()
+    import os
+
+    utils = import_ext("utils")
+    http_client = import_ext("http_client")
+
+    async def no_fetch(*_a, **_k):
+        raise AssertionError("a non-http URL must not reach the HTTP layer")
+
+    monkeypatch.setattr(http_client, "fetch_preview", no_fetch)
+    warned: list[str] = []
+    monkeypatch.setattr(utils, "print_warning", lambda msg, *_a: warned.append(msg))
+
+    checkpoints = str(model_lib / "checkpoints")
+    model_path = os.path.join(checkpoints, "m.safetensors")
+    with open(model_path, "wb") as f:
+        f.write(b"x")
+
+    # A relative URL of OUR OWN scheme whose stored file no longer exists.
+    await utils.save_model_preview(model_path, "/model-manager/preview/checkpoints/0/gone.webp")
+    # A relative URL that is not our preview route at all.
+    await utils.save_model_preview(model_path, "/some/other/route.png")
+    # A scheme the server can never fetch, but which is not the browser-local
+    # pair the dedicated guard above handles.
+    await utils.save_model_preview(model_path, "ftp://cdn.example.com/p.png")
+
+    assert not os.path.exists(os.path.join(checkpoints, "m.webp")), "a skipped source writes nothing"
+    assert len(warned) == 3, warned
+    assert all("Ignoring invalid preview URL" in w for w in warned), warned
+
+
+def test_resolve_local_preview_refuses_a_url_outside_the_preview_route(model_lib):
+    """The route prefix is checked INSIDE the resolver, not only by its callers.
+
+    Both call sites gate on `url.startswith("/model-manager/preview/")` before
+    calling, so dropping the resolver's own `parts[0:2] != ["model-manager",
+    "preview"]` test measured as an equivalent mutation today. It is pinned
+    anyway because it is the guard that keeps the function safe for the NEXT
+    caller: the containment it provides (model-type root from the URL, index
+    from the URL, tail joined onto it) is meaningless for a path that is not a
+    preview route, and `_resolve_local_preview` is a module-level helper any
+    future route can import.
+    """
+    import os
+
+    utils = import_ext("utils")
+    inside = model_lib / "checkpoints" / "ok.webp"
+    inside.write_bytes(b"RIFF....WEBP")
+
+    # the positive control: the same file through the real preview route
+    resolved = utils._resolve_local_preview("/model-manager/preview/checkpoints/0/ok.webp")
+    assert resolved == utils.join_path(str(model_lib / "checkpoints"), "ok.webp"), resolved
+    assert resolved is not None and os.path.isfile(resolved)
+
+    assert utils._resolve_local_preview("/model-manager/download/checkpoints/0/ok.webp") is None
+    assert utils._resolve_local_preview("/other/model-manager/preview/checkpoints/0/ok.webp") is None
+    # ...and a preview route that is too short to carry a filename
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0") is None
+
+
 def test_resolve_local_preview_refuses_traversal(model_lib):
     """Containment at the local-preview read (the aiohttp-migration junction):
     the preview
@@ -1448,6 +1526,56 @@ async def test_video_preview_keeps_the_url_extension_when_the_content_type_is_ge
     assert not os.path.isfile(os.path.join(checkpoints, "m.mp4")), "it must not fall through to the .mp4 default"
     with open(out, "rb") as f:
         assert f.read() == video
+
+
+@pytest.mark.asyncio
+async def test_video_extension_survives_case_and_a_query_string(hub_factory, model_lib):
+    """The URL link of the video extension chain normalises BOTH the case and
+    the query string, and the content-type link lowercases its key.
+
+    All three normalisations measured as unpinned: removing any one of them
+    left the whole suite green, because the two existing chain tests use a
+    lowercase, query-less URL and a lowercase content type.
+
+    These are not exotic shapes — they are the NORMAL shape of a hub preview.
+    Signed CDN objects carry a query string (``…/clip.webm?token=…``), object
+    keys keep the uploader's casing (``Preview.WEBM``), and MIME subtype
+    matching is case-insensitive per RFC 2045, so a hub answering
+    ``Video/WEBM`` is legal. A video preview is stored verbatim, so when the
+    URL link misses, the extension silently falls through to the content-type
+    map (or to ``.mp4``) and a Matroska clip is filed as an MP4 that no player
+    will treat as one.
+    """
+    import os
+
+    utils = import_ext("utils")
+    video = b"\x1aE\xdf\xa3" + b"v" * 2048  # EBML head -> _sniff_kind says "video"
+    # every route serves the SAME bytes with a content type that maps to .mp4,
+    # so only the URL link can produce .webm — the discriminating signal.
+    hub = await hub_factory(
+        {
+            "GET /Clip.WEBM": (200, video, {"Content-Type": "video/mp4"}),
+            "GET /clip.webm": (200, video, {"Content-Type": "video/mp4"}),
+            "GET /stream": (200, video, {"Content-Type": "Video/WEBM"}),
+        }
+    )
+    checkpoints = str(model_lib / "checkpoints")
+    for name in ("upper.safetensors", "query.safetensors", "ctype.safetensors"):
+        with open(os.path.join(checkpoints, name), "wb") as f:
+            f.write(b"x")
+
+    # 1. the URL's extension wins regardless of case
+    await utils.save_model_preview(os.path.join(checkpoints, "upper.safetensors"), f"{hub.base}/Clip.WEBM")
+    # 2. ...and survives the signed-CDN query string
+    await utils.save_model_preview(
+        os.path.join(checkpoints, "query.safetensors"), f"{hub.base}/clip.webm?token=abc&sig=1"
+    )
+    # 3. with no usable URL extension, a mixed-case content type still maps
+    await utils.save_model_preview(os.path.join(checkpoints, "ctype.safetensors"), f"{hub.base}/stream")
+
+    for name in ("upper", "query", "ctype"):
+        assert os.path.isfile(os.path.join(checkpoints, f"{name}.webm")), f"{name}: the .webm link was lost"
+        assert not os.path.isfile(os.path.join(checkpoints, f"{name}.mp4")), f"{name}: fell through to the .mp4 default"
 
 
 def test_write_resolved_previews_removes_the_slots_a_shrunk_gallery_leaves_behind(model_lib):
