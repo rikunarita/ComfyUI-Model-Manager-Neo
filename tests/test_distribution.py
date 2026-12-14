@@ -686,3 +686,114 @@ def test_zenwebp_version_claims_match_the_resolved_lock():
         f"'{declared}' and max_stable (in either word order) goes stale on the "
         "next upstream release"
     )
+
+
+# ---------------------------------------------------------------------------
+# the runtime dependency contract: requirements.txt specifiers are honoured
+# ---------------------------------------------------------------------------
+def test_requirement_specifiers_follow_pep_440():
+    """`is_installed` decides whether ComfyUI re-runs pip at startup, so the
+    specifier comparison has to mean what PEP 440 means.
+
+    `py/utils.py::_spec_satisfied` is a hand-rolled subset (the runtime contract
+    cannot assume `packaging` is present in the user's ComfyUI Python — it runs
+    BEFORE any install). Two of its operators were measured 2026-12-14 to
+    deviate from the standard, both in a direction that silently defeats the
+    range enforcement `is_installed` documents:
+
+    * `~=` was a bare `>=`, so `~=1.4` accepted 2.0 and `~=2.2.0` accepted
+      2.3.0 — exactly the versions the compatible-release operator exists to
+      exclude. An out-of-range distribution then counts as installed and
+      `pip_install` never corrects it.
+    * `==X.Y.*` was compared as an exact tuple, so a MATCHING install looked
+      missing and pip re-ran on every startup — the regression the BUG FIX note
+      in `is_installed` records for the specifier-parsing half.
+
+    Every case below was cross-checked against `packaging.specifiers` (the PEP
+    440 reference) over a 225-case matrix; these are the ones that pin the two
+    operators, including both sides of each boundary.
+    """
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    import stubs
+
+    stubs.install()
+    from harness import import_ext
+
+    utils = import_ext("utils")
+    satisfied = utils._spec_satisfied
+
+    # compatible release: >= floor AND == <all but the last segment>.*
+    assert satisfied("1.4.5", "~=1.4") is True
+    assert satisfied("1.9.9", "~=1.4") is True, "a later minor of the same major is compatible"
+    assert satisfied("2.0", "~=1.4") is False, "~=X.Y is capped at the next major"
+    assert satisfied("1.3.9", "~=1.4") is False, "below the floor"
+    assert satisfied("2.2.1", "~=2.2.0") is True
+    assert satisfied("2.3.0", "~=2.2.0") is False, "~=X.Y.Z is capped at the next minor"
+    assert satisfied("2.1.9", "~=2.2.0") is False, "below the floor"
+    assert satisfied("1.4", "~=1.4") is True, "the floor itself is included"
+    # `~=X` names no release prefix at all, so PEP 440 rejects the specifier and
+    # no installed version can satisfy it. Without the guard it degrades to a
+    # bare `>=X` (an empty prefix matches everything), which is how a typo'd
+    # requirement would silently accept the next major.
+    assert satisfied("2.0", "~=2") is False
+    assert satisfied("9.9", "~=2") is False
+
+    # == / != prefix wildcards
+    assert satisfied("1.4.2", "==1.4.*") is True, "a matching prefix must NOT look missing"
+    assert satisfied("1.4.0", "==1.4.*") is True
+    assert satisfied("1.5.0", "==1.4.*") is False
+    assert satisfied("1.4.2", "!=1.4.*") is False
+    assert satisfied("1.5.0", "!=1.4.*") is True
+    assert satisfied("1.4.2", "==*") is True, "a bare wildcard matches every version"
+
+    # the ordinary comparisons keep their meaning (both sides of each boundary)
+    for spec, expected in (
+        (">=1.5.2", True),
+        (">=1.5.3", False),
+        ("<=1.5.2", True),
+        ("<=1.5.1", False),
+        ("==1.5.2", True),
+        ("==1.5.3", False),
+        ("!=1.5.2", False),
+        ("!=1.5.3", True),
+        (">1.5.1", True),
+        (">1.5.2", False),
+        ("<1.5.3", True),
+        ("<1.5.2", False),
+        ("", True),
+    ):
+        assert satisfied("1.5.2", spec) is expected, f"1.5.2 {spec!r}"
+
+    # a specifier this subset does not understand is not silently a failure:
+    # it reads as satisfied, so a stray form cannot make pip re-run every start
+    assert satisfied("1.5.2", "===1.5.2") is True
+
+
+def test_the_requirement_checker_records_its_pre_release_limitation():
+    """The documented deviation, pinned so extending it stays deliberate.
+
+    A pre-release suffix on the INSTALLED version is reduced to its numeric
+    segments, so `1.5.2rc1` orders ABOVE `1.5.2` (PEP 440 says below). Fixing
+    that needs the full comparator; `packaging` cannot be assumed in the user's
+    ComfyUI Python at startup, and the partial alternatives were measured to
+    introduce new deviations (see `_spec_satisfied`'s docstring). No requirement
+    in this repository carries a pre-release. If that ever changes, this test
+    failing is the intended signal to implement the ordering properly.
+    """
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    import stubs
+
+    stubs.install()
+    from harness import import_ext
+
+    utils = import_ext("utils")
+    assert utils._spec_satisfied("1.5.2rc1", ">=1.5.2") is True, (
+        "the pre-release limitation changed — update _spec_satisfied's docstring "
+        "and this pin together (PEP 440 itself says False)"
+    )

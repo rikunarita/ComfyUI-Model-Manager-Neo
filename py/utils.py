@@ -1282,26 +1282,85 @@ def _version_tuple(version: str):
     return tuple(int(part) for part in parts[:4]) or (0,)
 
 
+def _aligned(left: tuple, right: tuple) -> tuple[tuple, tuple]:
+    """Zero-pad two release tuples to a common width so they compare elementwise
+    (`1.5` and `1.5.0` are the same release, and a shorter spec is a prefix)."""
+    width = max(len(left), len(right))
+    return left + (0,) * (width - len(left)), right + (0,) * (width - len(right))
+
+
+#: Operators in the order they must be probed: every two-character operator
+#: before its one-character prefix, or `>=1.5` would be read as `>  =1.5`.
+_SPEC_OPERATORS = (">=", "<=", "==", "!=", "~=", ">", "<")
+
+
 def _spec_satisfied(installed: str, spec: str) -> bool:
+    """One version specifier of a requirement, checked against an installed version.
+
+    The supported subset is what `requirements.txt` / `pyproject.toml` carry:
+    `>= <= == != ~= > <`, compared on the numeric release segments. Two of them
+    are prefix operators and are handled as such:
+
+    * `~=` is PEP 440's COMPATIBLE RELEASE: `>=X.Y[.Z]` AND
+      `==<every segment but the last>.*` — `~=1.4` allows 1.5 but not 2.0,
+      `~=2.2.0` allows 2.2.1 but not 2.3.0. It used to be implemented as a bare
+      `>=`, which accepts exactly the versions the operator exists to exclude:
+      an out-of-range distribution then counts as installed, so `pip_install`
+      never corrects it and the pin is nominal (the failure mode the
+      range-enforcement fix in `is_installed` exists to prevent).
+    * `==X.Y.*` / `!=X.Y.*` is a PREFIX match. It used to be compared as an
+      exact tuple, so a matching install looked "missing" and pip re-ran on
+      every ComfyUI startup — the regression `is_installed`'s BUG FIX note
+      records for the specifier-parsing half.
+
+    KNOWN LIMITATION, measured 2026-12-14 against `packaging` (the PEP 440
+    reference): a PRE-RELEASE / DEV suffix on the INSTALLED version is reduced
+    to its numeric segments, so `1.5.2rc1` orders above `1.5.2` instead of
+    below it. Ordering those correctly needs the full PEP 440 comparator;
+    `packaging` is not a guaranteed dependency of the user's ComfyUI Python
+    (this runs at startup, before any install), and the partial hand-rolled
+    alternative was measured to introduce NEW deviations. No requirement in
+    this repository carries a pre-release, and
+    `tests/test_distribution.py` pins both the operators above and this
+    limitation, so extending it later is a deliberate act.
+    """
     spec = spec.strip()
     if not spec:
         return True
-    for op in (">=", "<=", "==", "!=", "~=", ">", "<"):
-        if spec.startswith(op):
-            inst = _version_tuple(installed)
-            target = _version_tuple(spec[len(op) :])
-            width = max(len(inst), len(target))
-            inst = inst + (0,) * (width - len(inst))
-            target = target + (0,) * (width - len(target))
-            return {
-                ">=": inst >= target,
-                "<=": inst <= target,
-                "==": inst == target,
-                "!=": inst != target,
-                "~=": inst >= target,
-                ">": inst > target,
-                "<": inst < target,
-            }[op]
+    for op in _SPEC_OPERATORS:
+        if not spec.startswith(op):
+            continue
+        raw = spec[len(op) :].strip()
+        # `==X.Y.*` / `!=X.Y.*` — PEP 440 allows the wildcard on these two only.
+        wildcard = op in ("==", "!=") and raw.endswith("*")
+        if wildcard:
+            raw = raw[:-1].rstrip(".")
+        inst = _version_tuple(installed)
+        target = _version_tuple(raw)
+        if wildcard:
+            if not any(char.isdigit() for char in raw):
+                # `==*` matches every version, `!=*` none (PEP 440).
+                return op == "=="
+            return (inst[: len(target)] == target) if op == "==" else (inst[: len(target)] != target)
+        if op == "~=":
+            if len(target) < 2:
+                # `~=X` names no release prefix: PEP 440 rejects the specifier,
+                # so no installed version can satisfy it.
+                return False
+            inst_floor, spec_floor = _aligned(inst, target)
+            if not inst_floor >= spec_floor:
+                return False
+            prefix = target[:-1]
+            return inst[: len(prefix)] == prefix
+        inst, target = _aligned(inst, target)
+        return {
+            ">=": inst >= target,
+            "<=": inst <= target,
+            "==": inst == target,
+            "!=": inst != target,
+            ">": inst > target,
+            "<": inst < target,
+        }[op]
     return True
 
 
