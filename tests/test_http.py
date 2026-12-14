@@ -2142,3 +2142,289 @@ async def test_fetch_bytes_capped_reports_an_empty_body_as_none(hub_factory):
     # a 404 stays None too (the other half of the same caller branch)
     hub404 = await hub_factory({"GET /gone": (404, b"")})
     assert await http_client.fetch_bytes_capped(f"{hub404.base}/gone", max_bytes=1024) is None
+
+
+# ---------------------------------------------------------------------------
+# measured holes of the sixth strict-scrutiny round (every mutation named in a
+# docstring below was measured SURVIVING before its pin). The two holes this
+# round shared with the parallel session — the sibling-prefix containment of
+# `_resolve_local_preview` and the empty-body contract of
+# `fetch_bytes_capped` — are pinned by that session's versions instead, so
+# they are deliberately absent here.
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_every_fetcher_passes_its_params_and_headers_to_the_hub(hub_factory):
+    """The four shared fetchers must actually PUT their `params` / `headers`
+    arguments on the wire.
+
+    `MockHub.dispatch` records only ``(method, path)``, so every existing mock
+    test is blind to the request's query string and headers. Measured: replacing
+    `params=params` with `params=None` in `fetch_json` AND `fetch_status_json`,
+    and `headers=headers` with `headers=None` in all four fetchers, kept the
+    whole suite green — four independent survivors.
+
+    That is not cosmetic. `search.py`'s Civitai image-meta call is the ONLY
+    producer of `withMeta=true&flatMeta=true`, and its own comment records that
+    without the pair "the API answers `meta: null`" — the route would quietly
+    return `data: null` for every model forever. And `civitai_whoami` sends the
+    user's key as `Authorization: Bearer …`; dropping the headers argument turns
+    an authenticated identity check into an anonymous one (or a 401 the UI
+    reports as a broken key).
+
+    Pins, per fetcher: the query string is transmitted verbatim where the
+    signature accepts one and is EMPTY where it does not, and both custom
+    headers arrive.
+    """
+    from urllib.parse import parse_qsl
+
+    http_client = import_ext("http_client")
+    seen: list[tuple[str, str, str | None, str | None]] = []
+
+    def record(request: web.Request):
+        seen.append(
+            (
+                request.path,
+                request.rel_url.query_string,
+                request.headers.get("User-Agent"),
+                request.headers.get("Authorization"),
+            )
+        )
+        return {"ok": True}
+
+    hub = await hub_factory({f"GET /{name}": record for name in ("json", "status", "bytes", "preview")})
+    params = {"modelVersionId": "77", "withMeta": "true", "flatMeta": "true", "limit": "100"}
+    headers = {"User-Agent": "ComfyUI-Model-Manager-Neo/0.1", "Authorization": "Bearer tok-1"}
+
+    await http_client.fetch_json(f"{hub.base}/json", params=params, headers=headers)
+    await http_client.fetch_status_json(f"{hub.base}/status", params=params, headers=headers)
+    assert await http_client.fetch_bytes_capped(f"{hub.base}/bytes", headers=headers, max_bytes=1024)
+    body, _ct = await http_client.fetch_preview(f"{hub.base}/preview", headers=headers)
+    assert body
+
+    assert [entry[0] for entry in seen] == ["/json", "/status", "/bytes", "/preview"], seen
+    for path, _query, agent, authorization in seen:
+        assert agent == headers["User-Agent"], f"{path}: the caller's User-Agent never reached the hub"
+        assert authorization == headers["Authorization"], f"{path}: the Authorization header never reached the hub"
+    # the two JSON fetchers take a params mapping; the two byte fetchers do not,
+    # so an empty query is their correct shape (and a stray one would be a bug)
+    assert dict(parse_qsl(seen[0][1])) == params, "fetch_json dropped/rewrote its query parameters"
+    assert dict(parse_qsl(seen[1][1])) == params, "fetch_status_json dropped/rewrote its query parameters"
+    assert seen[2][1] == "" and seen[3][1] == "", "the byte fetchers take no params; a query must not appear"
+
+
+def test_raise_for_status_raises_on_the_400_boundary_itself():
+    """The lower boundary of `requests`' `raise_for_status` is exactly 400, and
+    the Client/Server wording boundary is exactly 500.
+
+    The existing pin walks 200/204/301/302/304/399 (no raise) and 404/503
+    (raise), so BOTH off-by-ones survived measurement:
+    `status < 400` -> `status <= 400` makes a 400 Bad Request a SUCCESS —
+    `civitai_whoami` then reports `{"success": True, "data": {"name": null}}`
+    for a hub that rejected the request, and `fetch_json` hands the caller an
+    error document as if it were the payload. `400 <= code < 500` -> `< 501`
+    mislabels a 500 as a "Client Error" in the text every route surfaces.
+    """
+    http_client = import_ext("http_client")
+    url = "https://hub.example/x"
+
+    with pytest.raises(http_client.HttpStatusError) as lower:
+        http_client.raise_for_status(400, "Bad Request", url)
+    assert str(lower.value) == f"400 Client Error: Bad Request for url: {url}"
+    assert lower.value.response.status_code == 400
+    assert lower.value.status_code == 400
+
+    with pytest.raises(http_client.HttpStatusError) as last_client:
+        http_client.raise_for_status(499, "Client Closed Request", url)
+    assert str(last_client.value) == f"499 Client Error: Client Closed Request for url: {url}"
+    with pytest.raises(http_client.HttpStatusError) as first_server:
+        http_client.raise_for_status(500, "Internal Server Error", url)
+    assert str(first_server.value) == f"500 Server Error: Internal Server Error for url: {url}"
+
+
+def test_rename_model_carries_every_gallery_slot_across(model_lib):
+    """A rename/move keeps the WHOLE preview gallery, slot for slot.
+
+    `rename_model` is the one place the `_PREVIEW_SUFFIXES` scheme is
+    re-derived from file NAMES, and it carried an explicit BUG FIX for the
+    defect where every non-primary preview was re-filed as
+    `<new>.preview<ext>` — a three-image gallery collapsed onto one file and the
+    `.preview2…` slots were lost entirely. Measured: the whole function had
+    ZERO tests, so reverting `suffix = preview_stem[len(model_name):] …` to a
+    constant `""` (exactly that defect) survived the entire suite, as did
+    dropping the `suffix not in _PREVIEW_SUFFIXES -> ".preview"` normalisation.
+    """
+    utils = import_ext("utils")
+    checkpoints = model_lib / "checkpoints"
+    webp = _webp_bytes()
+    for name in ("old.safetensors", "old.webp", "old.preview.png", "old.preview2.mp4", "old.md"):
+        (checkpoints / name).write_bytes(b"x" if name.endswith((".safetensors", ".md")) else webp)
+    model_path = str(checkpoints / "old.safetensors")
+
+    utils.rename_model(model_path, str(checkpoints / "new.safetensors"))
+
+    listed = utils.get_model_all_previews(str(checkpoints / "new.safetensors"))
+    assert listed == ["new.webp", "new.preview.png", "new.preview2.mp4"], (
+        f"the gallery order/slots did not survive the rename: {listed}"
+    )
+    assert utils.get_model_preview_name(str(checkpoints / "new.safetensors")) == "new.webp"
+    assert (checkpoints / "new.md").is_file(), "the notes sidecar moves with the model"
+    assert not (checkpoints / "old.webp").exists(), "the old slot must not be left behind"
+    # A rename INTO a sub-folder keeps the slots too (the move half of the same
+    # call, which is how the editor's "move to another type" reaches here).
+    utils.rename_model(str(checkpoints / "new.safetensors"), str(checkpoints / "sub" / "moved.safetensors"))
+    moved = checkpoints / "sub"
+    assert utils.get_model_all_previews(str(moved / "moved.safetensors")) == [
+        "moved.webp",
+        "moved.preview.png",
+        "moved.preview2.mp4",
+    ]
+
+
+def test_avatar_proxy_allowlist_needs_a_dot_boundary():
+    """`_is_allowed_avatar_host` matches an EXACT host or a true subdomain.
+
+    The function's own docstring records why: a plain `endswith` suffix test also
+    matched look-alike domains (`evil-civitai.com`), "turning the proxy into a
+    limited SSRF relay". Measured: the whole function had no test at all, so
+    `host.endswith("." + domain)` -> `host.endswith(domain)` — exactly the
+    defect the docstring says was fixed — survived the entire suite.
+
+    This is the gate in front of `http_client.fetch_bytes_capped`, i.e. the only
+    thing standing between a request parameter and an outbound fetch, so the
+    look-alike class is pinned for every allowed domain, together with the
+    legitimate subdomains that must keep working.
+    """
+    search = import_ext("search")
+    for domain in search._AVATAR_PROXY_HOSTS:
+        assert search._is_allowed_avatar_host(domain), f"{domain} itself is allowed"
+        assert search._is_allowed_avatar_host(f"resources.{domain}"), f"a subdomain of {domain} is allowed"
+        assert search._is_allowed_avatar_host(f"a.b.{domain}"), "any depth of subdomain is allowed"
+        look_alike = f"evil-{domain}"
+        assert not search._is_allowed_avatar_host(look_alike), f"{look_alike} is NOT {domain}"
+        assert not search._is_allowed_avatar_host(f"{domain}.example.org"), "a suffix of the host is not a subdomain"
+    assert not search._is_allowed_avatar_host("")
+    assert not search._is_allowed_avatar_host("modelscope.ai.evil.test")
+
+
+def test_avatar_owner_cache_is_bounded():
+    """`_cache_avatar` evicts the oldest owner entry past `_AVATAR_CACHE_LIMIT`.
+
+    The table is module state nothing else inspects and the limit sits far above
+    any test's entry count, so deleting the eviction loop survived every test —
+    the same blind spot `test_forget_task_bounds_the_bookkeeping_table` closes
+    for upload tasks.
+    """
+    search = import_ext("search")
+    table = search._AVATAR_CACHE
+    limit = search._AVATAR_CACHE_LIMIT
+    saved = dict(table)
+    table.clear()
+    try:
+        for i in range(limit + 5):
+            search._cache_avatar(f"k{i}", "v")
+        assert len(table) <= limit, f"the owner cache must stay bounded: {len(table)} > {limit}"
+        assert "k0" not in table, "the oldest entry is evicted first"
+        assert f"k{limit - 1}" in table
+        assert table[f"k{limit + 4}"] == "v", "the newest entry is the one that triggered the eviction"
+    finally:
+        table.clear()
+        table.update(saved)
+
+
+@pytest.mark.asyncio
+async def test_avatar_proxy_cache_is_bounded_and_refuses_foreign_urls(prompt_server, monkeypatch):
+    """The route-level avatar cache evicts past `_AVATAR_PROXY_LIMIT`, and the
+    host allowlist is enforced on the way in.
+
+    Measured: dropping the eviction loop in `avatar_proxy` survived the whole
+    suite (nothing else observes the table, and the limit is far above any test's
+    entry count). This half matters more than the owner cache because every entry
+    holds up to `_AVATAR_PROXY_MAX_BYTES` of body — an unbounded table here is
+    unbounded memory keyed by a request query parameter.
+
+    The route also gets its first allowlist test: a non-https URL and a
+    look-alike host must both answer 404 without ever reaching the fetcher.
+    """
+    search = import_ext("search")
+    search._AVATAR_PROXY_CACHE.clear()
+    limit = search._AVATAR_PROXY_LIMIT
+    fetched: list[str] = []
+
+    async def fake_fetch(url: str) -> bytes:
+        fetched.append(url)
+        return b"\x89PNG\r\n\x1a\n" + url.encode()
+
+    monkeypatch.setattr(search, "_fetch_avatar_bytes", fake_fetch)
+    search.SearchRoutes().add_routes(prompt_server.routes)
+    handler = prompt_server.routes.handlers[("GET", "/model-manager/avatar")]
+
+    for i in range(limit + 3):
+        request = FakeRequest()
+        request.query = {"url": f"https://resources.modelscope.ai/a/{i}.png"}
+        response = await handler(request)
+        assert response.status == 200, i
+    assert len(search._AVATAR_PROXY_CACHE) <= limit, (
+        f"the proxy cache must stay bounded: {len(search._AVATAR_PROXY_CACHE)} > {limit}"
+    )
+    assert "https://resources.modelscope.ai/a/0.png" not in search._AVATAR_PROXY_CACHE, "oldest first"
+    assert f"https://resources.modelscope.ai/a/{limit + 2}.png" in search._AVATAR_PROXY_CACHE
+
+    # the ETag path: a revalidation answers 304 with no second fetch
+    before = len(fetched)
+    cached = search._AVATAR_PROXY_CACHE[f"https://resources.modelscope.ai/a/{limit + 2}.png"]
+    revalidate = FakeRequest()
+    revalidate.query = {"url": f"https://resources.modelscope.ai/a/{limit + 2}.png"}
+    revalidate.headers = {"If-None-Match": cached[0]}
+    assert (await handler(revalidate)).status == 304
+    assert len(fetched) == before, "a cache hit must not re-fetch"
+
+    # allowlist: never fetched, always refused with a 404. Called directly, the
+    # handler RAISES the aiohttp exception (the framework is what would turn it
+    # into a response), so that is what the pin asserts.
+    search._AVATAR_PROXY_CACHE.clear()
+    for bad in (
+        "http://resources.modelscope.ai/a.png",  # not https
+        "https://evil-modelscope.ai/a.png",  # look-alike host
+        "https://modelscope.ai.evil.test/a.png",  # suffix, not subdomain
+        "ftp://modelscope.ai/a.png",
+        "",
+    ):
+        request = FakeRequest()
+        request.query = {"url": bad}
+        with pytest.raises(web.HTTPNotFound):
+            await handler(request)
+    assert len(fetched) == before, "a refused url must never reach the fetcher"
+
+
+@pytest.mark.asyncio
+async def test_get_session_rebuilds_the_session_when_the_loop_changed():
+    """The shared session belongs to the loop that created it.
+
+    `get_session()` compares `_session_loop is loop` and, on a mismatch, closes
+    the stale session and builds a fresh one. Measured: deleting that comparison
+    survived the whole suite, because the autouse `_close_shared_session` fixture
+    already closes the session after every test — so the branch is exercised by
+    NOTHING while the docstring names tests as one of its two real triggers.
+
+    Reusing a session across loops is not benign: every later request dies with
+    "Event loop is closed" instead of transparently rebuilding, i.e. every hub
+    route of the extension fails at once. The pin drives the branch directly by
+    re-pointing `_session_loop` at another live loop.
+    """
+    http_client = import_ext("http_client")
+    loop = asyncio.get_running_loop()
+    first = await http_client.get_session()
+    assert http_client._session_loop is loop  # type: ignore[attr-defined]
+
+    other = asyncio.new_event_loop()
+    try:
+        http_client._session_loop = other  # type: ignore[attr-defined]
+        second = await http_client.get_session()
+        assert second is not first, "a session bound to another loop must never be handed out"
+        assert first.closed, "the stale session is closed, not leaked"
+        assert http_client._session_loop is loop  # type: ignore[attr-defined]
+        # and the fresh session still works on the running loop
+        assert second is await http_client.get_session()
+    finally:
+        await http_client.close_session()
+        other.close()

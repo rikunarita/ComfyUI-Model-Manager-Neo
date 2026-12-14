@@ -2456,3 +2456,327 @@ Node は公式 tarball（npmmirror の `binaries/node` ミラー）で **26.10.0
   pyo3 0.30.1 / blake3 1.8.9 / yaml-rust2 0.13.2 を提案するか（§16.7 から継承。
   提案は正常、マージはユーザー判断。`/native` と fuzz の 2 entry が揃って動くこと
   を lock 等値テストが強制する）。
+
+## 20. ツールチェーン系統 第 7 厳密精査と第 4 並行セッション統合（2026-12-14・dev tip `2702e86` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（アップロード preflight ハッシュの
+native 化／Node 26 化／Ruff ピンの更新／uv 導入（開発・CI 層限定）／mypy 設定の
+pyproject 統合＋設定ファイルの統合／設定ファイル全面見直し／zenwebp による
+プレビュー WebP 刷新／`py/utils.py` の残り requests の aiohttp 化）を、§11–§14・
+§16–§19 が修正済みである**現行ツリー**に対して再精査した。
+
+**並行セッションの検知と統合**: 作業中に remote dev が **4 コミット**
+（`9b0a58e` 実行時依存の仕様比較を PEP 440 へ／`8a43183` 撤回クレート ゲートの
+空 index レコード fail-open／`5cc494d` 変異実測 6 件の充填／`8ba0188` 第 6 精査の
+記録＝本ファイルの §19・verification §17）へ前進したことを検知し、§10/§13.10/
+§14.1/§17/§18 の手順どおり**相手の §19/§17 をそのまま保全して本節を §20
+（verification §18）へ繰り下げ**た。**同一欠陥の重複実装 3 件はすべて相手の版を
+尊重して放棄**し（§20.4）、本セッションの独自分だけを再適用した。対象系統は
+部分的に直交（相手 = 仕様比較・撤回ゲート・canvas 転置・decode_json フォールバック・
+ModelScope visibility／本节 = フェッチャーの引数受け渡し・status 境界・session
+再生成・配信側 containment・rename・アバター allowlist と cache 退避・アップロード
+簿記の蓄積）で、**同じテストファイル 3 本を両者が触った**ため、rebase ではなく
+**`origin/dev` へリセットして独自分だけを選び直して再適用**した（§20.4 の一覧）。
+
+**実装修正 0 件**（§20.1 — 疑って**実測したら実装が正しかった** 7 件を一次根拠つきで
+記録）・**テスト網の穴 8 群の充填（新規 9 テスト）**（§20.3）・**「修正しない」判断
+22 件の記録**（§20.6）。変更は `tests/test_http.py`・`tests/test_upload.py`・
+`tests/test_model_info_route.py` と `Agent/*` のみで、`py/`・`native/`・`.github/`・
+`src/`・`web/`・README 4 言語・`docs/` は無変更。実装が無変更なので `web/` バンドルは
+再生成不要（実測: `npx vite build` の差分は `web/version.yaml` の `build_time` 1 行のみ
+→ 規程どおり復元）。
+
+**変異実測 165 件**（初回 143 件 + 充填後の再実測 22 件）。初回ラウンドは
+**CAUGHT 86 / SURVIVED 55 / 台本の anchor 不一致 2**で、生存 55 件のうち
+**実穴 19 変異**を埋めた（§20.3）。うち 3 変異（2 群）は並行セッションが**同一欠陥を
+先に埋めていた**ため放棄し、残り **16 変異・8 群**を本セッションの独自分として
+新規 9 テストで充填した。**統合後の再実測 17 件 = 17/17 CAUGHT**（§20.4）。
+残る生存はすべて**等価変異・調整定数・§16.5 の範囲宣言の外**で、一次根拠つきで
+§20.6 に記録した（誤修正防止）。
+
+変異プローブは §18.2 の教訓を機械的に適用した: 実行インタプリタを
+`.venv/bin/python` へピン、**無変異 pre-flight を必須化**（緑でなければ rc=2 で
+ABORT — これが無いと「全部落ちる環境」で全変異が CAUGHT になり台本が自己申告
+できない）、各変異後に `git diff --quiet` で復元を検証。さらに**台本自体の欠陥を
+1 件実測で発見・修正**した: 復元を `text.replace(new, old)` の逆置換で実装していた
+ため、**削除変異（`new=""`）の復元が `str.replace("", old, 1)` になりファイル先頭へ
+挿入**した（初回実行で `py/utils.py` が壊れ `[FATAL]` で停止、`git checkout` で復旧）。
+以後は**全対象ファイルの原文をメモリ上へバックアップし、復元は常にバックアップから
+書き戻す**方式へ変更した（§11.3 の git checkout 巻き戻し・§14.5 の復元用バックアップ
+鮮度・§18.2 の実行インタプリタ不一致に続く**第 4 の変種**）。
+
+### 20.1 実装の精査結果（実装修正 0 件と、その根拠）
+
+以下は「疑って**実測したら問題なかった**」記録。推測で直さないための一次根拠も
+併記する。
+
+- **PIL を歩くアニメ脚の「蓄積総量」は無制限ではない** — §16.1 の per-frame
+  再チェックは `_guard_animation_budget(frame.size…, 1)` なので**1 フレーム上限
+  しか見えず、歩き中の累計总量は検査されない**＝疑った。実測
+  （1×1 の先頭頁 + 2000×2000 を 12 頁、`_MAX_ANIMATION_RGBA_BYTES` を 50 MiB へ
+  縮小）: guard の呼び出し列は `(1,1,13)` → `(1,1,1)` → `(2000,2000,1)`×12 で
+  **累計 192,000,004 B が cap 52,428,800 B を超えても拒否されない**（＝検査は
+  確かに無い）。**が、保留量は増えない** — 歩きループは全フレームを
+  `canvas`（= 先頭フレームの寸法）へ `resize` してから `tobytes()` するので
+  `frames` の合計は厳密に `n_frames × canvas_px × 4` = **pre-flight 検査と同一の
+  式**で、pre-flight が既に 1 GiB で縛っている。実測 peak RSS 278 MB は
+  `frame.convert("RGBA")` の**一時的**な物化（per-frame 上限 64 Mpx = 256 MB が
+  既に縛る）で、実測出力は 1,222 B。**よって総量無制限ではなく修正しない**
+  （§12.2/§16.1 の「フレーム数が無制限で総量が真に無制限」は per-frame 上限の
+  導入で解消済み、が本次の実測で裏付きで確認できた）。
+- **`znn-codec/src/webp.rs` の duration 導出** — `encode_animation` は
+  `add_frame(…, timestamp_ms)` へ**累積**タイムスタンプを渡し、zenwebp が
+  `timestamp.saturating_sub(prev)` で duration を導出、`finalize(last)` が最終
+  フレームを決める。先頭フレームの duration が失われる疑いを 3 点
+  （`[120,80,200]` の往復・`.max(1)` 床・`unwrap_or(100)` 既定）で実測し、
+  §18.3 の 2 テストが両側を固定済みことを確認。**無変更**。
+- **`decode_animation` の RGB→RGBA 正規化** — `rgba_expected == rgb_expected` は
+  `pixels == 0` のときだけだが `guard_canvas` が 0 を既に拒否するため両腕が
+  同時に成立することは無く、`rgb_to_rgba` の `chunks_exact(3)` は
+  `rgb_expected = pixels*3` で端数を残さない。**無変更**。
+- **`_encode_preview`（プレビュー**配信**側）の duration** —
+  `img.info.get("duration", 100)` が **`None` を返して `None * step` で TypeError**
+  になる疑いを一次実測: 动画 WebP は **key 自体が無く** `.get(…, 100)` が 100 を
+  返す（GIF は int・APNG は float でどちらも掛算可能）。4 種（GIF 0 遅延・
+  GIF 通常・APNG・动画 WebP）+ 45 フレームの GIF（step=2 で 23 フレームへ
+  間引き）を実走して**全件 OK・例外 0**。**§16.5 の「実バグは確認できなかった」
+  を本次も独立に確認**し、配信側は範囲宣言どおり無変更。
+- **`avatar_proxy` が `image/svg+xml` を返す**（`_sniff_image_content_type`）—
+  同一オリジンでの SVG スクリプト実行（格納 XSS）を疑った。フロントエンドは
+  `src/components/DialogCreateTask.vue:86` の `:src="item.avatar"` = **`<img>`
+  経由のみ**（実測: `src/` 内 `avatar` の出社は 6 箇所すべて属性・型・コメント
+  で、`v-html`/`fetch` は無い）で、`<img>` の SVG はスクリプトを実行しない。
+  **無変更**。
+- **`.venv` が `pnpm format:check` の走査面に入らない**（uv 導入の副次効果）—
+  `.prettierignore` に `.venv` は**無く**、eslint 側は uv 導入時に
+  `ignores` へ `.venv/**`・`venv/**` を足しているため prettier 側も要追加では、と
+  疑った。**実測で否定**: `.github/__probe.json`（不正整形）は `[warn]` されるのに
+  `.venv/__probe.json` と `.venv/sub/__probe.json` は**明示パスで渡しても**
+  `All matched files use Prettier code style!`。prettier 3.10.2 は `.prettierignore`
+  に加えて **`.gitignore` も読む**（`internal/legacy-cli.mjs` の ignore ファイル列挙
+  に `.gitignore` が含まれる）で、`.gitignore:130` の `.venv` が効いている。
+  **リポジトリ側の欠陥では無い**。
+- **`uv lock --check`** — 本サンドボックスでは **rc=1**（`uv.lock needs to be
+updated`）になるが、原因は環境変数 `UV_INDEX_URL`/`PIP_INDEX_URL` が
+  Aliyun ミラーを指していること。**`env -u UV_INDEX_URL -u PIP_INDEX_URL` で
+  rc=0（Resolved 61 packages）**を実測し、§18.6 が記録した「ミラー環境誤報」を
+  本次も独立に確認。**リポジトリ側の欠陥では無い**。
+- **`.fallowrc.json` の schema 整合**（設定ファイル全面見直しの実測再確認）—
+  同梱 `node_modules/fallow/schema.json`（fallow 3.54.0）に対して
+  `additionalProperties: false` のルートを**全キー照合**して 6 キーすべて
+  `entry`/`ignorePatterns`/`ignoreBinaries`/`rules`/`duplicates`/`health` が
+  定義済み、`duplicates.{mode,minTokens,minLines}`・
+  `health.{maxCyclomatic,maxCognitive}` も型一致、`$schema` の参照先も実在。
+  **無変更**。
+- **`[tool.mypy] files` の網羅** — `py/` は 18 モジュールで `files` も 18 件、
+  `python -m mypy` は「18 source files」。既存の
+  `test_mypy_files_covers_every_backend_module`（`tests/test_distribution.py`）が
+  集合等値で機械固定済み。**無変更**。
+- **`py/upload.py` のローカルアップロード経路**（`validate_upload_target` の
+  traversal ガード・`resolve_model_folder` の最長一致・`enforce_znn_folder_rule`
+  の呼び出し位置）と **`py/utils.py` の `_requirement_name` / `requirement_satisfied`
+  の区切り走査**（`pkg[extra]>=1.0` で `[` より前へ切る順序依存）を精査し、
+  現行実装で全入力が正しく処理されることを実測。**無変更**
+  （仕様比較の意味論は並行セッションが §19.1-1 で PEP 440 へ修正済み）。
+
+### 20.2 本次が「テスト台本の欠陥」として見つけた 1 件 — 並行セッションが先に着地
+
+`test_ci_degraded_job_pins_the_same_toolchain_as_verify` が interpreter ピンを
+**ci.yml 全文から `re.search` で 1 回だけ**読んでいた（＝先に定義された `verify`
+の値しか見ない）ため、docstring が謳う「2 ジョブが同一 interpreter」の**逆向き
+（`verify-no-native` 単独の漂移）が無検査**だった、という欠陥を本次も独立に
+実測した（`3.12` → `3.13` で 40 passed = SURVIVED）。
+
+**並行セッションの `5cc494d` が同一欠陥をより強い解で先に修正していた**
+（§19.2 の 6 項目）: 相手の版は interpreter を**ジョブ単位**で読むだけでなく、
+action SHA も「40 進 40 字」ではなく **action 名ごとの ref 比較**へ作り直しており、
+「同じ action の別 SHA を 2 ジョブが別々にピンする」という本次の変異設計に無い
+穴も塞いでいる。**§14.1 の「相手の版を尊重」どおり本次の版（ジョブ単位の
+interpreter 検査のみ）は放棄**し、相手の実装をそのまま採用した（§20.4）。
+
+### 20.3 テスト網の穴（実測 SURVIVED → CAUGHT、新規 9 テスト）
+
+| 変異（すべて実測 SURVIVED）                                                                                                                      | 充填                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **4 フェッチャーの `params`/`headers` 受け渡し**（`fetch_json`・`fetch_status_json` の `params=None`、4 者すべての `headers=None`）＝ **6 変異** | `test_every_fetcher_passes_its_params_and_headers_to_the_hub` — `MockHub.dispatch` は `(method, path)` しか記録せず**query も header も全テストから盲目**だった。Civitai image-meta の `withMeta=true&flatMeta=true` は「無いと API が `meta: null` を返す」（`py/search.py` の自前注释）唯一の生成元で、headers 引数を落とすと `civitai_whoami` の `Authorization: Bearer` が消える。query を渡さない 2 フェッチャーは**空 query であること**も同時に固定                                                                                       |
+| `raise_for_status` の下側境界 `status < 400` → `<= 400`                                                                                          | `test_raise_for_status_raises_on_the_400_boundary_itself` — 既存 pin は 399/404 のみで **400 自体が無検査**。除去すると 400 Bad Request が**成功**扱いになり、`civitai_whoami` は `{"success": true, "data": {"name": null}}` を返し `fetch_json` はエラー文書を payload として渡す                                                                                                                                                                                                                                                              |
+| Client/Server 文言の境界 `400 <= code < 500` → `< 501`                                                                                           | 同上 — 500 が "Client Error" へ化ける（全ルートが surface する文言）                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `get_session` の `_session_loop is loop` 比較除去                                                                                                | `test_get_session_rebuilds_the_session_when_the_loop_changed` — autouse の `_close_shared_session` が毎回閉じるため**この分岐は tests から一度も通っていなかった**（docstring は tests を実トリガの 1 つと公約）。除去すると死んだ loop に紐づいた session が回され、全 hub ルートが "Event loop is closed" で同時に落ちる                                                                                                                                                                                                                       |
+| `read_model_preview` の包含検査 `real_base + os.sep` → `real_base`（**配信側の鏡像**）                                                           | `test_preview_route_containment_is_a_separator_boundary_not_a_prefix`（`tests/test_model_info_route.py`・**このファイルは tests 全体で 4 本しか無くプレビュー経路は 0 本**だった）— `_resolve_local_preview` の docstring が「Same realpath guard the `GET /model-manager/preview/...` route applies」と**同一契約と明言**する相手の半分。`filename` は URL から直接来る非信頼入力で、緩い綴りは `<models>/checkpoints-evil/` のような**root の名前 prefix を共有する兄弟目录**を通す。**欠落時の 500 化（`os.stat` の traceback）も同時に固定** |
+| `run_hub_upload` の `completed_bytes += file_size` 除去                                                                                          | `test_a_multifile_batch_carries_its_byte_bookkeeping_across_files` — 以降の全 cumulative 値の基準（`report_progress` の `cumulative = completed_bytes + sent_bytes` と duplicate 分岐の `uploadedSize`/`progress`）。除去で**バッチ 2 個目以降の進捗が 0 % からやり直して**も緑。既存バッチ pin は completion event の簿記しか見ておらず、それは最終ファイルのカウンタで決まる                                                                                                                                                                   |
+| `transferred_total += int(transferred)` 除去                                                                                                     | 同上 — completion event の `transferredBytes` かつ `no_transfer`（＝`skipped`/`deduplicated` の決定式）の左辺。除去で**実際に転送したバッチが「転送 0 バイト」**になる                                                                                                                                                                                                                                                                                                                                                                           |
+| `_is_allowed_avatar_host` の `endswith("." + domain)` → `endswith(domain)`                                                                       | `test_avatar_proxy_allowlist_needs_a_dot_boundary` — **関数自体にテストが 1 本も無く**、docstring が「plain `endswith` は `evil-civitai.com` のようなそっくり domain も踏んで proxy を限定 SSRF リレーに変える」と**修正済みの欠陥そのもの**へ戻せた。5 domain × (同一 host・1 段 sub・多段 sub・`evil-` 接頭・`<domain>.example.org` 後置) を全数固定                                                                                                                                                                                           |
+| `_AVATAR_PROXY_CACHE` / `_AVATAR_CACHE` の退避ループ除去                                                                                         | `test_avatar_proxy_cache_is_bounded_and_refuses_foreign_urls`（実ルートを `limit+3` 回駆動 + ETag 304 の再取得無し + allowlist 5 形が fetcher に到達しないこと）と `test_avatar_owner_cache_is_bounded`（実 `_cache_avatar` を駆動）— テーブルは他から観測されず limit はどんなテストのエントリ数よりはるかに上、という `test_forget_task_bounds_the_bookkeeping_table` と**同一の盲目点**。proxy 側は 1 エントリが最大 `_AVATAR_PROXY_MAX_BYTES` 持つので有害度が上                                                                             |
+| `rename_model` の gallery suffix 復元（`suffix = ""` へ）                                                                                        | `test_rename_model_carries_every_gallery_slot_across` — **`rename_model` は tests から 1 度も呼ばれていなかった**（`grep -rn "rename_model" tests/` = 0 件）ため、`<new>.preview<ext>` へ全部を集約して 3 点ギャラリーを 1 ファイルへ潰す**修正済み欠陥**をそのまま復活できた。3 スロット + notes + サブフォルダへの移動を実ファイルで固定                                                                                                                                                                                                       |
+
+**充填後の再実測**: 上記 16 変異を単独ツリーで再適用 → **16/16 CAUGHT**、
+統合ツリーでも **17/17 CAUGHT**（§20.4）。等価変異 1 件
+（`normpath` 追加 = `join_path` が既に正規化済みのため同一文字列）は正しく
+SURVIVED。
+
+### 20.4 並行セッションとの統合 — 放棄した重複 3 件（§14.1 手順）
+
+push 準備時に remote dev の前進を検知した。**同一欠陥の重複実装はすべて相手の版を
+尊重して放棄**した（実測で同等以上であることを確認してから）。
+
+| 本セッションが別に書いた版                                                                            | 相手の版（採用）                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test_resolve_local_preview_refuses_a_sibling_sharing_the_root_prefix`（**同一テスト名**）            | 同名・同フィクスチャ（`checkpoints-secret` vs 本次の `checkpoints-evil`）。**テスト名まで一致した**ため両立不能で、先に着地した相手の版を採用。本次の版が余分に持っていた「隣接する正当な preview は解決され続ける」正制御は、既存の `test_resolve_local_preview_reads_a_sub_directory_preview` が既に担うことを実測 |
+| `test_fetch_bytes_capped_turns_an_empty_200_body_into_none`                                           | `test_fetch_bytes_capped_reports_an_empty_body_as_none`（同一変異 `return body or None` → `return body`、同一根拠＝`avatar_proxy` の `if body is None` 分岐）。**1 バイト本文の正制御**は本次の版が持っていたが、相手の版も cap 検査で同型を固定済みと実測                                                           |
+| `test_ci_degraded_job_pins_the_same_toolchain_as_verify` の作り直し（interpreter をジョブ単位で読む） | 相手の版はそれに**加えて action SHA を action 名単位で比較**（「40 進 40 字」だけでは同じ action の別 SHA を通す）ため** strictly 強い**（§20.2）。本次の版は放棄                                                                                                                                                    |
+
+`5cc494d`/`9b0a58e`/`8a43183` が触れた `py/utils.py`・`scripts/check_yanked_crates.py`・
+`tests/test_distribution.py`・`tests/test_webp.py`・`tests/test_yanked_crate_gate.py`・
+`tests/test_native_workflow_contract.py` は**本次が一切触れておらず**衝突しなかった。
+衝突したのは `tests/test_http.py`・`tests/test_upload.py`（相手は両方とも末尾へ追記、
+本次も同様に末尾へ追記していたため**追記順の衝突**）と `Agent/MEMO.md`・
+`Agent/verification.md`（両者が §19/§17 を名乗った）で、前者は**相手を先頭に固定して
+独自分だけを選び直して再適用**し、後者は**節番号を相手に譲って §20/§18 へ繰り下げ**た。
+
+**統合後の再実測**: pytest 成果物あり **723 passed / 0 skipped**（相手の tip 714 +
+本次の独自 9）、成果物なし **552 passed / 171 skipped = 723**（合計が成果物ありと
+一致、`--collect-only` も 723）。
+
+### 20.5 記述の同期
+
+本次は `py/`・`.github/`・`web/` を無変更とし、実測で**訂正が必要な記述は
+発見しなかった**（§20.1 の 10 項目はいずれも「疑ったら実装が正しかった」側）。
+README 4 言語・`docs/`・`Agent/Plan.md` も無変更。
+
+### 20.6 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+**等価変異（実測 SURVIVED・挙動を変えないことを一次根拠つきで判定）**
+
+| 変異                                                                         | 判定の根拠                                                                                                                 |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `_guard_animation_budget` の `int(w) * int(h)` キャスト除去                  | PIL の `size` は常に int（§18.6 の既記録を本次も独立に同一結論）                                                           |
+| GIF 脚の `frame.info.get("duration", 100)` を `…, 0)` へ                     | 直後の `raw_duration or _DEFAULT_FRAME_DURATION_MS` が 0 を 100 へ写すため**結果同一**（既定値の役割が `or` 側へ移るだけ） |
+| `decode_json` の `(charset or "").strip()` から `.strip()` 除去              | 空白入り charset は `LookupError` → 既定 utf-8 へ落ち結果同一（§18.6 の既記録）                                            |
+| `fetch_preview` の `headers.get("content-type", "") or ""` から `or ""` 除去 | aiohttp の `CIMultiDict.get` は `None` を返さない（既定値か値のいずれか）ため冗長                                          |
+| `fetch_json`/`fetch_preview` の read と raise の順序入れ替え                 | `HttpStatusError` は同一（§14.6 の既記録）                                                                                 |
+| preflight の sha 比較へ `.lower()` を追加                                    | HF LFS の sha256 は既に小文字で、`_sha256_of_file` も `.lower()` 済み（§18.6 の `head_sha` conjunct と同型）               |
+| `fetch_hub_readme` の `if not raw` を `if raw is None` へ                    | **§19.2 の空本文 pin によって等価になった** — `fetch_bytes_capped` は空本文を `None` へ写すため `b""` は返らない           |
+| `_resolve_local_preview`/`read_model_preview` へ `os.path.normpath` を追加   | `join_path` が既に `normpath` 済みで**同一文字列**（§20.3 の再実測で正しく SURVIVED）                                      |
+
+**到達不能・実害ゼロ（実測 SURVIVED）**
+
+- **`manager._resolve_update_previews` の `or not staged` 除去** — `not staged and not
+failures` は `entries` が非空で resolver が全件 skip したときだけ。skip 条件は
+  `None` / `""` / `"undefined"` で、後 2 つは `entries` が既に除外、`None` は
+  **`await request.post()` の form 値なので text 以外になり得ない** = 本番到達不能。
+  除去時は `("write", [])` → ギャラリー全消しになるため**防御としては正しい**が、
+  到達不能な経路のテストは過剰固定になる（§12.5 の未使用引数と同断）。
+- **`rename_model` の `suffix not in _PREVIEW_SUFFIXES → ".preview"` 正規化除去** —
+  呼び出し元の `get_model_all_previews` は `preview_candidates(basename)` の生成列
+  （`= basename + suffix + ext`）だけを返すので、`suffix` は**構造的に
+  `_PREVIEW_SUFFIXES` の成員**（`= ""` を含む）。防御枝。
+- **`save_model_preview` の `if not url` / 非 http URL ガード除去** — 前者は
+  `download.py` と `_resolve_update_previews` の両呼び出し側が `""` を既に除外。
+  後者は除去しても `fetch_preview` の `InvalidUrlError` が宽容経路で同じ
+  warning+skip になり、観測差は文言のみ。
+- **`save_model_previews(strict=True)`** — 実呼び出し側が 1 件も True を渡さない
+  （§12.5/§16.5/§18.6 の既記録を本次も独立に同一結論）。
+- **`search` sweep の pending キャンセル除去** — `asyncio.gather(*pending,
+return_exceptions=True)` が既に回収するため部分結果は同じく返り、観測差は
+  **レイテンシ**（遅い provider の自前 timeout まで待つ）のみ。client
+  disconnect 側のキャンセルは既存テストが固定済み（実測 CAUGHT）。
+- **`utils.resolve_file_content_type` の `_extension_mimetypes_cache` が
+  `.gz` 二重拡張で汚れる**（`guess_type("a.png.gz")` は `image/png` を返し
+  `"gz"` として cache）— 返り値は素の major type で `_write_preview_content` は
+  full MIME を要求するため **`kind` を反転させられず、唯一の観測効果はエラー文言**
+  （§18.3 の既記録と同型）。`py/information.py` の配信側は `.webp` 実体に対して
+  しか呼ばない。
+- **`manager._preview_field_keys` の `isdigit()`**（`"²".isdigit()` は真で
+  `int("²")` は ValueError）— 実害は「Update model failed: invalid literal for
+  int()…」という**分かりにくいエラー文言**（ルートが catch して
+  `{success: false}` を返す）で、該当関数は本段階より前の導入。`isdecimal()` へ
+  の変更は**挙動変更**（その key が無視される）のため本次は行わない。
+
+**調整定数（§13.6 の H4/H10 と同一判断 — 値を固定するテストは将来の正当な調整を縛る）**
+
+- `_AVATAR_PROXY_MAX_BYTES`（5 MiB）・`MAX_README_BYTES`（1 MiB）・
+  `_IO_EXECUTOR` の 8 workers・`_AVATAR_*_LIMIT` の数値（**退避ループの存在は
+  §20.3 で固定**、数値は固定しない）。`_PREVIEW_SUFFIXES` の 20 スロットも同じで、
+  **境界意味論は §18.3 と本次の pin で固定済み**・値そのものは不変。
+- **`_CPU_EXECUTOR` の `max(2, …)` 床** — 除去すると `os.cpu_count() == 1` で
+  `max_workers=0` → import 時 `ValueError`。ただし executor 群は aiohttp 化より
+  前の `92891f4` の導入で**本段階の範囲外**、かつ import 時評価の pin は
+  `importlib.reload` を要求し台本の副作用が大きいため本次は記録のみ。
+- **プレビュー書き込みの io プール**・**`_PREVIEW_ENCODE_CACHE` の key/上限/ETag
+  304**・**配信側の video ストリーミング分岐**・**`cpu_executor` への配送** —
+  §16.5 が範囲宣言つきで記録済み（保存側の WebP 刷新の範囲外）。本次も独立に
+  同一結論。ただし**配信側の包含検査と isfile ゲートは本次で埋めた**（§20.3 —
+  `_resolve_local_preview` の docstring が同一契約と明言する相手の半分で、
+  本次が埋めた保存側と同じ「区切り文字 1 文字の緩和」変異だったため）。
+- **`NO_PREVIEW_SENTINEL` / `NO_PREVIEW_URL` の文字列** — 4 モジュール +
+  クライアントが共有する sentinel で、漂移すると preview icon が黙って消える
+  クラス。ただし複数言語を跨ぐ値であり**本段階の範囲外**（§18.6 の
+  「data: URI の表示アーティファクト」と同列の記録として残す）。
+- **`search` の avatar プロキシ cache ヒット自体**（`_AVATAR_PROXY_CACHE.get(url)`
+  を `None` へ）— cache は性能機能で、**同じモジュールの owner cache のヒットは
+  既存テストが往復回数で固定済み**。本次は「退避ループの存在」と「refused URL が
+  fetcher に到達しないこと」だけ埋めた。
+- **`utils` の video preview 拡張子の優先順位入れ替え**（URL 末尾 ↔ Content-Type
+  マップ）— 既存の 2 本が「URL 末尾が勝つ（generic CT）」と「CT が勝つ
+  （URL に拡張子なし）」を**別々に**固定しており、**両者が競合する入力**
+  （`.webm` URL + `video/mp4`）だけが順序を判別する。観測差は保存される拡張子
+  1 個で `PREVIEW_EXTENSIONS` の両者が一覧済み・表示優先順位も変わらないため、
+  本次は記録のみ（将来この入力を扱うテストを足すならそこへ足すのが自然）。
+
+### 20.7 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7/§11.6/§12.6/§13.8/§14.7/§17.5/§19.5 と
+同一結論、§18.7 の 1 件追加以降も不変）。本次の変更は `tests/` 3 ファイルと
+`Agent/*` のみで**ワークフローの job / step / trigger / permissions は 1 行も
+無変更**なので、dev push は既存トリガーで CI / native / Security / web-bundle を
+自動起動する。
+
+- **action ピン 11 本の SHA ↔ タグ対応を GitHub API で本日再検証 → 11/11 一致**
+  （annotated tag は peel: checkout `3d3c42e`=v7.0.1 / setup-node `8fccf15`=v7.2.0 /
+  setup-python `6d4fd22`=v7.1.0 / upload-artifact `cf430e0`=v7.0.2 /
+  download-artifact `9000827`=v8.0.2 / pnpm-action `73e4699`=v6.1.1 /
+  setup-uv `36300ba`=v10.4.2 / rust-cache `d1527c8`=v2.9.3 /
+  gitleaks `e0c47f4`=v3.0.0 / zizmor-action `1b4550e`=v0.9.2 /
+  osv-scanner `32d3cd4`=v2.7.1）。再利用ワークフロー 2 本
+  （`osv-scanner-reusable.yml` / `-pr.yml`）は当該 SHA での `contents` API が
+  両方 **HTTP 200**（存在確認）。floating は `dtolnay/rust-toolchain@{stable,nightly}`
+  のみで、`.github/zizmor.yml` の `unpinned-uses` policy が記録する方針どおり。
+  現行 head は stable `e3de266`・nightly `433b347`（both 2026-12-10）へ回転済み
+  だが、workflow 内の注記は `.github/zizmor.yml` が明言するとおり
+  **「最後の監査日を日付つきで記録したもの」**であり現在形の主張ではない
+  （現値は本节に実測として残す）。
+- **zizmor 1.31.1（CI ピン）`--offline --config .github/zizmor.yml .github` 実走**:
+  **No findings（16 ignored / 52 suppressed）** = §18.7/§19.5 の baseline と**同一**。
+  行スコープ ignore の再ポイントは不要（native.yml を 1 行も動かしていない）。
+- **actionlint 1.7.7 実走**: 既知の `windows-11-vs2026-arm` ラベル未収録 **5 件**
+  （native.yml の 107 / 737 / 941 / 1160 / 1167 行）のみで**新規 0**。
+- **`uv lock --check`**: `UV_INDEX_URL` を外して **rc=0**（§20.1）。
+- **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 — dev→main マージ毎に
+  dev が自動削除される。off を推奨。本次も変更しない）。
+
+### 20.8 残件（次ターンの実走確認対象）
+
+- 本次 push での `ci.yml`（`verify` + `verify-no-native`）/ `native.yml` /
+  `security.yml` 緑。本次は**テストのみの変更**なので、特に:
+  - **`verify-no-native`** が 552 passed / 171 skipped で緑か（成果物なし実測は
+    §20.3 の新規 9 本すべてが native 非依存 = skip にならず passed 側へ増える
+    設計。合計 723 は成果物ありと一致）
+  - **Windows integration 3 セル** — 新規テストのクロスプラットフォーム性。
+    `test_rename_model_carries_every_gallery_slot_across` と
+    `test_preview_route_containment_is_a_separator_boundary_not_a_prefix` は
+    `join_path`/`normalize_path` 経由の OS ネイティブ形式に依存しない生成を
+    使い、**パス文字列の等値比較はしていない**（`get_model_all_previews` の
+    返す name リストと比較）。`_resolve_local_preview` 系の symlink pin と違い
+    **skip 条件は無い**（`..` と sibling prefix は Windows でも同じく拒否される）。
+  - `test_avatar_proxy_cache_is_bounded_and_refuses_foreign_urls` は 99 回の
+    ルート呼び出しを行うが **network 0**（`_fetch_avatar_bytes` を注入）
+- 並行セッション（§19）の 4 コミットが本次の統合ツリーで一緒に緑か — 特に
+  `_spec_satisfied` の PEP 440 化が `tests/test_distribution.py` の
+  既存 requirement 検査と両方で緑であること（相手の実測では 240 case 不一致 0）。
+- main マージ後の `web-bundle.yml` 初回実走（§8.8/§18.8 から継承）。本次は
+  `src/`・`vite.config.ts`・`pyproject.toml` 無変更なので起動しない。
+- code-scanning #188/#189 の main 再スキャンでのクローズ（§10.4 から継承）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
+- **§20.6 に記録した範囲外の盲目点**（配信側の ETag/encode cache/cpu pool 配送・
+  `NO_PREVIEW_*` の literal・`_CPU_EXECUTOR` の床・video 拡張子の競合入力）は、
+  担当段階を分けて次ラウンド以降で扱う判断。

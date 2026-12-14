@@ -1420,3 +1420,96 @@ def test_ms_backend_creates_a_private_repo_only_when_asked(private):
     present = _MsRepoStub(exists=True)
     assert backend.ensure_repo(present, "owner/repo", private) is False
     assert present.created == [], "an existing repo must not be re-created"
+
+
+@pytest.mark.asyncio
+async def test_a_multifile_batch_carries_its_byte_bookkeeping_across_files(tmp_path, monkeypatch):
+    """`completed_bytes` and `transferred_total` accumulate ACROSS the files of a
+    batch, and both feed user-visible numbers.
+
+    Two measured survivors, both invisible to every existing batch test:
+
+    * `completed_bytes += file_size` after a transfer. It is the base of EVERY
+      later cumulative figure — `report_progress`'s
+      `cumulative = completed_bytes + sent_bytes` and the duplicate branch's
+      `uploadedSize` / `progress`. Deleting the line left the whole suite green
+      while a batch's second file started its progress bar back at zero, i.e.
+      the dialog reported 50 % of the batch as 0 % of the batch. The existing
+      batch pins assert the completion EVENT's bookkeeping, which is computed
+      from the counters of the last file only.
+    * `transferred_total += int(transferred)`. It is the completion event's
+      `transferredBytes` AND the `no_transfer` condition that decides
+      `skipped` / `deduplicated`. Deleting the accumulation reported a batch
+      that really moved bytes as "nothing transferred".
+    """
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+    # the hash stage is not the claim under test (and must stay artifact-free
+    # deterministic, so both CI modes see the same event stream)
+    monkeypatch.setattr(upload_hf, "_sha256_of_file", lambda _p: "e" * 64)
+
+    a = tmp_path / "a.safetensors"
+    a.write_bytes(b"aaa" * 1024)  # 3072 B — really transfers
+    b = tmp_path / "b.safetensors"
+    b.write_bytes(b"bbb" * 1024)  # 3072 B — a preflight duplicate
+    size = a.stat().st_size
+    total = size * 2
+
+    class BatchBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            if in_repo == "b.safetensors":
+                return {"needs_hash": True, "remote_sha": "e" * 64, "url": "https://huggingface.co/b"}
+            return None
+
+        def upload_one(self, api, payload, in_repo):
+            return (size, False)  # the wrapper counted a full transfer
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{in_repo}"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-cumulative",
+        token="tok",
+        files=[
+            {"local_path": str(a), "path_in_repo": "a.safetensors"},
+            {"local_path": str(b), "path_in_repo": "b.safetensors"},
+        ],
+        repo_id="owner/repo",
+        path_in_repo="models",
+        private=False,
+        total_size=total,
+        backend=BatchBackend(),
+    )
+
+    progress = [d for ev, d in sent if ev == "update_hf_upload_progress"]
+    duplicate_event = progress[-2]  # the duplicate branch's own event
+    assert duplicate_event["uploadedSize"] == float(total), (
+        f"the duplicate must be counted on top of the file that already transferred: {duplicate_event}"
+    )
+    assert duplicate_event["progress"] == 100.0
+    assert duplicate_event["phase"] == upload_hf.PHASE_UPLOAD
+    final = progress[-1]
+    assert final["uploadedSize"] == float(total) and final["progress"] == 100.0
+
+    complete = [d for ev, d in sent if ev == "hf_upload_complete"]
+    assert complete and complete[0]["transferredBytes"] == float(size), (
+        "the bytes of the file that really transferred must reach the completion event"
+    )
+    assert complete[0]["skipped"] is False and complete[0]["deduplicated"] is False
+    assert complete[0]["url"] == "https://huggingface.co/a.safetensors", "the first file's link wins"
