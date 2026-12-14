@@ -1368,3 +1368,55 @@ async def test_a_preflight_duplicate_reports_the_upload_phase(tmp_path, monkeypa
         upload_hf.PHASE_UPLOAD,
         upload_hf.PHASE_UPLOAD,
     ], f"the duplicate branch must report the upload phase, not the hash phase: {phases}"
+
+
+class _MsRepoStub:
+    """``modelscope_hub.HubApi`` stand-in for the repository-creation half: it
+    records the arguments ``ensure_repo`` passes instead of talking to the hub."""
+
+    def __init__(self, exists: bool):
+        self._exists = exists
+        self.created: list[tuple] = []
+
+    def repo_exists(self, repo_id, repo_type):
+        return self._exists
+
+    def create_repo(self, repo_id, repo_type, **kw):
+        self.created.append((repo_id, repo_type, kw))
+        return object()
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_ms_backend_creates_a_private_repo_only_when_asked(private):
+    """The ``private`` checkbox has to reach ModelScope's ``visibility``.
+
+    ``MsBackend.ensure_repo`` maps the flag onto the hub's vocabulary
+    (``visibility="private" if private else "public"``). Hardcoding
+    ``"public"`` kept the whole suite green — every other ModelScope test
+    stubs ``ensure_repo`` away — while a user who ticked "private" got a
+    PUBLIC repository holding their model: an irreversible disclosure (the
+    file is cached by CDNs the moment it is pushed) caused by one forgotten
+    argument. This is the only test that calls the real ``ensure_repo``.
+
+    It also pins the two neighbouring facts of the same call: the repo is
+    created only when it does not exist, and the return value reports whether
+    THIS run created it (the completion event's ``created`` flag).
+    """
+    upload_ms = import_ext("upload_modelscope")
+
+    backend = upload_ms.MsBackend("tok", "owner/repo")
+
+    missing = _MsRepoStub(exists=False)
+    assert backend.ensure_repo(missing, "owner/repo", private) is True, "a created repo must be reported"
+    assert len(missing.created) == 1, missing.created
+    repo_id, repo_type, kw = missing.created[0]
+    assert (repo_id, repo_type) == ("owner/repo", "model")
+    assert kw.get("visibility") == ("private" if private else "public"), (
+        f"private={private} must reach the hub as visibility="
+        f"{'private' if private else 'public'}, got {kw.get('visibility')!r}"
+    )
+
+    # an existing repository is never re-created, and that is reported as such
+    present = _MsRepoStub(exists=True)
+    assert backend.ensure_repo(present, "owner/repo", private) is False
+    assert present.created == [], "an existing repo must not be re-created"

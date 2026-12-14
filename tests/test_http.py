@@ -2059,3 +2059,86 @@ def test_resolve_local_preview_reads_a_sub_directory_preview(model_lib):
     assert os.path.isfile(resolved)
     # a query string is stripped before the split, as always
     assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/sub/deeper/x.webp?v=2") == resolved
+
+
+def test_resolve_local_preview_refuses_a_sibling_sharing_the_root_prefix(model_lib):
+    """Containment is per PATH COMPONENT, never per string prefix.
+
+    The guard is `real_local == real_base or real_local.startswith(real_base +
+    os.sep)`. Dropping the separator — the single-character weakening
+    `startswith(real_base)` — passed every existing test here, because all of
+    them either use a flat file name inside the root or escape with `..` far
+    enough to break the prefix too.
+
+    A sibling directory whose name merely STARTS WITH the type root's name is
+    the case that separates the two: `/model-manager/preview/checkpoints/0/../
+    checkpoints-secret/private.png` realpaths to `<root>/checkpoints-secret/
+    private.png`, which still starts with `<root>/checkpoints`. Under the
+    weakened guard the private file resolves, is read into the preview slot and
+    is then retrievable over the public preview route — the exact smuggling the
+    containment exists to stop. `py/utils.py::get_full_path` and
+    `py/information.py::read_model_preview` apply the same separator-anchored
+    form; this pins the mirror.
+    """
+    import os
+
+    utils = import_ext("utils")
+    sibling = model_lib / "checkpoints-secret"
+    sibling.mkdir(parents=True, exist_ok=True)
+    (sibling / "private.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+
+    escaped = utils._resolve_local_preview("/model-manager/preview/checkpoints/0/../checkpoints-secret/private.png")
+    assert escaped is None, "a directory that only shares the root's NAME PREFIX is still outside the root"
+
+    # and the separator-anchored form must not over-reach: the same root's own
+    # files keep resolving (the positive half of the boundary).
+    inside = model_lib / "checkpoints" / "ok.webp"
+    inside.write_bytes(_webp_bytes())
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/ok.webp") == utils.join_path(
+        str(model_lib / "checkpoints"), "ok.webp"
+    )
+    assert os.path.isfile(str(inside))
+
+
+@pytest.mark.asyncio
+async def test_decode_json_degrades_an_unknown_codec_to_utf8_not_a_latin1_fallback(hub_factory):
+    """An unknown declared charset must degrade to UTF-8 — and the body has to
+    carry non-ASCII bytes for that promise to be observable.
+
+    `decode_json` catches `LookupError` and retries with UTF-8, which its
+    docstring states as the contract ("An unknown codec name degrades to UTF-8
+    instead of escaping as a LookupError"). The existing unknown-codec coverage
+    uses an ASCII-only body, where UTF-8 and any single-byte fallback agree —
+    so swapping the retry encoding to latin-1 survived every test while quietly
+    corrupting every non-ASCII label of a hub that declares a codec Python does
+    not know.
+    """
+    http_client = import_ext("http_client")
+    body = json.dumps({"name": "値-π-ü"}, ensure_ascii=False).encode("utf-8")
+    hub = await hub_factory(
+        {"GET /unknown-codec": (200, body, {"Content-Type": "application/json; charset=x-unknown-8"})}
+    )
+    assert await http_client.fetch_json(f"{hub.base}/unknown-codec") == {"name": "値-π-ü"}
+    # the unit-level half of the same contract (no server involved)
+    assert http_client.decode_json(body, "x-unknown-8") == {"name": "値-π-ü"}
+    assert http_client.decode_json(body, "  x-unknown-8  ") == {"name": "値-π-ü"}
+
+
+@pytest.mark.asyncio
+async def test_fetch_bytes_capped_reports_an_empty_body_as_none(hub_factory):
+    """A 200 with an EMPTY body is a failure (`None`), not an empty avatar.
+
+    `fetch_bytes_capped` ends with `return body or None`, and the avatar proxy
+    branches on `if body is None: raise web.HTTPNotFound()`. Dropping the `or
+    None` therefore turns "the CDN answered 200 with no bytes" into a cached,
+    permanently-served 200 response with an empty body and a sniffed
+    content-type — the browser gets a broken image instead of a 404 it can
+    fall back from. A test whose body is always non-empty cannot see the
+    difference, which is how the `or None` stayed unpinned.
+    """
+    http_client = import_ext("http_client")
+    hub = await hub_factory({"GET /empty": (200, b"", {"Content-Type": "image/png"})})
+    assert await http_client.fetch_bytes_capped(f"{hub.base}/empty", max_bytes=1024) is None
+    # a 404 stays None too (the other half of the same caller branch)
+    hub404 = await hub_factory({"GET /gone": (404, b"")})
+    assert await http_client.fetch_bytes_capped(f"{hub404.base}/gone", max_bytes=1024) is None

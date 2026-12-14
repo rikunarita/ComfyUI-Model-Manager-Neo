@@ -1046,23 +1046,62 @@ def test_ci_runs_the_suite_with_the_prebuilt_core_removed():
     )
 
 
+def _job_action_pins(job: dict) -> dict[str, str]:
+    """``{action name: full uses ref}`` of one job's steps."""
+    return {step["uses"].split("@")[0]: step["uses"] for step in job["steps"] if step.get("uses")}
+
+
+def _job_python_version(job: dict) -> str | None:
+    """The `python-version` input of the job's setup-python step (None if absent)."""
+    for step in job["steps"]:
+        if str(step.get("uses", "")).startswith("actions/setup-python@"):
+            value = (step.get("with") or {}).get("python-version")
+            return None if value is None else str(value)
+    return None
+
+
 def test_ci_degraded_job_pins_the_same_toolchain_as_verify():
     """Same interpreter, same SHA-pinned actions as `verify`.
 
     A drift here (a newer setup-python in one job only) makes the two jobs
     disagree about the environment the suite is proven in, which is the whole
     point of running it twice.
+
+    Both halves are compared PER JOB. The first version of this test read the
+    interpreter with a whole-file `re.search`, so it always returned the
+    `verify` job's pin and the degraded job could be moved to any other
+    Python while the test stayed green — measured 2026-12-14 by setting
+    `verify-no-native` to 3.13 (40 passed). Reading the SHA pins per job has
+    the same shape of hole the other way round: "every ref is 40 hex
+    characters" is satisfied by two jobs pinning two DIFFERENT commits of the
+    same action, so the refs are compared by action name.
     """
     jobs = _ci_jobs()
-    for key in ("verify", "verify-no-native"):
-        uses = [step.get("uses") for step in jobs[key]["steps"] if step.get("uses")]
-        assert any(u and u.startswith("actions/setup-python@") for u in uses), (key, uses)
-        assert any(u and u.startswith("astral-sh/setup-uv@") for u in uses), (key, uses)
-        for ref in uses:
-            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"unpinned action in {key}: {ref}"
-    verify_py = re.search(
-        r"python-version:\s*['\"]?([\w.]+)",
-        (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"),
+    verify = jobs["verify"]
+    degraded = jobs["verify-no-native"]
+
+    # --- the interpreter: identical in both jobs, and the documented one ----
+    verify_py = _job_python_version(verify)
+    degraded_py = _job_python_version(degraded)
+    assert verify_py is not None, "ci.yml lost the verify job's python-version pin"
+    assert verify_py == "3.12", f"verify moved off the documented interpreter: {verify_py!r}"
+    assert degraded_py == verify_py, (
+        f"the degraded job proves the suite on Python {degraded_py!r} while verify proves it "
+        f"on {verify_py!r} — the two jobs must not disagree about the environment"
     )
-    assert verify_py, "ci.yml lost its python-version pin"
-    assert verify_py.group(1) == "3.12"
+
+    # --- the actions: same ref per action, and never floating --------------
+    verify_pins = _job_action_pins(verify)
+    degraded_pins = _job_action_pins(degraded)
+    for key, pins in (("verify", verify_pins), ("verify-no-native", degraded_pins)):
+        # keys are the action NAMES (the `uses` ref split at the `@`)
+        assert any(a == "actions/setup-python" for a in pins), (key, pins)
+        assert any(a == "astral-sh/setup-uv" for a in pins), (key, pins)
+        for _action, ref in pins.items():
+            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"unpinned action in {key}: {ref}"
+    shared = set(verify_pins) & set(degraded_pins)
+    assert shared, "the two jobs share no action at all — the contract test lost its subject"
+    for action in sorted(shared):
+        assert degraded_pins[action] == verify_pins[action], (
+            f"{action} is pinned to {verify_pins[action]!r} in verify but {degraded_pins[action]!r} in verify-no-native"
+        )

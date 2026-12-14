@@ -1018,3 +1018,72 @@ def test_animation_budget_boundaries_are_exact_through_the_writer(tmp_path, monk
     # sanity: the real budgets encode the same file
     encode(frame_cap=64 * 1024 * 1024, total_cap=1024 * 1024 * 1024)
     assert out.exists()
+
+
+def test_animation_pixels_keep_the_source_orientation(tmp_path):
+    """The re-muxed frames carry the source's PIXELS in the source's
+    orientation — not a transposition of them.
+
+    `test_animation_output_dimensions_come_from_the_canvas` pins the container
+    geometry and names the threat ("silently ships a rotated preview"), but its
+    frames are SOLID colours, and a solid block resized to a transposed canvas
+    is still that same solid block: the mutant below kept the declared size
+    `(32, 11)` correct, kept every length check happy (`w*h*4 == h*w*4`) and
+    shipped a preview whose pixels were rotated — with the whole suite green.
+
+    Normalising every frame to the muxer canvas is therefore only half of the
+    geometry contract; the other half is WHICH pixels land where. A horizontal
+    gradient separates the two: read in the right orientation the mid row gets
+    clearly darker towards the left, and a transposed buffer turns it into
+    repeating bands. Measured 2026-12-14: real `+113.9` mean-R difference
+    between the halves, transposed `-26.2` — the threshold below sits far
+    inside that gap, so lossy-encode noise cannot flip it.
+
+    Mutation this catches: normalising frames to a transposed canvas
+    (`canvas = (image.size[1], image.size[0])`) while handing the muxer the
+    un-transposed `w, h`.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    width, height = 32, 11  # deliberately non-square
+
+    def gradient(phase: int) -> Image.Image:
+        img = Image.new("RGB", (width, height))
+        pixels = img.load()
+        for y in range(height):
+            for x in range(width):
+                pixels[x, y] = ((x * 7 + phase) % 256, (y * 22 + phase) % 256, (x + y + phase) % 256)
+        return img
+
+    frames = [gradient(0), gradient(120)]
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out_path = tmp_path / "m.webp"
+
+    def mid_row_red_balance(content: bytes, content_type: str, name: str) -> float:
+        """mean(R) of the right half minus mean(R) of the left half, frame 0.
+
+        Strongly positive for the source orientation (the gradient brightens
+        towards the right), near zero once the buffer is transposed.
+        """
+        if out_path.exists():
+            out_path.unlink()
+        utils._write_preview_content(str(model), content, content_type, name, "")
+        with Image.open(io.BytesIO(out_path.read_bytes())) as img:
+            assert img.size == (width, height), "the container geometry is the other test's contract"
+            img.seek(0)
+            pixels = img.convert("RGB").load()
+            row = height // 2
+            left = [pixels[x, row][0] for x in range(width // 2)]
+            right = [pixels[x, row][0] for x in range(width // 2, width)]
+            return sum(right) / len(right) - sum(left) / len(left)
+
+    gif = io.BytesIO()
+    frames[0].save(gif, "GIF", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert mid_row_red_balance(gif.getvalue(), "image/gif", "a.gif") > 60, "the PIL-walked leg"
+
+    webp = io.BytesIO()
+    frames[0].save(webp, "WEBP", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert mid_row_red_balance(webp.getvalue(), "image/webp", "a.webp") > 60, "the native decode leg"
