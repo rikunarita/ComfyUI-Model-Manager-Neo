@@ -99,7 +99,7 @@ jobs:
       # run 39410895221, 2026-10-20). Bump the ACTION and the zizmor pin
       # TOGETHER (v0.7.1 tracks the zizmor 1.31.x line).
       # online-audits adds the API-backed audits (ref confusion & co).
-      - uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           version: "1.31.1"
           online-audits: true
