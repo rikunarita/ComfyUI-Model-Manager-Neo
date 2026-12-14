@@ -638,6 +638,12 @@ _WEBP_METHOD = 4
 # amplification of the uncapped preview fetch — the pipeline's one unbounded
 # memory point). These caps mirror the native ones so both animation legs
 # share ONE budget policy; tests/test_webp.py pins the mirror mechanically.
+# The policy is applied TWICE on the PIL leg: once up front from the header
+# (canvas x frame count, so nothing is materialised at all for the common
+# homogeneous case) and once per frame during the walk — a multi-frame source
+# is not required to keep one canvas (a multi-page TIFF stores its own
+# ImageWidth/ImageLength per IFD), so the header estimate alone under-counts
+# every sibling larger than frame 0.
 # ---------------------------------------------------------------------------
 #: Per-frame canvas ceiling — the value of webp.rs `MAX_PIXELS` (64 Mpx).
 _MAX_ANIMATION_FRAME_PIXELS = 64 * 1024 * 1024
@@ -654,6 +660,12 @@ def _guard_animation_budget(w: int, h: int, n_frames: int) -> None:
     RuntimeError, so the tolerant download-completion path warns and skips
     the preview while the editor path surfaces it — the same contract every
     other undecodable input follows.
+
+    Called with the whole animation (header canvas x frame count) and again
+    per frame (`n_frames=1`) inside the walk, where `w`/`h` are that frame's
+    own geometry. With a single frame the retained-total branch cannot fire
+    while the per-frame branch passed (64 Mpx x 4 B = 256 MB < 1 GiB), so the
+    per-frame call is exactly the canvas-ceiling check.
     """
     pixels = int(w) * int(h)
     if pixels > _MAX_ANIMATION_FRAME_PIXELS:
@@ -685,7 +697,9 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
     so native keeps them intact); an animated GIF is walked by PIL (which does
     report GIF durations and applies disposal). Both legs are refused up front
     when their RGBA expansion exceeds the animation budget
-    ([_guard_animation_budget] — the mirror of the native canvas/memory caps).
+    ([_guard_animation_budget] — the mirror of the native canvas/memory caps),
+    and the PIL leg re-checks every frame it walks, because a multi-frame
+    source is not required to keep one canvas.
     Raises on any failure — the caller wraps it in the historical
     "Unsupported or corrupt preview image" RuntimeError (the prebuilt
     distribution: the PIL re-encode fallback is gone with MM_NATIVE).
@@ -700,7 +714,10 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
             # with; durations are preserved from the source. The budget check
             # runs BEFORE any frame is materialised (PIL reports the canvas and
             # frame count from the header alone): the WebP leg would be caught
-            # by the native guards anyway, the PIL leg has no other cap.
+            # by the native guards anyway, the PIL leg has no other cap. It is a
+            # FIRST filter, not the whole policy — the PIL leg below re-checks
+            # each frame it walks, because only frame 0's canvas is knowable
+            # here (see the per-frame BUG FIX comment in that loop).
             _guard_animation_budget(image.size[0], image.size[1], n_frames)
             if is_webp:
                 # Animated WebP: decode natively so the per-frame durations
@@ -714,6 +731,22 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
                 frames = []
                 durations = []
                 for frame in ImageSequence.Iterator(image):
+                    # BUG FIX (per-frame budget): the pre-flight check above can
+                    # only see frame 0's canvas, but a multi-frame source need
+                    # NOT keep one canvas — a multi-page TIFF carries its own
+                    # ImageWidth/ImageLength per IFD, so every larger sibling
+                    # slipped past the estimate (measured: a 4x4 first frame with
+                    # a 13000x13000 sibling passed the guard as (4, 4, 2) and
+                    # still materialised 169 Mpx = 676 MB of RGBA, peak RSS
+                    # 2,466 MB for a 507 MB input). PIL's own decompression-bomb
+                    # check only ERRORS above 2 * MAX_IMAGE_PIXELS (357 Mpx) and
+                    # merely WARNS above 89 Mpx, so it is no substitute for the
+                    # 64 Mpx mirror of webp.rs `MAX_PIXELS`. `frame.size` comes
+                    # from the IFD, so the refusal still happens before a single
+                    # pixel of that frame is decoded. Homogeneous sources (GIF,
+                    # APNG — PIL composites both onto one canvas) are unaffected:
+                    # every frame already equals the pre-flight canvas.
+                    _guard_animation_budget(frame.size[0], frame.size[1], 1)
                     durations.append(int(frame.info.get("duration", 100) or 100))
                     frame_img = frame.convert("RGBA")
                     if frame_img.size != canvas:

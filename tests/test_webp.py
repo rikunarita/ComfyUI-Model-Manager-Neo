@@ -681,3 +681,206 @@ def test_is_webp_requires_the_webp_fourcc():
     assert not utils._is_webp(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d")
     assert not utils._is_webp(b"\xff\xd8\xff\xe0\x00\x00\x00\x00\x00\x00")
     assert not utils._is_webp(b"")
+
+
+# ---------------------------------------------------------------------------
+# heterogeneous frames: a multi-frame source need NOT keep one canvas
+# ---------------------------------------------------------------------------
+def _multi_size_tiff(frames: list[tuple[int, int]]) -> bytes:
+    """A multi-page TIFF whose pages carry their OWN geometry.
+
+    Every other animated fixture here is homogeneous: PIL composites GIF and
+    APNG frames onto a single canvas (measured: saving 10x10 + 4x30 pages reads
+    back as two 10x30 frames). A TIFF is different — each IFD stores its own
+    ImageWidth/ImageLength, so `Image.open().size` describes page 0 ONLY and
+    `ImageSequence.Iterator` yields pages of differing sizes. That makes it the
+    one realistic preview input that can defeat a budget estimate taken from the
+    header. `features.check("libtiff")` is True in every Pillow wheel we target.
+    """
+    from PIL import Image
+
+    pages = [Image.new("RGB", size, (i * 60 % 256, 40, 90)) for i, size in enumerate(frames)]
+    buf = io.BytesIO()
+    pages[0].save(buf, "TIFF", save_all=True, append_images=pages[1:])
+    return buf.getvalue()
+
+
+def test_animation_budget_refuses_an_oversized_sibling_frame(tmp_path, monkeypatch):
+    """BUG FIX regression (per-frame budget).
+
+    The header pre-flight can only see frame 0's canvas, so a multi-page TIFF
+    with a tiny first page and an oversized later page slipped through: the
+    guard was called with (4, 4, 2) while PIL then materialised a 13000x13000
+    page = 169 Mpx = 676 MB of RGBA (measured peak RSS 2,466 MB for a 507 MB
+    input). PIL's own decompression-bomb check is no substitute — it only
+    WARNS above `MAX_IMAGE_PIXELS` (89 Mpx) and ERRORS above twice that
+    (357 Mpx), i.e. 5.6x past the 64 Mpx mirror of webp.rs `MAX_PIXELS`.
+
+    The budget is therefore re-checked per frame inside the walk, from
+    `frame.size` (IFD metadata, available before a single pixel is decoded).
+    The test shrinks the ceiling instead of allocating the real thing, and
+    pins both halves of the contract: the oversized sibling is refused with the
+    historical wording and leaves no preview file, while a sibling that merely
+    DIFFERS in size (the legitimate multi-page TIFF) still encodes.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    # The legitimate case first: heterogeneous but tiny pages must still encode
+    # (this is also the pin for the per-frame resize — see the next test).
+    mixed = _multi_size_tiff([(30, 20), (12, 40), (7, 7)])
+    utils._write_preview_content(str(model), mixed, "image/tiff", "m.tif", "")
+    assert out.exists(), "a heterogeneous but small multi-page TIFF is a valid preview"
+    with Image.open(io.BytesIO(out.read_bytes())) as img:
+        assert img.size == (30, 20), "the muxer opens with frame 0's canvas"
+        assert getattr(img, "n_frames", 1) == 3
+    out.unlink()
+
+    # The refused case: the FIRST page is inside the (shrunk) ceiling, a LATER
+    # page is not. The header pre-flight passes; the per-frame check must fire.
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 1000)
+    content = _multi_size_tiff([(4, 4), (60, 60)])  # 16 px, then 3600 px
+    with pytest.raises(RuntimeError, match="Unsupported or corrupt preview image") as exc:
+        utils._write_preview_content(str(model), content, "image/tiff", "m.tif", "")
+    assert "codec ceiling" in str(exc.value), str(exc.value)
+    assert not out.exists(), "a refused animation must not leave a preview behind"
+
+
+def test_animation_frame_is_resized_to_the_muxer_canvas(tmp_path):
+    """Every walked frame is normalised to the canvas the muxer opens with.
+
+    `webp_encode_animation` requires each frame to be exactly `w*h*4` bytes, so
+    dropping the `resize(canvas)` step turns a legitimate multi-page TIFF (pages
+    of differing geometry) into a `BufferMismatch` — the whole preview is lost
+    with the historical "Unsupported or corrupt preview image" wording. The
+    per-frame canvas guard above cannot substitute for it: it refuses what is
+    too BIG, this shrinks what merely DIFFERS.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    # first page smallest on purpose: the canvas is frame 0's, so pages 1-2 are
+    # the ones that need the resize
+    content = _multi_size_tiff([(8, 6), (40, 11), (3, 3)])
+    utils._write_preview_content(str(model), content, "image/tiff", "m.tif", "")
+    out = (tmp_path / "m.webp").read_bytes()
+    with Image.open(io.BytesIO(out)) as img:
+        assert img.size == (8, 6), "the canvas is frame 0's geometry, not the largest page"
+        assert getattr(img, "n_frames", 1) == 3
+
+
+def test_animation_output_dimensions_come_from_the_canvas(tmp_path):
+    """The re-muxed animation keeps the source CANVAS (width x height, in that
+    order). Frame count, durations, loop count and ICC were all pinned; the
+    geometry was not — and a transposed canvas (`w, h = canvas[::-1]`) still
+    produces a correctly sized RGBA buffer (`w*h*4 == h*w*4`), so it sails
+    through every length check in `encode_animation` and silently ships a
+    rotated preview. Pin it on both animation legs.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out_path = tmp_path / "m.webp"
+    # deliberately non-square: a square canvas cannot tell (w, h) from (h, w)
+    frames = [Image.new("RGB", (32, 11), c) for c in [(255, 0, 0), (0, 0, 255)]]
+
+    def remux(content: bytes, content_type: str, name: str) -> tuple[int, int]:
+        if out_path.exists():
+            out_path.unlink()
+        utils._write_preview_content(str(model), content, content_type, name, "")
+        with Image.open(io.BytesIO(out_path.read_bytes())) as img:
+            return img.size
+
+    gif = io.BytesIO()
+    frames[0].save(gif, "GIF", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert remux(gif.getvalue(), "image/gif", "a.gif") == (32, 11), "the PIL-walked leg"
+
+    webp = io.BytesIO()
+    frames[0].save(webp, "WEBP", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert remux(webp.getvalue(), "image/webp", "a.webp") == (32, 11), "the native decode leg"
+
+
+def test_animation_icc_survives_the_pil_walked_leg(tmp_path):
+    """The animation ICCP contract has TWO producers: `webp_decode_animation`
+    (animated WebP input — pinned by test_animation_icc_profile_is_preserved)
+    and `image.info["icc_profile"]` on the PIL-walked leg (GIF / APNG / TIFF).
+    The second one was unpinned: hardcoding `icc = b""` there kept the whole
+    suite green while silently dropping colour management from every
+    wide-gamut animated PNG preview.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    icc = b"audit-icc-profile-payload-for-the-pil-leg"
+    frames = [Image.new("RGB", (14, 11), c) for c in [(200, 10, 10), (10, 200, 10)]]
+    buf = io.BytesIO()
+    # APNG (not GIF): Pillow's GIF writer cannot carry an ICC profile, the APNG
+    # one can — and `image.info["icc_profile"]` is read AFTER the frame walk,
+    # exactly like the loop count.
+    frames[0].save(
+        buf,
+        "PNG",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[30, 40],
+        loop=0,
+        icc_profile=icc,
+    )
+    content = buf.getvalue()
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    utils._write_preview_content(str(model), content, "image/png", "anim.png", "")
+    out = (tmp_path / "m.webp").read_bytes()
+    assert _webp_iccp(out) == icc, "the PIL-walked animation leg must forward the source ICCP"
+    assert _webp_anmf_durations(out) == [30, 40], "durations intact alongside the ICC"
+
+
+def test_animation_budget_counts_rgba_bytes_and_exact_boundaries(monkeypatch, tmp_path):
+    """The budget's two arithmetic/boundary contracts, both of which a probe
+    could mutate without failing anything:
+
+    * the retained total is measured in RGBA BYTES (`pixels * 4 * n_frames`) —
+      dropping the `* 4` silently quadruples the real ceiling while every
+      monkeypatched-constant test still fires;
+    * both branches refuse strictly ABOVE the cap (`>`), matching webp.rs
+      `guard_canvas` and zenwebp's `Limits`, so a source that lands exactly on
+      a cap still encodes.
+    """
+    _require_native()
+    utils = import_ext("utils")
+
+    assert utils._MAX_ANIMATION_FRAME_PIXELS == 64 * 1024 * 1024
+    assert utils._MAX_ANIMATION_RGBA_BYTES == 1024 * 1024 * 1024
+
+    # exact arithmetic, straight from the function under test
+    utils._guard_animation_budget(10, 10, 1)  # 400 B — trivially inside
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 3)
+    with pytest.raises(ValueError, match="codec ceiling"):
+        utils._guard_animation_budget(2, 2, 1)  # 4 px > a 3 px ceiling
+    utils._guard_animation_budget(1, 3, 1)  # exactly 3 px == ceiling -> allowed
+    with pytest.raises(ValueError, match="codec ceiling"):
+        utils._guard_animation_budget(2, 3, 1)  # 6 px > ceiling
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 64 * 1024 * 1024)
+
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 400)
+    utils._guard_animation_budget(10, 10, 1)  # 10*10*4*1 = 400 == cap -> allowed
+    with pytest.raises(ValueError, match="animation too large"):
+        utils._guard_animation_budget(10, 10, 2)  # 10*10*4*2 = 800 > cap
+    # the *4 IS the point: the same 10x10x2 source counts as 200 without it,
+    # which sails through this very 400 cap — so this call is the RGBA-factor pin
+    with pytest.raises(ValueError, match="animation too large"):
+        utils._guard_animation_budget(10, 10, 2)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 1024 * 1024 * 1024)
