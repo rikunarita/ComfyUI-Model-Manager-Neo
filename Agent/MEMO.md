@@ -2791,3 +2791,316 @@ macOS ジョブの `cancelled` で failure** だった（`8ba0188` の native #5
 - **§20.6 に記録した範囲外の盲目点**（配信側の ETag/encode cache/cpu pool 配送・
   `NO_PREVIEW_*` の literal・`_CPU_EXECUTOR` の床・video 拡張子の競合入力）は、
   担当段階を分けて次ラウンド以降で扱う判断。
+
+## 21. ツールチェーン系統 第 8 厳密精査と第 5 並行セッション統合（2026-12-14・dev tip `2702e86` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（アップロード preflight
+ハッシュの native 化／Node 26 化／Ruff ピン更新／uv 導入（開発・CI 層限定）／
+mypy 設定の pyproject 統合／設定ファイル全面見直し／zenwebp によるプレビュー
+WebP 刷新／`py/utils.py` の残り requests 2 箇所の aiohttp 化）を、§11–§18 の
+全セッションが修正済みである起点 `2702e86` に対して再精査した。段階名や項目
+番号の引用は §13.3 の恒久ガードが弾くため、§13/§14/§16/§18/§19 と同じ
+自己完結表現で書く。
+
+**並行セッションの検知と統合（2 回）**: push 準備時の `git fetch` で remote dev
+の前進を **2 度**検知し、§10/§13.10/§14.1/§18.4/§20.4 の手順どおり **rebase
+して統合**した。1 回目は **4 コミット**（`9b0a58e` 実行時依存の仕様比較を
+PEP 440 へ／`8a43183` 撤回クレート ゲートの空 index レコード fail-open／
+`5cc494d` テスト網の穴 6 件充填／`8ba0188` 第 6 厳密精査の記録＝本ファイルの
+§19・verification §17）、2 回目は **2 コミット**（`19e1cdd` 変異実測 143 件で
+判明した穴 8 群の充填／`30a463c` push 実走の起動確認）で、相手が同じく
+「第 7 厳密精査と第 4 並行セッション統合」を **§20 / verification §18** として
+書いていた。**節番号は毎回相手の着地分を尊重して本節を §20 → §21 /
+verification §18 → §19 へ繰り下げ**た（§13.10/§18.4/§20.4 と同じ扱い）。
+相手は起点 tip も本次と同一で、しかも同じ「第 6 / 第 7 厳密精査」を名乗って
+いた（同一系統を独立に精査したため）が、**実装した内容は完全に直交**していた。
+1 回目の対応関係:
+
+| 相手の本次（§19・採用）                                                                                                                                                                    | 本次（§21）                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| 実装修正 2 件（`py/utils.py::_spec_satisfied` の `~=` が素の `>=`・`==X.Y.*` が完全一致、`scripts/check_yanked_crates.py` の空 index レコード fail-open）                                  | 実装修正 0 件（§21.4）                                                                            |
+| `_resolve_local_preview` の **containment 緩和**（`startswith(real_base)` の区切り 1 文字）                                                                                                | `_resolve_local_preview` の **経路プレフィックス検査**除去（同一関数の別ガード）                  |
+| 歩行脚の `canvas` 転置（単色フィクスチャでは回転を検出できない）                                                                                                                           | still 脚のデコーダ選択・アニメ **loop 既定値**                                                    |
+| `decode_json` の unknown-codec を latin-1 へ／`fetch_bytes_capped` の `or None`／`MsBackend.ensure_repo` の visibility／ci.yml 劣化ジョブの interpreter・action ピンをジョブ単位へ作り直し | 非 http プレビュー URL の宽容 skip／**動画拡張子の 3 正規化**／Ruff ピン 3 箇所等値／Rust 側 3 本 |
+
+2 回目の相手（§20.3 の 8 群 = 新規 9 テスト）も**本次の 8 件と 1 件も重なら
+なかった**: 相手は 4 フェッチャーの `params`/`headers` 受け渡し・
+`raise_for_status` の 400/500 境界・`get_session` の loop 変化時再構築・
+`read_model_preview` の包含検査（= `_resolve_local_preview` の**配信側鏡像**）・
+`run_hub_upload` の簿記蓄積・`_is_allowed_avatar_host` のドット境界・
+アバター 2 キャッシュの退避・`rename_model` の gallery slot 保持で、本次は
+still 脚のデコーダ選択・loop 既定値・非 http skip・経路プレフィックス・
+動画拡張子の 3 正規化・Ruff ピン等値・**Rust 側 3 本**である。
+**同一欠陥の重複実装は 2 回とも 1 件も無かった**ため放棄したものは無く、
+相手の 6 コミットをそのまま保全した。衝突は `tests/test_webp.py` と
+`tests/test_http.py` の**末尾 append 同士の衝突**（両方保持で解決）と
+`Agent/MEMO.md`・`Agent/verification.md` の**節番号の衝突**（相手に譲る）だけ
+で、`py/`・`native/`・`scripts/`・CI・依存定義は本次が無変更（Rust の
+test module は相手も「無変更」と記録しており、相手が §20.1 で
+「**RGB→RGBA 正規化は無変更**」と実測した**まさにその脚**を本次の
+`decode_animation_normalises_an_opaque_webp_to_rgba` が初めて固定する
+= 相手の「実装は正しい」結論を本次のテストが裏付ける補完関係）なので
+実装修正と接合しない。
+
+**本次の結論は「実装修正 0 件・テスト網の穴 8 件の充填（Python 5 + Rust 3）・
+恒久ゲート新設 1 件・プローブ台本の欠陥 1 件の自己検出」**。変異 105 件
+（Python 77 = spec1 65 + spec2 12、Rust 28）を 1 件ずつ適用して実測し、
+**CAUGHT 85 / SURVIVED 17 / 無効 anchor 3**（無効 3 件は anchor を直して
+spec2 で再実測、すべて CAUGHT）。生存 17 件は全て §21.4 の等価変異・
+到達不能・性能のみとして一次根拠つきで判定した。**2 回の統合後の再実測**は
+§21.6 の冒頭（全ゲート緑・pytest **730 passed**）。
+
+`py/` の**実装コード・CI・依存定義・`src/`・出荷バイナリ 10 本・`web/`
+バンドルは無変更**（`web/version.yaml` の `build_time` のみ再生成差分として
+出て規程どおり復元）。変更は `native/crates/znn-codec/src/webp.rs`
+（Rust テスト 3）・`tests/`×3（Python テスト 7）・`Agent/*`。
+
+### 21.1 プローブ台本の欠陥（自己検出・§18.2 系譜の第 5 変種）
+
+**同一長の変異を 1 秒以内に書き戻すと、`__pycache__` の stale `.pyc` が
+次の走査を汚す。**
+
+timestamp 形式の `.pyc` は「ソース mtime（**秒粒度**）+ ソースサイズ」を
+ヘッダに持ち、両方が一致すればソースを読み直さずにバイトコードを再利用する。
+変異プローブは「元へ書き戻す」ので、**長さが変わらない変異**（例
+`if response.status != 200:` → `if response.status >= 500:` は両方 26 文字）
+を 1 秒以内に戻すと、mtime（秒）もサイズも変わっておらず、**ミュータントの
+バイトコードが「最新」と判定されて残る**。
+
+本次の実測で実際に踏んだ: spec1 の最後の Rust…ではなく Python 変異
+「fetch_status_json の 200 限定ゲート除去」を書き戻した直後、spec2 の
+pre-flight が `2 failed, 31 passed` で **ABORT** した（台本は設計どおり
+落ちた）。ソースは `git diff` で**無変更**なのに `tests/test_http.py` の
+`fetch_status_json` 2 本が落ちる、という一見矛盾の正体がこれだった。
+`find . -name __pycache__ -not -path './.venv/*' -exec rm -rf {} +` で即座に
+63 passed へ復帰し、原因が確定した。
+
+台本への恒久修正（以後のセッションが踏まないように）:
+
+1. **各 pytest 子プロセスへ `PYTHONDONTWRITEBYTECODE=1` を渡す**
+   （`.pyc` を最初から書かせない）。
+2. **pre-flight の前と全変異の後に `__pycache__` を削除する**
+   （venv 内は除外）。
+3. pre-flight 必須（§18.2 の教訓・本次もこのおかげで**偽の CAUGHT を 1 件も
+   記録せずに済んだ**）。
+
+**教訓**: §18.2 の「CAUGHT はテストが走っている証拠ではない」に対する
+本変種の怖さは逆方向で、**「SURVIVED がミュータントが消えている証拠では
+ない」**。書き戻し系プローブは実行環境のバイトコードキャッシュも含めて
+毎回クリーンにすること。
+
+**§20 の冒頭が記録する「第 4 の変種」（削除変異の復元が
+`str.replace("", old, 1)` になりファイル先頭へ挿入される）とは別の欠陥**で、
+並行セッションが先に第 4 を埋めたため**本変種は第 5**とする（§11.3 の
+`git checkout` 巻き戻し → §14.5 の復元用バックアップの鮮度 → §18.2 の実行
+インタプリタ不一致 → §20 の復元逆置換 → 本節の stale `.pyc`）。両者は
+直交しており、本次の台本は相手のメモリバックアップ方式 + 本節の
+`PYTHONDONTWRITEBYTECODE=1` / `__pycache__` 削除の**両方**を満たしている。
+
+### 21.2 テスト網の穴（実測 SURVIVED → 充填）
+
+#### Python（`tests/test_webp.py` 3・`tests/test_http.py` 3・`tests/test_distribution.py` 1）
+
+| 変異（すべて実測 SURVIVED → 充填後 CAUGHT）                                                                                                         | 充填と実害                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| still 脚の `if is_webp:` を `if False:` へ（WebP 入力を PIL でデコード）                                                                            | `test_a_still_webp_input_is_decoded_by_the_native_codec` — `_native_core()` を差し替えて**実際に呼ばれた native API 列**を見る junction テスト。PIL も WebP をデコードできるので既存の「WebP 入力が往復する」テストは**どちらが走っても緑**。実害は資源で、native 脚は webp.rs `guard_canvas`（64 Mpx）が**1 ピクセルも割当前**に拒否するが、PIL 脚は PIL 自身の decompression bomb 検査（> 89,478,485 px で warning・> 178,956,970 px で error）まで物化してからエンコーダのガードに当たる = 最大 ~680 MB |
+| アニメ脚の `image.info.get("loop", 0)` の既定を 1 へ                                                                                                | `test_an_animation_without_loop_metadata_keeps_looping_forever` — Netscape 拡張の無い GIF（実測: PIL は `loop` キー自体を出さない）と多頁 TIFF は「ループ回数メタデータ無し」で、既定 0 が WebP/PIL 両者の「永久」を渡す。既存の全アニメ fixture は `loop=` を明示するので**既定値は無ピン**だった。1 へ動くとそれ等のプレビューが 1 回再生で止まる                                                                                                                                                        |
+| `save_model_preview` の `if not url.startswith("http")` 除去                                                                                        | `test_save_model_preview_skips_a_url_that_is_not_http` — 到達形は「自前プレビュー URL だが保存済みファイルが無い（型・index が消えた）」で、`_resolve_local_preview` が None を返した後ここへ落ちる。除去後は aiohttp へ渡り **invalid-URL 例外**になり、「宽容 skip」が生産側の documented 文言ではなく外側の `except Exception` 頼みになる                                                                                                                                                               |
+| `_resolve_local_preview` の `parts[0:2] != ["model-manager", "preview"]` 除去                                                                       | `test_resolve_local_preview_refuses_a_url_outside_the_preview_route` — 現行の 2 呼び出し側がどちらも `startswith("/model-manager/preview/")` で門番するので**今日に限れば等価変異**。ただしこれは「次の呼び出し側」のために存在する防御で、関数は module 級ヘルパー。正の統制（`join_path` 経由の等値比較 = Windows 安全）も同時に固定                                                                                                                                                                     |
+| `_get_video_extension_from_url` の `.lower()` 除去／`urlparse().path` → 素の url／`_get_extension_from_content_type` の `.lower()` 除去（**3 件**） | `test_video_extension_survives_case_and_a_query_string` — 3 件すべて生存。既存 2 本が「小文字・クエリ無し URL + 小文字 MIME」しか使わないため。**署名付き CDN URL のクエリ文字列と、アップローダーが大文字を残した object key はプレビューの正規形**で、MIME subtype は RFC 2045 で大小文字非依存。動画プレビューは**バイト逐語保存**なので URL 脚が外れると `.mp4` へ落ち、Matroska が MP4 として保管される                                                                                               |
+
+#### Rust（`native/crates/znn-codec/src/webp.rs`）
+
+| 変異（実測 SURVIVED → 充填後 CAUGHT）                          | 充填と実害                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rgb_to_rgba` の R↔B 交換・G↔B 交換・alpha を 0 に（**3 件**） | `decode_animation_normalises_an_opaque_webp_to_rgba` — **不透明アニメ WebP は本物のハブ プレビューの形**（VP8X に ALPHA フラグが無い = zenwebp は 3 B/px で返す）なのに、既存の全アニメ fixture は `encode_animation` 経由 = RGBA ミックスなので **RGB 脚を 1 度も通っていなかった**（実測: 脚を `panic!` へ置換しても 208 本全緑）。期待値は zenwebp の素の RGB 出力から `R,G,B,255` を組んで**バイト一致**で固定（損失符号化の色漂移に依存しない）                                                      |
+| RGB 脚を廃して 3 B/px をそのまま返す                           | 同上 — 除去すると `webp_encode_animation` が `BufferMismatch` になり**プレビューごと消える**                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `decode_animation` の `LoopCount::Forever => 0` を 1 へ        | `decode_animation_reports_an_infinite_loop_as_zero` — 往復テストは loop 0 で**エンコード**するが loop を読むのは `Times(7)` の fixture だけで、**Forever 側は無ピン**。1 が返ると `py/utils.py` がそれをそのまま再 mux し、永久ループのプレビューが 1 回再生になる                                                                                                                                                                                                                                        |
+| `decode_still` の **ヘッダ探査** `guard_canvas` 除去           | `decode_still_refuses_an_overstated_vp8x_canvas_before_decoding` — 他の全 fixture はヘッダとビットストリームが一致するので探査ガードは**冗長に見えて**除去が生存。VP8X の canvas だけを書き換えた（9000×9000 = 81 Mpx）ファイルで固定: 64 Mpx の本 module 上限は zenwebp 自身の `Limits::max_total_pixels`（100 Mpx、実測で 268 Mpx は zenwebp が `InvalidParameter`）より**厳しく**、したがってこの拒否は我もの。除去すると 8×8 へデコード成功してしまい「割当前に拒否」という module doc の約束が壊れる |
+
+### 21.3 恒久ゲート新設（`tests/test_distribution.py`）
+
+**`test_the_linter_pin_is_the_same_everywhere_it_is_declared`** — Ruff のピンは
+**3 箇所**に独立して書かれている: `pyproject.toml` の `[dependency-groups].dev`
+（= `uv sync --frozen` が開発者に渡す版）、`ci.yml` の `uv pip install` 行
+（= lint/format ゲートが実際に走る版）、README のバッジ（= 公称）。
+**1 つだけ上げて他を忘れる変異は全ゲート緑**で、ローカルと CI のリンターが
+静かに別物になる（mypy の `files` list が既に同じ理由で §16 系譜のガードを
+持つ、あの「設定統合のあとの漂移」と同一級）。ci.yml を 0.17.5 → 0.17.6 へ
+動かして**発火を実測**（`1 failed`）のち復元。
+
+### 21.4 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+**等価・到達不能と実測した変異（追ピンしない）**:
+
+- `still: pass w/h from image not rgba_img` — `image.convert("RGBA")` は寸法を
+  保つため `image.size` と `rgba_img.size` は常に同一 = **等価**。
+- `anim: pil leg default duration literal 0` — 直後の
+  `raw_duration or _DEFAULT_FRAME_DURATION_MS` が 0 を救うので既定値を 0 に
+  しても結果同一 = **等価**（§18.6 の「GIF 脚の定数をリテラル 100 に戻す」と
+  同型）。
+- `anim: loop clamp lower bound removed`（`max(0, …)` 除去）— **到達不能を
+  一次実測で確定**: PIL 13.0.0 の `PngImagePlugin.chunk_acTL` は
+  `self.im_info["loop"] = i32(s, 4)`、その `i32` は
+  `b[o] << 24 | … | b[o+3]` で**符号拡張しない**（GIF の `i16(block, 1)` も
+  同じ）。実測: acTL の num_plays を 0xFFFFFFFF へ書き換えた APNG で
+  `info["loop"] == 4294967295`（正）→ `min(…, 0xFFFF)` で 65535。負値は
+  生成経路が存在しないため `max(0, …)` は防御専用。
+- `resolve: undefined sentinel skip removed` — `_resolve_update_previews` が
+  `entries` から既に除外（§18.6 の既記録どおり）。
+- `preview: empty url returns -> warns` / `preview: undefined sentinel removed` /
+  `previews: None/"" skip removed` — いずれも後の門へ落ちて**同じ結果**
+  （skip・同文言または 1 件多い warning だけ）。挙動ではなくログの差。
+- `http: preview content-type default removed`（`or ""` 除去）— aiohttp の
+  `headers.get(k, "")` は不在時に `""` を返し、空値のヘッダも `""`。§13.6 H2
+  の既記録どおり。
+- `preview(save): local read error swallowed` — 変異方向が**宽容方向**で欠陥
+  ではない。
+- `content-type: cache never populated` / `cache read skipped` —
+  `_extension_mimetypes_cache` は純粋な**性能**キャッシュで、除去しても
+  `mimetypes.guess_type` を毎回呼ぶだけ（結果同一）。挙動ゲートではなく
+  マイクロ最適なので追わない。
+- `rgb_to_rgba: capacity 3*BPP` — `Vec::with_capacity` の**予約hint**だけで
+  `extend_from_slice` が足りなければ再生長する。挙動不変。
+- `encode_animation` の `encoder_config` 二重 clamp（quality/method）—
+  **zenwebp 0.4.6 registry ソースで再実測**: `EncoderConfig::with_quality` は
+  `quality.clamp(0.0, 100.0)`、`with_method` は `method.min(6)`
+  （`src/encoder/config.rs` の Lossy/Lossless/enum の 3 実装すべて）で、
+  本 module の clamp は冗長 = **等価**（§18.6 の判断を一次資料で再確認）。
+- `decode_still` の 2 つの defense-in-depth（`decode_rgba` **後**の
+  `guard_canvas(w, h)` と `rgba.len() != expected`）— 前者は「ヘッダが 64 Mpx
+  以下と嘘をつき、ビットストリームが 64 Mpx 超」いう不一致ファイルが必要で、
+  有効な 64 Mpx 超 WebP をテスト用に作るコストが利得を上回る（zenwebp 自身の
+  100 Mpx 上限とヘッダ ガードが既に上限を与えている）。後者は zenwebp が
+  短縮バッファを返した時のみ到達。**Both: 除去が生存するのはこのため**。
+- `decode_animation` の `decoded.is_empty() → NoFrames` 除去 — ゼロフレーム
+  で返ると `webp_encode_animation` 側が同じ `NoFrames` を返す
+  （`encode_animation` の `frames.is_empty()` は既 CAUGHT）= ほぼ等価。
+
+**Other（本次も触らない判断）**:
+
+- **`native.yml` の macOS ジョブが落ちる** — dev tip `2702e86` の
+  `native #559` は `native-test (macos-latest)` と
+  `integration (macos-latest, …)` の **2 件が cancelled** で run 全体が赤。
+  一次実測: 両方とも `runner_id = 0`・`steps = []`・
+  `created_at == started_at`・**完了が正確に 902 秒（15 分 2 秒）後**で、
+  直近 5 run（`9b4e592` / `5abe7a8` / `6460da9` / `c4ebe80` / `2702e86`）が
+  同じ形。GitHub の一次告知（community discussions #211885・
+  devops-actions/variable-substitution#381・juliensimon/cache-commander#86）が
+  同一形（「The job was not acquired by Runner of type hosted even after
+  multiple attempts」/「Due to capacity constraints, jobs targeting macOS arm64
+  runners may experience longer queue times」/ 15 分の取得窓は**設定不可**）を
+  確認しており、**コード起因でも設定起因でもない**。`timeout-minutes` は
+  キュー時間を勘定しない（native.yml は全 job 60 分・該当 2 job も 60 分で
+  902 秒とは無関係）、concurrency の `cancel-in-progress` も該当 run の
+  直後には無い。runner ラベルを `macos-15` 等へ張替える案は、
+  `native-build-macos` が**出荷する universal2 バイナリを組む環境そのもの**を
+  変える判断（かつ arm64 プールは同じ・Intel 画像は GitHub が撤退予定という
+  一次報告あり）なので**ユーザー決定事項**として本次は変更しない。
+  解消は `gh run rerun <id> --failed`。
+- **`uv lock --check` が本サンドボックスで赤** — §16.5 の既記録どおりの
+  **ミラー環境誤報**。`UV_INDEX_URL`/`PIP_INDEX_URL` が
+  `https://mirrors.aliyun.com/pypi/simple/` を指しており、`uv lock` が
+  `revision = 5` → `3` と全 61 パッケージの `source`/`url` をミラーへ書き換え
+  ようとする（`git diff --stat uv.lock` = 1427 行増減）。**即座に復元し、
+  本次のコミットには含めていない**（`git status` は `py/`・`uv.lock`・
+  `native/bin`・`web/` 無変更を実測）。
+- **`_encode_preview_webp_native` の PIL 脚が `loop`/`icc` を歩き**後に
+  読む — `ImageSequence.Iterator` は `self.im` を**そのまま**返す
+  （`.venv/.../PIL/ImageSequence.py` の `__next__`）ので `frame is image`
+  であり、歩き後は最終フレームの info が残る。 Pillow 13.0.0 で一次実測:
+  APNG（`loop=70000`・`icc_profile` 付き 3 フレーム）で歩き後も
+  `info["loop"] == 70000`・`info["icc_profile"]` は元のバイト列のまま
+  （`duration` のみ最終フレームの 40.0 へ更新）。`loop`/`icc` は acTL で
+  一度だけ設定され `_seek` は触らないため。**挙動は正しいので触らない**
+  （多頁 TIFF で頁ごとに ICC が違う理論的ケースのみ最終頁の ICC になるが、
+  既に全フレームを先頭 canvas へ resize している同一の「先頭基準」規約で、
+  実プレビューで頁別 ICC が違う入力は確認できないため変更しない）。
+- **`replace_model_previews` 時代からの「編集保存経路は headers を渡さない」** —
+  `git show 156ccb9^:py/utils.py` で一次確認: 旧実装も
+  `requests.get(url, timeout=(15, 120))` を**ヘッダ無し**で呼んでおり、
+  aiohttp 化は忠実な parity ポート。ダウンロード完了経路が `headers` を渡す
+  のは Civitai 等のに必要なためで、編集保存経路の URL は自前プレビュー
+  か公開 CDN。**変更しない**。
+- **`resolve_file_content_type` の cache が `guess_type` 失敗時に何も cached
+  しない** — 結果は毎回 None で同一（§21.4 の性能キャッシュ同一項）。
+
+### 21.5 GitHub Actions のセッティング
+
+**変更なし**（§8.7/§11.6/§12.6/§13.8/§14.7/§16.6/§17.5/§18.7 の「新規不要」
+結論を本次も維持）。本次の変更は `tests/` と Rust の test module だけで、
+ワークフロー・依存定義・トリガー・permissions・dependabot は 1 行も動かして
+いない。再実測:
+
+- **action ピン 11 本（`uses:` 先 12 通り・SHA ピン付き `uses:` 行は全 7
+  ワークフローで 76 行）を GitHub API で SHA ↔ タグ照合 → 12/12 一致**
+  （annotated tag は peel して照合、checkout/upload-artifact/setup-python/
+  setup-node/download-artifact/pnpm-action/setup-uv/gitleaks/zizmor-action は
+  lightweight tag = commit そのもの）。osv-scanner は**再利用ワークフロー**
+  なので、当該 SHA に `.github/workflows/osv-scanner-reusable.yml`（7,526 B）
+  と `…-reusable-pr.yml`（9,789 B）が**実在することも contents API で確認**。
+  floating は `dtolnay/rust-toolchain@stable` / `@nightly` の 8 行のみ
+  （`.github/zizmor.yml` の `unpinned-uses` 方針どおり・コメントに head 記録
+  済み）。
+- **zizmor 1.31.1（CI ピン）`--offline .github` 実走 → `No findings to
+report. Good job! (16 ignored, 52 suppressed)`** = §18.7 の baseline と
+  **完全一致**（本次はワークフロー無変更なので +0 が正しい）。
+- **actionlint 1.7.12 実走 → 既知の `windows-11-vs2026-arm` ラベル未収録
+  5 件のみ（新規 0）**。actionlint の既知ラベル一覧に `macos-26` /
+  `macos-15` / `macos-26-intel` が並ぶことを実測で確認 = §21.4 の macOS
+  アーティファクト調査の裏取り（`macos-latest` は macos-26 arm64 を指す）。
+- **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 — dev→main を
+  UI マージするたびに `dev` が自動削除される。off を推奨。本次も変更しない）。
+
+**環境の注意（次回セッション向け・本次の実測）**:
+
+(a) システムの `node` は **v20.19.2** で stylelint 18.2.0 は Node 22+ の
+`Set.prototype.union` を要求するため §10.1/§18.7 のとおり落ちる。
+**nodejs.org の公式 tarball で v26.10.0 を取得して実走**した（CI と同一版）。
+(b) Rust ツールチェーンは初入り。**rustup で stable 1.100.1**
+（CI の native-test と同一版）+ `rustfmt` / `clippy`。
+(c) **`cargo clippy -D warnings` は新規テストの
+`assert!(9000_u64 * 9000 > MAX_PIXELS)` を `clippy::assertions_on_constants`
+で弾いた**（両辺が compile-time 定数）。実行時値（`info.width * info.height`）
+から組む書き方へ直して緑。pytest だけでは分からない gate なので、Rust テスト
+を足したら必ず clippy も走らせること。
+(d) **変異プローブは `PYTHONDONTWRITEBYTECODE=1` + `__pycache__` 削除**
+（§21.1）。
+(e) **本サンドボックスの tool 出力は `data:` URI を含む文字列を表示時点で
+別 URL へ置換することがある**（本次の実測: `tests/test_http.py` の
+`data:image/png;base64,AAAA`（26 文字）が、`grep`/`sed`/`print`/`ascii()`
+経由の**すべて**で同一の長い OSS 署名 URL に見えた）。
+`str.encode()` の **hex 出力**で `646174613a…`（= `data:image/png;base64,AAAA`）
+と一次確定し、**リポジトリ側に欠陥も秘密漏れも無い**ことを確認した。
+教訓: 出力が奇妙に長い URL に化けたら、**hex / 長さ / 部分一致の
+3 方法で裏を取る**こと（推測で「コミットに秘密が混入した」と記録しない）。
+
+### 21.6 残件（次ターンの実走確認対象）
+
+**2 回の統合後の全ゲート再実測**（remote dev の 6 コミットを rebase した上で
+本次サンドボックスで実測）: pytest 成果物あり **730 passed / 0 failed**
+（相手の 714 → 723 と本次の +7 が両立）・成果物なし **555 passed / 175 skipped**
+（**合計 730 で整合**）・ruff 0.17.5 check/format 0 件・mypy 18 files 0 件・
+`cargo fmt --check` 0 件・`cargo clippy -D warnings` 0 件・
+`cargo test -p znn-codec --lib` **211 passed** + `--test extended_band`
+**4 passed** + `-p mm-core --no-default-features` **5 passed**・
+`pnpm format:check` 全ファイル準拠。
+
+- 本次 push での `ci.yml`（`verify` と **`verify-no-native`**）/ `native.yml` /
+  `security.yml` の緑。特に:
+  - `verify-no-native`: 統合後の実測は **555 passed / 175 skipped**
+    （起点 §18.8 の 534/170 → 相手 2 セッションで 552/171 → 本次 +3 passed /
+    +4 skipped。**合計 730 で成果物ありの 730 passed と整合**）。
+  - `native-test`: Rust テスト 3 本追加 → znn-codec **211 + 4 passed**、
+    mm-core **5 passed**、`cargo fmt` / `clippy -D warnings` 0 件。
+  - macOS 2 セル（§21.4 のインフラ cancelled）— 同じ形なら
+    `gh run rerun <id> --failed` で再走、コード起因として掘らない。
+- **fuzz-long の週次 run で `webp_decode` が前回と同じ深さに入るか**
+  （本次はコーパス・ターゲット本体とも無変更、`znn-codec` の**lib test のみ**
+  変更で fuzz の到達面は不変）。
+- main マージ後の `web-bundle.yml` 初回実走（§8.8 から継承）。本次は
+  `pyproject.toml`・`src/`・`vite.config.ts` 無変更なのでトリガーしない。
+- code-scanning #188/#189 の main 再スキャンでのクローズ（§10.4 から継承）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
+- **zenwebp 0.5.0** の dependabot PR（宣言 `^0.4.4` の外なので範囲変更が
+  必要 = マージはユーザー判断・§16.2/§18.6 の既記録どおり）。
