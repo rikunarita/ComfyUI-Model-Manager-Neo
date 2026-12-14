@@ -363,6 +363,29 @@ def test_windows_gil_target_does_not_require_arm64_when_building_x86_64(tmp_path
     assert "maturin build --release (MSVC)" in proc.stdout
 
 
+@pytest.mark.parametrize("uname", ["MINGW64_NT-10.0-26100", "MSYS_NT-10.0-26100", "CYGWIN_NT-10.0.2", "Windows_NT"])
+def test_every_windows_shell_spelling_passes_the_host_guard(tmp_path, uname: str):
+    """The OS guard accepts every `uname -s` a Windows bash can print.
+
+    Git Bash / MSYS2 print `MINGW*` / `MSYS*`, Cygwin prints `CYGWIN*`, and the
+    minimal `uname` implementations print `Windows_NT`. Dropping one of the four
+    does not weaken the guard — it REFUSES a legitimate host with "must be built
+    on Windows", i.e. the user is told to move to the OS they are already on,
+    and for the ARM64 targets the aarch64-toolchain message they actually need
+    never prints. Mutation-measured: removing `Windows_NT` from the case list
+    survived the suite, which only ever faked `MINGW64_NT`.
+    """
+    proc = _run(
+        "--target",
+        "windows-arm64",
+        env=_fake_toolchain(tmp_path, uname=uname, rustc_host=_FAKE_RUSTC_HOST["arm64"]),
+    )
+    assert "must be built on Windows" not in proc.stderr, (uname, proc.stderr)
+    assert "must be built with the aarch64-pc-windows-msvc toolchain" not in proc.stderr, (uname, proc.stderr)
+    assert "maturin build --release (MSVC)" in proc.stdout, (uname, proc.stdout)
+    assert "FAKE maturin invoked" in proc.stderr, uname
+
+
 def test_non_windows_host_still_wins_over_the_toolchain_guard(tmp_path):
     """Ordering contract: the OS guard fires first on a Linux host, so the user
     is never told to install an ARM64 MSVC toolchain to build a Windows target

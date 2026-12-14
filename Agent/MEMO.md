@@ -1523,4 +1523,232 @@ crates.io REST API は本サンドボックスから **403**（User-Agent 有無
 - Dependabot の次回 run（月曜 04:00 UTC）が `zenwebp 0.5.0` / `jiter 0.19.0` /
   `pyo3 0.30.1` / `blake3 1.8.9` / `yaml-rust2 0.13.2` を提案するか
   （提案は正常。マージはユーザー判断）。
+
+## 17. Windows ARM64 配布系統の厳密精査（2026-12-14・dev tip `9b4e592` 起点）
+
+対象は **Windows ARM64 ネイティブ配布**（`windows-arm64` / `windows-arm64t` の
+2 タグが加わって 5 プラットフォーム × 2 flavour = 10 成果物になった系統）と、
+その周辺で同一セッション系列が触れた結線。本セッションと**並行して §16（ツールチェーン系統 第 3 厳密精査、同一起点 `9b4e592`）が走っていた**。push 準備時に remote dev の前進を検知し、§10/§14 の先例どおり**相手の §16 をそのまま保全**して本节を §17 へ繰り越した。対象系統は直交（相手 = アップロード preflight・aiohttp 化・アニメ予算・撤回 crate ゲート／本节 = Windows ARM64 配布）で重複実装は無い。README 4 言語は互いに隣接段落の編集（相手 = Security gates 節、本节 = CI 節）で自動マージ、`native.yml`・`zizmor.yml`・`native/bin/README.md`・`tests/` は相手が触れておらず衝突無し。
+
+起点 tip `9b4e592`（main と同一）で remote に `dev` が
+存在しなかった。**削除したのはリポジトリ設定 `delete_branch_on_merge = true`**
+（§8.7 で off を推奨し続けている設定）で、PR #163（head = `dev` → base = `main`）
+のマージ時に head の `dev` を消した。`branch-cleanup.yml` は `main`/`dev` を
+ハードコードのスキップリストに持つため**こちらは実行しても削除しない**
+（run 27 は成功しているが、それは "protected branch 'dev' — skipping" の経路）。
+→ `main` 起点で `dev` を再作成して push し、以降すべて `dev` で作業した。
+`dev` を PR の head に使う限りこの設定は毎回 `dev` を消すので、
+**§8.7 の off 推奨は本次の実測で裏付けられた**（ユーザー決定事項のまま）。
+
+本次の結論は **実装修正 0 件・テスト網の穴 11 件の充填・記述の実測更新 6 箇所**、
+plus **並行セッション（§16）の新規テスト 1 本の成果物なしモード赤の修正**
+（§17.6）。124 件の変異を 1 件ずつ適用して pytest を走らせた結果、
+**118 件 CAUGHT**、生存 6 件はすべて**等価変異**（挙動を変えない重複条件・
+到達不能ガード・文言のみ）と一次根拠つきで判定した（§17.4）。誤修正防止のため、
+等価と判定した変異は「修正しない」側へ記録した。
+
+### 17.1 実装の精査結果（修正しなかった主要箇所と、その根拠）
+
+以下は「疑って実測したら問題なかった」記録。いずれも一次情報（実 PE バイト・
+CPython ソース・Windows SDK 構造定義・WinDbg 実ダンプ）で照合した。
+
+- **`_pe_imported_dlls` の delay-import 名フィールド = オフセット 4**:
+  PE Format 旧解説書には `LibraryName` がオフセット 8 の版が残り、実装と
+  食い違って見える。Windows SDK の `_IMAGE_DELAYLOAD_DESCRIPTOR`
+  （`Attributes` → `DllNameRVA` → `ModuleHandleRVA` → …、計 32 B）と、
+  explorer.exe の delay ディレクトリを実ダンプした一次証跡
+  （`dd` 先頭語 = `0x00000001` = `dlattrRva`、第 2 語 = 名前 RVA → `WINMM.dll`）
+  の両方で **RVA 版（attrs==1）の名前はオフセット 4** を確認。実装は正しい。
+  本リポジトリの実成果物 4 本はいずれも delay ディレクトリを持たない
+  （dir[13] = 0/0）ため、この分岐は合成フィクスチャでしか走らない —
+  ゆえに §17.2 の stride 固定テストが必要になった。
+- **実成果物 4 本の import 表の直接照合**: 検証器のパーサで実バイトを走らせ
+  x86_64/arm64 × GIL/t の 4 本すべてで `python3.dll` / `python3t.dll` を 1 件だけ
+  検出し、他は `kernel32` / `ntdll` / `vcruntime140` / `bcryptprimitives` /
+  `userenv` / `api-ms-win-*` のみ。`for … else: raise`（終端記子なしの拒否）は
+  実ファイルで正しく break している（dir[1] size = 240 = 20 × 12、12 件目が全 0）。
+- **`struct.error` は `ValueError` のサブクラスではない**（MRO 実測:
+  `struct.error → Exception`）。よって `check_pe` の `except ValueError` は
+  `struct.error` を救えない = オフセット読みがファイル終端を越える経路を
+  長さガードが必ず手前で止める必要がある。これが §17.2 の 2 ガード固定の根拠。
+- **`size-budget` の形状ループの `case` 腕順**（`windows-*` → `*t` → `*`）:
+  Windows は両 flavour が `mm_core.pyd` なので `windows-*` が先に無いと
+  `windows-arm64t` が `*t` 腕へ落ちる。現順が正しく、
+  `_resolve_case`（`test_native_workflow_contract.py`）が腕順まで固定済みと確認。
+- **`publish-bin` の content 分類フォールバック**: FAT magic の `head.hex()` は
+  ディスク上のビッグエンディアン `cafebabe` / `cafebabf` と一致、ELF
+  `e_machine` 写像（0x3E / 0xB7）も一致。素の `.pyd` を意図的に拒否する挙動は
+  §8/§13 の記録どおりで、`test_publish_staging.py` が 4 分岐すべてを実行済み。
+- **`setup-python` の `architecture: ${{ matrix.arch }}`**（ARM64 セル以外では
+  空文字列に解決される）: 空入力は action 側の `os.arch()` フォールバックに
+  落ち、main の実走（integration 6 セル緑）で挙動を確認済み。変更しない。
+- **`is_free_threaded()` の Windows フリースレッド検出**: `sys.abiflags` は
+  Windows に存在しない（`getattr` デフォルト `""`）ため
+  `Py_GIL_DISABLED` 側の信号が唯一の経路。ARM64/x86_64 の 3.15t セルが
+  `<tag>t` を選んで import 成功している（abi3-import-windows-arm64 の
+  `3.15 true windows-arm64t` セル緑）ことが実走証明。
+
+### 17.2 テスト網の穴（実測 SURVIVED → CAUGHT、新規 27 テスト）
+
+生存した変異のうち**意味のある 11 群**を新規 27 テストで充填した。
+
+1. **パス修飾された Python DLL インポートが見えない（fail-open・本命）**
+   `check_pe` は `ntpath.basename(dll)` でパターン照合し、報告と一致判定には
+   **完全名**を使う（完全名を報告へ残すことで `x64\python3.dll` が素の
+   forwarder を満たしたことにされない）。ところが `basename` の除去変異が
+   全緑で生存した = **フィクスチャにパス区切りが 1 つも無く**、
+   `C:\Python312\python312.dll` のような記録を ABI ゲートが見逃す状態だった
+   （Windows はパス付きインポート名をその通り解決する）。
+   `TestPathQualifiedImportNames` 5 本（逆スラッシュ / 正スラッシュ /
+   forwarder のパス修飾 / 別 flavour のパス修飾 / **非 Python のパス修飾は
+   見ない**という否制御）。→ CAUGHT。
+2. **delay import 表の stride（32 B）が無ピン**: `stride 32 → 20` が生存。
+   20 B でも**先頭**ディスクリプタは正しく読めるため、1 件以下のフィクスチャ
+   では原理的に判別できない。第 2 スロットの版付き Python DLL で初めて
+   stride が観測可能になる。`TestDelayImportTableStride` 3 本
+   （第 2 スロットの `python312.dll` / 2 スロット両方の forwarder 受理という
+   正制御 / slot 1 = 20 B と slot 13 = 32 B の**同時**歩み）。→ CAUGHT。
+3. **データディレクトリ表をヘッダ実長で縛る 2 ガードが両方とも無ピン**:
+   `NumberOfRvaAndSizes` 過大化の除去は**fail-open**（ディレクトリ 1/13 が
+   optional header 末尾の全 0 領域を指して「Python インポート無し」に見え、
+   機械検査と import 表は正常なので**黙って PASS**）。`optional_size >= 112` 腕の
+   除去は `struct.error` の traceback 脱出（§17.1 の MRO 実測）。
+   `TestOptionalHeaderShapeGuards` 4 本（上記 2 件＋ PE32 magic 拒否＋
+   終端 NUL 無し DLL 名が**ファイル終端まで読み進めない**こと —
+   `find` の -1 を素のsliceに渡すと `data[name_off:-1]` になり section 境界を
+   超える）。→ 4 件すべて CAUGHT。
+4. **ARM64 interpreter 検査の `platform.machine()` 空文字列許容**:
+   `machine not in ("arm64", "aarch64")` へ `""` を足す変異が生存。ステップの
+   注释どおり「HW 信号は独立した主張」であり、空文字列を許すと runner image が
+   ARM64 でなくなった場合に黙ってその脚だけ外れる。
+   `test_the_arm64_interpreter_assertions_reject_an_x64_interpreter` へ
+   `blank-machine` セルを追加（3 ジョブ × 8 セル = 24 テスト）。→ CAUGHT。
+5. **各 build job の GIL（abi3）import スモークの `PYTHONPATH` が無ピン**:
+   abi3t スモークは §13 系譜で固定済みだったが、GIL 側は
+   `PYTHONPATH=native/bin/<tag>` を任何も固定していなかった。ARM64 ジョブを
+   `native/bin/windows-x86_64` へ向ける変異が全緑で生存（build / verify /
+   upload / publish は全部 windows-arm64 のまま、「この成果物が import できる」
+   主張だけが**別のファイル**について行われる）。4 ジョブ分の
+   `test_the_build_jobs_gil_import_smoke_loads_its_own_artifact` を追加。→ CAUGHT。
+6. **import 行列の `freethreaded` / `python-version` 入力が matrix に結線されて
+   いない**: `freethreaded: ${{ matrix.freethreaded }}` を `false` へ張る変異が
+   生存。行列の include 表は無傷なので形状テストは全部緑のまま、フリースレッド
+   セルが GIL セルへ黙って格下げされる（abi3t は GIL 3.15 でも load できるため
+   味方は flavour 検査 1 本だけ）。`abi3-import` /
+   `abi3-import-windows-arm64` の setup-python 入力を matrix 変数へ機械的に
+   結線する `test_the_import_matrices_bind_the_interpreter_to_the_matrix` を追加
+   （`architecture` の有無も job ごとに固定）。→ CAUGHT。
+7. **import 行列が自分のタグを出荷する artifact を落とす保証が無い**:
+   `test_artifact_names_have_one_producer_and_only_known_consumers` は
+   「producer が**存在する**名前か」しか見ておらず、ARM64 行列の download を
+   `bin-windows` へ張る変異が生存（`bin-windows` はproducerだから）。
+   `test_each_import_matrix_downloads_the_artifact_that_produces_its_tags` を追加
+   — producer の upload パスからタグ集合を導き、行列のタグがその部分集合で
+   あることを機械照合。→ CAUGHT。
+8. **Windows ホスト検査が受け付ける `uname -s` の 4 綴りが無ピン**:
+   `Windows_NT` 除去が生存（フィクスチャは `MINGW64_NT` だけ）。除去は
+   fail-open ではなく**正当なホストの拒否**（「Windows でビルドせよ」を
+   Windows 利用者に見せる。ARM64 ターゲットでは本当に必要な
+   aarch64 toolchain のメッセージが一切出ない）。
+   `test_every_windows_shell_spelling_passes_the_host_guard` で 4 綴りを列挙。→ CAUGHT。
+
+### 17.3 記述の実測更新（実コード不変のところ）
+
+- **10 成果物合計の陳腐化**: `native/bin/README.md` と native.yml の
+  `size-budget` コメントが「現行の出荷構成 / CURRENT REALITY」として
+  `c38acc9` 時点の **43,766,408 B（1,823,368 B 超過・4.35 %）**を現在形のまま
+  載せていた。`git ls-tree -r -l -- native/bin` で現 tip を実測し
+  **43,777,608 B（1,834,568 B 超過・41.75 MiB・4.37 %）**へ更新（再ビルドは
+  `7b68fb2` が最後）。経過値 `602ad96` 43,775,112 B / run 46445656066
+  43,761,800 B / `c38acc9` 43,766,408 B / `848851a` 43,770,408 B も
+  ドリフト記録として併記。ARM64 2 本の内訳は 6,933,504 B（~6.93 MB）で実測どおり。
+- **公式 `zipnn` クロス検証の実行場所（4 言語 README）**: Quality gates の文が
+  「完整 pytest 套件（…）與官方 `zipnn` 交叉驗證**を Linux・Windows・macOS で
+  実行**」と読ませ、相互運用ゲートが 3 OS で走る誤解を生んでいた。
+  `integration` の当該ステップは `if: matrix.tag == 'linux-x86_64'` の
+  **ubuntu セル専用**（native.yml 自身の job 注释・`docs/BENCH.md`・
+  `native/README.md`・`scripts/bench/README.md` はいずれも ubuntu 明記で正しい）。
+  4 言語すべてで「pytest 全体は Linux・Windows・macOS、公式 `zipnn` クロス検証は
+  ubuntu セル」へ切り分けて修正。
+- **`tests/test_verify_native_binary.py` の陈旧注释**: 「このブランチは ARM64
+  バイナリを commit しないので skip する」という記述が、dev が main から再作成され
+  10 本すべてを持つ現在と矛盾 → skip の実意味（成果物なしワークツリー経路）へ
+  修正。
+- **`.github/zizmor.yml` の行スコープ ignore**: native.yml のコメントが 1 行増えた
+  ため下流 4 本（1211→1212, 1452→1453, 1546→1547, 1558→1559）が drifted。
+  新設の機械ガード `test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps`
+  （§13.3）が**実際に赤になって検出** → 再導出し、zizmor **1.31.1**（CI ピン）
+  `--offline` で **No findings（16 ignored / 50 suppressed）** を再実測。
+  正当化は不変（同一 job・同一ステップ・同一緩和）。
+
+### 17.4 精査して「修正しない」と判断した箇所（等価変異の実測判定）
+
+生存 6 件はすべて**挙動を変えない**ことを確認したため、テスト側をいじって
+緑を強いることはしなかった（過剰固定は将来の正当な変更を壊す）。
+
+| 変異                                             | 判定の根拠                                                                                                          |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `tag_rejection_reason()` の説明文言の短縮        | 文言のみ。動作・部分文字列契約（`abi3t requires 3.15+`）は維持                                                      |
+| `check_pe` 冒頭の `MZ` 検査除去                  | `main()` は `MZ` で dispatch するため到達不能。直接呼びでも長さガードが JSON 報告を返す                             |
+| `PE\0\0` シグネチャ検査除去                      | `pe_off` が不正なら機械不一致か「truncated PE header」で fail-closed、報告契約も壊れない                            |
+| `main()` の dispatch に `MZ` 分岐を重複追加      | 同一呼び出しの重複 = 実質 no-op（本次の変異設計ミス）                                                               |
+| `cross_check.py` の bin ディレクトリ存在検査除去 | 無くても `import mm_core` が失敗して既存の except が `{"skipped": …}` を返す = 同一の観測結果                       |
+| `basename` 照合へ `or` で完全名照合を追加        | 完全名が `fullmatch` するということは separator を含まないことだから basename は完全名と同一 = 論理的冗長な重複条件 |
+
+### 17.5 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7/§11.6/§12.6/§13.8/§14.7 と同一結論）。
+本次の変更は `tests/`×4・native.yml のコメント・`.github/zizmor.yml`・
+`README*`×4・`native/bin/README.md`・`Agent/*` のみで、**ワークフローの job /
+step / trigger / permissions は無変更**（native.yml はコメント 1 塊の行数変更のみ）。
+よって dev push は既存トリガーで CI / native / Security / web-bundle が自動起動する。
+
+- zizmor **1.31.1**（CI ピン）`--offline .github` → 本次単独ツリーで
+  **No findings（16 ignored / 50 suppressed）** = baseline 同一、§16 統合後で
+  **No findings（16 ignored / 51 suppressed）**（+1 は §16 の security.yml 追加に
+  伴う既存様式の informational で、§16 の検証記録と一致）。
+- 行スコープ ignore の再導出は §17.3 のとおり機械ガード経由。
+- **`dev` ブランチの再作成**（上記）。`branch-cleanup.yml` 自身は `main`/`dev` を
+  スキップするが、**リポジトリ設定の `delete_branch_on_merge` はスキップリストを
+  持たない**ため、`dev` を PR の head に使う限り次回マージで再び消える。
+  **`delete_branch_on_merge = true` の扱い（off 推奨）は引き続きユーザー専任**
+  （§8.7。本次も設定は変更しない）。
+
+### 17.6 並行セッション（§16）修正の独立デューデリジェンス（§10/§14 の先例）
+
+rebase 後の統合ツリーで**成果物なしモード**（`native/bin` を退けての全 pytest）を
+再実測したところ、§16 の新規テスト 1 本が赤になった:
+
+- **`tests/test_upload.py::test_ms_backend_brackets_the_opaque_transfer_with_two_boundaries`**
+  — 期待する進行イベント列 5 件の 2 件目が `(hash, file_size)`（装飾ハッシュ段の
+  **終了境界**）で、これは native コアが無いと `_sha256_of_file` が raise して
+  **出ない**（`report_progress(0, …)` の後で warn-out）。よって成果物なしでは
+  4 件列になり不一致。起点 `9b4e592` 単体・§16 単体（`6460da9`）の両方で
+  再現を実測し、**rebase が原因でないこと**を確認した。
+- **修正**: 同ファイルの兄弟テストと同じ方法で
+  `monkeypatch.setattr(upload_hf, "_sha256_of_file", lambda _p: "a" * 64)` を注入。
+  本テストの主張は `MsBackend.upload_one` の 2 つの `notify()` 境界と
+  `streams_upload_progress = False` であり、ハッシュ engine は主張外。
+  失敗側は `test_a_failed_cosmetic_hash_pass_never_fails_the_upload` が既に
+  raise を注入して固定している（**注入の対が揃う**）。
+- **捕捉力の再実測（修正がテストを甘くしていないこと）**:
+  `notify(0, …)` 除去 / `notify(size, …)` 除去 / `streams_upload_progress = True`
+  反転 / 装飾ハッシュ段の `except` 除去 → **4 件すべて CAUGHT**。
+- **教訓**: 成果物なしモードは §13/§14 の検証記録が毎回実測しているゲート
+  （`6460da9` の検証記録 §14 は成果物あり 660 passed のみで、この経路が
+  記録されていない）。**native コアの有無でイベント列が変わる経路のテストは、
+  engine を注入して両モードで同一列を固定する**のが本リポジトリの既存慣行。
+
+### 17.7 残件（次ターンの実走確認対象）
+
+- 本次 push の CI / native / Security 緑。特に本次新規 27 テストの
+  クロスプラットフォーム性（PE/ELF/Mach-O はすべて合成バイト・`native/bin` の
+  実成果物照合は既存の skip ガードを継承。`uname`/`bash` 依存の 2 テストは
+  既存の `_bash_executable()` / `$BASH_ENV` 機構をそのまま使用）。
+  §16 の `crate-yanks` ジョブ初実行と、そのserde 1.0.230 化後の native 再ビルド
+  も同一 run で確認対象。
+- 統合ツリー（§16 + 本次）の整合実測: **成果物あり 687 passed / 0 skipped**、
+  **成果物なし 522 passed / 165 skipped = 687**（§17.6 の修正後）。
+- macOS ランナー容量起因の cancelled 再発時はインフラ要因として再走
+  （識別方法は §12.1/§14.2 の annotation 証跡参照）。
 - `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。

@@ -835,8 +835,10 @@ class TestClosedTagTable:
         assert "linux-x86_64" in report["error"] and "linux-aarch64t" in report["error"]
 
 
-# (tag, path inside native/bin/) for every artifact the publish job
-# ships; entries missing on this branch (dev commits no ARM64 binaries) skip.
+# (tag, path inside native/bin/) for every artifact the publish job ships.
+# main publishes all ten (5 abi3 + 5 abi3t), and dev carries them through the
+# dev→main merge, so the skip below is the artifact-free-worktree path only
+# (a fresh `git clone --filter` or a checkout before the first publish).
 _SHIPPED_ARTIFACTS = [
     ("linux-x86_64", "linux-x86_64/mm_core.abi3.so"),
     ("linux-aarch64", "linux-aarch64/mm_core.abi3.so"),
@@ -1126,3 +1128,196 @@ class TestDelayImportDescriptorAttributes:
         ok, report = _verify.check_pe(bytes(data), "windows-arm64t")
         assert ok is False
         assert "RVA-based" in report["error"], report
+
+
+class TestPathQualifiedImportNames:
+    """An import recorded WITH a path is still an import.
+
+    Windows resolves a DLL name that carries a path against that path
+    (`C:\\Python312\\python312.dll`, `x64\\python3.dll`, and `/` separators
+    work the same way), so a scan that only recognised a bare ``python3*.dll``
+    token was blind to every path-qualified spelling — the same fail-open
+    family as the ``t``-blind and the case-sensitive scans: the rule exists,
+    but a build that violates it walks straight through.
+
+    ``ntpath.basename`` is what makes the scan SEE those names; the FULL name
+    is what the exact forwarder comparison uses, so a path-qualified lookalike
+    can never SATISFY the requirement either (that is the direction the
+    "unexpected Python DLL import(s)" branch reports).
+
+    Mutation-measured: dropping ``ntpath.basename`` (i.e. matching the whole
+    recorded string against the pattern) survived the entire suite — no
+    fixture carried a path separator.
+    """
+
+    def test_a_path_qualified_versioned_python_dll_is_rejected(self):
+        data = _pe(ARM64, [b"python3.dll", b"C:\\Python312\\python312.dll"])
+        ok, report = _verify.check_pe(data, "windows-arm64")
+        assert ok is False, report
+        # The full recorded name is retained in the report (a path-qualified
+        # lookalike must not be laundered into the bare forwarder).
+        assert report["python_dll_imports"] == ["c:\\python312\\python312.dll", "python3.dll"]
+        assert "python312.dll" in report["error_libpython"], report
+        assert "must use python3.dll only" in report["error_libpython"]
+
+    def test_a_path_qualified_forwarder_does_not_satisfy_the_rule(self):
+        """`x64\\python3.dll` is not the stable-ABI forwarder Windows preloads."""
+        data = _pe(ARM64, [b"x64\\python3.dll"])
+        ok, report = _verify.check_pe(data, "windows-arm64")
+        assert ok is False, report
+        # seen by the scan (basename matched the pattern) AND reported in full
+        assert report["python_dll_imports"] == ["x64\\python3.dll"]
+        assert "must use python3.dll only" in report["error_libpython"], report
+        # the recorded PATH is named in the diagnostic (escaped through the
+        # list repr) rather than laundered into the bare forwarder
+        assert "x64" in report["error_libpython"], report
+
+    def test_the_basename_rule_handles_forward_separators_too(self):
+        data = _pe(ARM64, [b"python3.dll", b"C:/Python312/python312.dll"])
+        ok, report = _verify.check_pe(data, "windows-arm64")
+        assert ok is False, report
+        assert "python312.dll" in report["error_libpython"], report
+
+    def test_a_path_qualified_other_flavour_forwarder_is_rejected(self):
+        data = _pe(ARM64, [b"python3t.dll", b"..\\x86\\python3.dll"])
+        ok, report = _verify.check_pe(data, "windows-arm64t")
+        assert ok is False, report
+        assert "python3.dll" in report["error_libpython"], report
+
+    def test_a_path_qualified_non_python_dll_is_still_not_a_python_import(self):
+        """The negative control: basename matching is not "anything at all".
+
+        Without this, widening the scan to "any recorded name" would pass every
+        positive case above while reporting kernel32 as a Python dependency.
+        """
+        data = _pe(ARM64, [b"python3.dll", b"C:\\Windows\\System32\\kernel32.dll"])
+        ok, report = _verify.check_pe(data, "windows-arm64")
+        assert ok is True, report
+        assert report["python_dll_imports"] == ["python3.dll"]
+
+
+class TestDelayImportTableStride:
+    """Slot 13 entries are 32 bytes wide (``IMAGE_DELAYLOAD_DESCRIPTOR``).
+
+    A 20-byte stride still decodes the FIRST descriptor correctly, so a
+    fixture carrying at most one delay DLL cannot tell the two strides apart —
+    and the versioned Python DLL hiding in the SECOND slot then walks through
+    the gate. Two entries make the stride observable: with the wrong stride the
+    second descriptor is misparsed and its ``dlattrRva`` word reads 0.
+
+    Mutation-measured: ``stride 32 -> 20`` survived the whole suite (every
+    existing fixture had zero or one delay DLL).
+    """
+
+    def test_a_versioned_python_dll_in_the_second_delay_slot_is_rejected(self):
+        data = _pe(ARM64, [b"python3t.dll"], delay_dlls=(b"kernel32.dll", b"python312.dll"))
+        ok, report = _verify.check_pe(data, "windows-arm64t")
+        assert ok is False, report
+        assert "python312.dll" in report["error_libpython"], report
+
+    def test_two_delay_slots_are_walked_and_the_forwarder_found(self):
+        """The positive control: the walk is not simply "fail on two entries"."""
+        data = _pe(ARM64, [b"kernel32.dll"], delay_dlls=(b"python3t.dll", b"python3t.dll"))
+        ok, report = _verify.check_pe(data, "windows-arm64t")
+        assert ok is True, report
+        assert report["python_dll_imports"] == ["python3t.dll"]
+
+    def test_the_delay_stride_is_independent_of_the_import_stride(self):
+        """Slot 1 is 20 bytes, slot 13 is 32 — the table drives both shapes.
+
+        One versioned Python DLL per table: both must be seen, and the report
+        names both (a single shared stride would misparse one of the two).
+        """
+        data = _pe(ARM64, [b"python312.dll"], delay_dlls=(b"python315t.dll", b"kernel32.dll"))
+        ok, report = _verify.check_pe(data, "windows-arm64t")
+        assert ok is False, report
+        assert report["python_dll_imports"] == ["python312.dll", "python315t.dll"], report
+
+
+def _short_optional_header_pe(machine: int = ARM64, optional_size: int = 96, sections: int = 0) -> bytes:
+    """A PE whose declared optional header ends before the data directories.
+
+    PE32+ keeps ``NumberOfRvaAndSizes`` at optional-header offset 108 and the
+    directory table from 112 on, so a header shorter than that (a PE32-sized
+    96-byte header, or a truncated copy) has no directory table at all.
+    ``sections=0`` makes the section table end exactly where the optional
+    header does — the file then carries NO byte at optional+108, which is what
+    turns the length guard into the difference between the JSON report and a
+    ``struct.error`` traceback (``struct.error`` is NOT a ``ValueError``, so the
+    ``except ValueError`` in ``check_pe`` cannot catch it).
+    """
+    pe_off = 0x80
+    optional = pe_off + 24
+    section_table = optional + optional_size
+    data = bytearray(section_table + sections * 40)
+    data[0:2] = b"MZ"
+    struct.pack_into("<I", data, 0x3C, pe_off)
+    data[pe_off : pe_off + 4] = b"PE\0\0"
+    struct.pack_into("<HHIIIHH", data, pe_off + 4, machine, sections, 0, 0, 0, optional_size, 0x2002)
+    struct.pack_into("<H", data, optional, 0x20B)  # PE32+ magic
+    return bytes(data)
+
+
+class TestOptionalHeaderShapeGuards:
+    """The two guards that bound the data-directory table by the header itself.
+
+    ``optional_size >= 112`` and ``112 + NumberOfRvaAndSizes * 8 <=
+    optional_size`` are the only things keeping the directory reads inside the
+    header the file actually declares. Mutation-measured: dropping EITHER one
+    survived the whole suite, and each has a concrete failure mode —
+
+    * the length arm: a header shorter than 112 with no sections leaves the
+      ``NumberOfRvaAndSizes`` read past EOF, and ``struct.error`` escapes
+      ``check_pe``'s ``except ValueError`` as a bare traceback — exactly the
+      contract break the truncation work exists to prevent;
+    * the count arm: an inflated ``NumberOfRvaAndSizes`` makes the two
+      directory slots resolve INSIDE the (all-zero) tail of the optional
+      header, so both look empty, the scan finds no Python import at all and —
+      because the machine and the import table still look fine — the verdict
+      is a silent PASS. That is a fail-open, not a diagnostic regression.
+    """
+
+    def test_an_optional_header_shorter_than_the_directory_table_reports(self, tmp_path, monkeypatch, capsys):
+        path = tmp_path / "mm_core.pyd"
+        path.write_bytes(_short_optional_header_pe())
+        monkeypatch.setattr(sys, "argv", ["verify_native_binary.py", "windows-arm64", str(path)])
+        code = _verify.main()
+        report = json.loads(capsys.readouterr().out)  # a traceback leaves this unparsable
+        assert code == 1
+        assert report["ok"] is False
+        assert "truncated PE optional header or section table" in report["error"], report
+
+    def test_a_directory_count_beyond_the_optional_header_is_refused(self):
+        data = bytearray(_pe(ARM64, [b"python3t.dll"]))
+        struct.pack_into("<I", data, 0x80 + 24 + 108, 0xFFFFFFFF)  # NumberOfRvaAndSizes
+        ok, report = _verify.check_pe(bytes(data), "windows-arm64t")
+        assert ok is False, report
+        assert "PE data directories exceed the optional header" in report["error"], report
+
+    def test_a_pe32_optional_header_is_refused(self):
+        """A 32-bit header puts the directories at 96, not 112.
+
+        The machine check above already demands AMD64/ARM64 (both PE32+ in
+        practice), so this is the explicit form of that expectation: reading a
+        PE32 header at PE32+ offsets silently resolves the wrong slots.
+        """
+        data = bytearray(_pe(ARM64, [b"python3.dll"]))
+        struct.pack_into("<H", data, 0x80 + 24, 0x10B)  # Magic -> PE32
+        ok, report = _verify.check_pe(bytes(data), "windows-arm64")
+        assert ok is False, report
+        assert "PE32+" in report["error"], report
+
+    def test_an_unterminated_dll_name_reports_instead_of_reading_on(self):
+        """The name scan is bounded by the NUL the file must carry.
+
+        ``data.find(b"\\0", name_off, limit)`` answers -1 when the section runs
+        out first; without the guard the slice becomes ``data[name_off:-1]`` —
+        a read that runs to the END OF THE FILE instead of stopping at the
+        section, i.e. a containment slip that turns the import scan into
+        "whatever bytes happen to follow".
+        """
+        data = bytearray(_pe(ARM64, [b"python3.dll"]))
+        data[0x40B:] = b"X" * (len(data) - 0x40B)  # wipe every terminator after the name
+        ok, report = _verify.check_pe(bytes(data), "windows-arm64")
+        assert ok is False, report
+        assert "unterminated DLL name" in report.get("error", ""), report

@@ -809,6 +809,110 @@ def test_the_build_jobs_dual_flavour_smokes_assert_the_free_threaded_leg(job):
 
 
 # ---------------------------------------------------------------------------
+# 4b. each import matrix downloads the artifact that produces ITS tags
+# ---------------------------------------------------------------------------
+_BUILD_JOB_BY_IMPORT_JOB = {
+    "abi3-import": "native-build-linux",
+    "abi3-import-windows-arm64": "native-build-windows-arm64",
+}
+_ARTIFACT_BY_IMPORT_JOB = {
+    "abi3-import": "bin-linux",
+    "abi3-import-windows-arm64": "bin-windows-arm64",
+}
+
+
+@pytest.mark.parametrize("job", sorted(_ARTIFACT_BY_IMPORT_JOB))
+def test_each_import_matrix_downloads_the_artifact_that_produces_its_tags(job):
+    """The download NAME is the join between a matrix's tags and its binaries.
+
+    ``test_artifact_names_have_one_producer_and_only_known_consumers`` proves
+    every by-name download names SOME producer — and ``bin-windows`` is a
+    producer, so pointing the ARM64 matrix at it passed. The cell then imports
+    from ``bin/windows-arm64``, a directory that upload never produced: the job
+    goes red at runtime, but the "the load table's columns were proven on the
+    artifact this run built" claim was never about those bytes. Mutation-measured:
+    re-pointing the ARM64 download at ``bin-windows`` survived the whole suite.
+    """
+    downloads = [s for s in _steps(job) if "actions/download-artifact@" in s.get("uses", "")]
+    assert len(downloads) == 1, (job, downloads)
+    with_block = downloads[0]["with"]
+    assert with_block.get("name") == _ARTIFACT_BY_IMPORT_JOB[job], (job, with_block)
+    assert with_block.get("path") == "bin", (job, with_block)
+
+    build_job = _BUILD_JOB_BY_IMPORT_JOB[job]
+    uploaded = {
+        path.split("/")[2]
+        for step in _steps(build_job)
+        if "actions/upload-artifact@" in step.get("uses", "")
+        for path in step["with"]["path"].split()
+    }
+    assert uploaded <= set(SHAPE), (build_job, sorted(uploaded))
+    cells = _workflow()["jobs"][job]["strategy"]["matrix"]["include"]
+    tags = {str(c["tag"]) for c in cells}
+    assert tags, (job, "the matrix lost every cell")
+    assert tags <= uploaded, (job, sorted(tags), sorted(uploaded))
+
+
+# ---------------------------------------------------------------------------
+# 5. the GIL import smoke and the import matrices' interpreter bindings
+# ---------------------------------------------------------------------------
+# The abi3t smokes are pinned above; the GIL (abi3) smoke of each build job and
+# the `freethreaded:` input of the two import matrices were NOT. Both are the
+# same silent-downgrade family the rest of this file exists for:
+#
+# * re-pointing a build job's GIL smoke at a sibling tag (`PYTHONPATH=
+#   native/bin/windows-x86_64` in the ARM64 job) keeps every other step green —
+#   the job still builds, verifies, uploads and publishes windows-arm64, but the
+#   "this artifact imports" claim was made about a DIFFERENT file. It only goes
+#   red at runtime, on the one runner that cannot load the wrong architecture;
+#   the mutation survived the whole suite.
+# * pinning `freethreaded: false` in an import matrix keeps the matrix rows (and
+#   therefore every matrix-shape test) intact while the free-threaded cell
+#   silently becomes a GIL cell — the abi3t artifact loads there too, so only
+#   the flavour assertion stands between that cell and a green, unproven run.
+_GIL_SMOKE_TAG_BY_BUILD_JOB = {
+    "native-build-linux": "linux-x86_64",
+    "native-build-macos": "macos-universal2",
+    "native-build-windows": "windows-x86_64",
+    "native-build-windows-arm64": "windows-arm64",
+}
+
+
+@pytest.mark.parametrize("job", sorted(_GIL_SMOKE_TAG_BY_BUILD_JOB))
+def test_the_build_jobs_gil_import_smoke_loads_its_own_artifact(job):
+    """The abi3 smoke of each build job must import THAT job's own tag.
+
+    Selected by the exact shape of the invocation (`PYTHONPATH=<dir> python -c
+    "import mm_core"` — the abi3t smokes drive `"$PY315"`/`"$PY315T"` instead),
+    so a step that imports the sibling flavour's artifact cannot hide in the
+    selection.
+    """
+    tag = _GIL_SMOKE_TAG_BY_BUILD_JOB[job]
+    assert SHAPE[tag] == ("mm_core.pyd" if tag.startswith("windows") else "mm_core.abi3.so"), tag
+    marker = 'python -c "import mm_core'
+    smokes = [s for s in _steps(job) if marker in str(s.get("run", ""))]
+    assert len(smokes) == 1, (job, [s.get("name") for s in smokes])
+    run = str(smokes[0]["run"])
+    assert f"PYTHONPATH=native/bin/{tag} {marker}" in run, (job, tag, run)
+
+
+@pytest.mark.parametrize("job", ["abi3-import", "abi3-import-windows-arm64"])
+def test_the_import_matrices_bind_the_interpreter_to_the_matrix(job):
+    """One setup-python per import cell, bound to the matrix row — not pinned.
+
+    `python-version` and `freethreaded` are the two halves of a cell's claim
+    ("THIS flavour of THIS CPython loads THIS artifact"). Hard-coding either
+    keeps the matrix table — and every matrix-shape test — exactly as it was.
+    """
+    installs = [s for s in _steps(job) if "actions/setup-python@" in s.get("uses", "")]
+    assert len(installs) == 1, (job, installs)
+    with_block = installs[0]["with"]
+    assert with_block.get("python-version") == "${{ matrix.python-version }}", (job, with_block)
+    assert with_block.get("freethreaded") == "${{ matrix.freethreaded }}", (job, with_block)
+    assert with_block.get("architecture") == ("arm64" if job.endswith("arm64") else None), (job, with_block)
+
+
+# ---------------------------------------------------------------------------
 # 6. the fuzz surface: every target is declared, seeded and fuzzed by BOTH workflows
 # ---------------------------------------------------------------------------
 FUZZ_DIR = REPO_ROOT / "native" / "crates" / "znn-codec" / "fuzz"

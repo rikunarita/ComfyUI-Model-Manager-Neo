@@ -1027,6 +1027,16 @@ async def test_ms_backend_brackets_the_opaque_transfer_with_two_boundaries(tmp_p
         sent.append((event, data))
 
     monkeypatch.setattr(utils, "send_json", fake_send_json)
+    # The hash pass must reach its END boundary here, and the claim under test is
+    # the two notify() brackets — not the hashing engine. Left on the real
+    # ``_sha256_of_file`` the expected 5-event stream silently degraded to 4 in
+    # an artifact-free worktree (no native core → the cosmetic pass warns out
+    # after its start boundary) and this test went RED, which is how the
+    # artifact-free gate caught it. The sibling
+    # test_the_hash_stage_announces_both_of_its_phase_boundaries injects the
+    # same way; test_a_failed_cosmetic_hash_pass_never_fails_the_upload injects
+    # the raising half.
+    monkeypatch.setattr(upload_hf, "_sha256_of_file", lambda _p: "a" * 64)
 
     data = b"neo" * 4096
     path = tmp_path / "m.safetensors"

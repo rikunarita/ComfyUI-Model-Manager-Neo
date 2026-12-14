@@ -993,9 +993,9 @@ types on top.
 platform artifacts (five abi3 + five abi3t) and enforces the size budget; it
 smoke-fuzzes all seven targets, imports the abi3 artifact under CPython 3.12
 and 3.14 and the abi3t artifact under both 3.15 builds (GIL and
-free-threaded) on x86_64 and Windows ARM64, runs the full pytest suite —
-including free-threaded 3.15t cells — and cross-validates against the official
-`zipnn` on Linux, Windows and macOS.
+free-threaded) on x86_64 and Windows ARM64, runs the full pytest suite on
+Linux, Windows and macOS (the free-threaded 3.15t cells included), and
+cross-validates against the official `zipnn` in the ubuntu cell.
 
 **Security gates** run alongside all of the above in the `Security` workflow:
 **CodeQL** (default setup, extended query suite — TypeScript/Vue, Python,

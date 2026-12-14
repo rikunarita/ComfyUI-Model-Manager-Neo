@@ -864,8 +864,8 @@ ESLint + Stylelint + Prettier，後端 Ruff），外加完整的 `pnpm typecheck
 （五個 abi3 + 五個 abi3t）、強制執行尺寸預算、對全部七個 fuzz 目標做
 smoke fuzz、在 CPython 3.12 與 3.14 下 import abi3 產物、在 3.15 的
 GIL/自由執行緒兩種建置下（x86_64 與 Windows ARM64 雙方）import abi3t 產物，
-並在 Linux、Windows、macOS 上執行完整 pytest 套件（含自由執行緒 3.15t 單元）
-與官方 `zipnn` 交叉驗證。
+並在 Linux、Windows、macOS 上執行完整 pytest 套件（含自由執行緒 3.15t 單元）、
+於 ubuntu 單元執行官方 `zipnn` 交叉驗證。
 
 **安全關卡**與上述檢查並行，由 `Security` 工作流程承載：**CodeQL**
 （default setup、extended 查詢套件 —— TypeScript/Vue、Python、Rust 以及

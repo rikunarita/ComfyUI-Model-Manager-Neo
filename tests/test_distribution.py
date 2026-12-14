@@ -350,8 +350,25 @@ def _step(job: str, name: str) -> dict:
         ("AMD64", "win-arm64", "ARM64", False),
         # blank variable + lowercase hardware name
         ("", "win-arm64", "arm64", True),
+        # The hardware signal came back EMPTY. `platform.machine()` has no
+        # "unknown" value to fall back on here (CPython's WMI query either
+        # answers or the platform is not Windows), and the step's own comment
+        # makes the hardware condition a separate claim: a runner image that
+        # stopped reporting ARM64 silicon invalidates the cell FOR ITS OWN
+        # REASON — tolerating the blank would silently drop that leg while the
+        # two interpreter signals still passed.
+        ("ARM64", "win-arm64", "", False),
     ],
-    ids=["native-arm64", "x64-emulated", "x64-hardware", "no-env", "no-env-x64", "signals-disagree", "blank-env"],
+    ids=[
+        "native-arm64",
+        "x64-emulated",
+        "x64-hardware",
+        "no-env",
+        "no-env-x64",
+        "signals-disagree",
+        "blank-env",
+        "blank-machine",
+    ],
 )
 def test_the_arm64_interpreter_assertions_reject_an_x64_interpreter(
     tmp_path, job, process_arch, build_platform, machine, expected_ok
