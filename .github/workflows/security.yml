@@ -1,6 +1,6 @@
 # Security gates (added 2026-10-07) — SCA, Actions-config and secrets.
 #
-# Three tools, one workflow, all DB-less and cache-free (the 10 GB/repo Actions
+# Four tools, one workflow, all DB-less and cache-free (the 10 GB/repo Actions
 # cache stays untouched — see Agent/MEMO.md for why that matters here):
 #
 #   osv-pr / osv-full  OSV-Scanner (google reusable workflows). Scans the four
@@ -13,6 +13,16 @@
 #                      with reasons + expiries) lives in /osv-scanner.toml and
 #                      /native/osv-scanner.toml — per-directory config
 #                      semantics, see their headers.
+#   crate-yanks      scripts/check_yanked_crates.py — the same two committed
+#                      Cargo.lock files, checked against the crates.io sparse
+#                      index for WITHDRAWN versions. OSV cannot see these (a
+#                      yank is not an advisory) and `cargo --locked` accepts a
+#                      yanked pin it already holds, so without this step a yank
+#                      is invisible until Dependabot's 7-day cooldown lets it
+#                      propose the replacement (up to two weeks). Blocking on a
+#                      confirmed yank, warning-only when the index is
+#                      unreachable; tests/test_yanked_crate_gate.py pins both
+#                      halves plus the serde 1.0.229 regression offline.
 #   zizmor             Actions/Dependabot/pre-commit configuration security
 #                      (template injection, unpinned uses, artipacked, ...).
 #                      Advanced-Security mode: SARIF -> Security tab, and PR
@@ -75,6 +85,39 @@ jobs:
       actions: read
       security-events: write
       contents: read
+
+  # Withdrawn-crate gate. Runs on every trigger of this workflow (dev pushes,
+  # PRs, the Monday sweep, dispatch) so a crate pulled from crates.io is caught
+  # on the first run after the yank instead of up to two weeks later.
+  # Deliberately its own job: it needs only checkout + stdlib Python (no
+  # dependency install, no cache), and a network blip must not be able to take
+  # the OSV / zizmor / gitleaks jobs down with it.
+  crate-yanks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # read-only: the two committed Cargo.lock files + the script
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # artipacked hardening (zizmor): read-only job, no credentials.
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # Blocking on a confirmed `yanked: true` (or a version the index dropped
+      # entirely), warning-only when index.crates.io is unreachable — see the
+      # module docstring. NOT continue-on-error: the whole point is to fail.
+      # The script queries the same registry cargo reads (the sparse index),
+      # needs no API token and installs nothing.
+      - name: Cargo locks vs crates.io yanks
+        run: python scripts/check_yanked_crates.py --json "$RUNNER_TEMP/yanked.json"
+
+      - name: Report
+        if: always()
+        run: cat "$RUNNER_TEMP/yanked.json" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
 
   zizmor:
     runs-on: ubuntu-latest
