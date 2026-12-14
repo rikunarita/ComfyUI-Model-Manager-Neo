@@ -632,6 +632,181 @@ mod tests {
         assert_eq!(durations_of(&empty), vec![100, 100, 100]);
     }
 
+    /// Solid RGB (3 B/px) pixels — the input shape of [`mux_rgb_animation`].
+    fn solid_rgb(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+        let mut v = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..w * h {
+            v.extend_from_slice(&[r, g, b]);
+        }
+        v
+    }
+
+    /// Mux an **opaque** animation straight from RGB (3 B/px) frames.
+    ///
+    /// `encode_animation` always hands zenwebp `PixelLayout::Rgba8` and the
+    /// muxer keeps the alpha flag set, so its output decodes back as RGBA and
+    /// the RGB→RGBA normalisation leg of [`decode_animation`] is never reached.
+    /// `PixelLayout::Rgb8` produces what a real hub preview looks like (an
+    /// opaque animated WebP encoded by libwebp/PIL): the container carries no
+    /// alpha, `AnimationInfo::has_alpha` is false and `AnimFrame::data` is
+    /// 3 bytes per pixel.
+    fn mux_rgb_animation(frames: &[Vec<u8>], w: u32, h: u32, durations_ms: &[u32]) -> Vec<u8> {
+        let config = zenwebp::mux::AnimationConfig {
+            loop_count: LoopCount::from(0u16),
+            ..zenwebp::mux::AnimationConfig::default()
+        };
+        let mut encoder = zenwebp::mux::AnimationEncoder::new(w, h, config).expect("anim encoder");
+        let enc = encoder_config(&WebpEncodeOpts::default());
+        let mut timestamp_ms = 0u32;
+        for (index, frame) in frames.iter().enumerate() {
+            encoder
+                .add_frame(frame, PixelLayout::Rgb8, timestamp_ms, &enc)
+                .expect("add_frame");
+            timestamp_ms =
+                timestamp_ms.saturating_add(durations_ms.get(index).copied().unwrap_or(100));
+        }
+        encoder
+            .finalize(*durations_ms.last().unwrap_or(&100))
+            .expect("finalize")
+    }
+
+    #[test]
+    fn decode_animation_normalises_an_opaque_webp_to_rgba() {
+        // The RGB→RGBA leg is the shape a REAL hub preview arrives in (an
+        // opaque animated WebP carries no alpha, so zenwebp composites to
+        // 3 B/px), yet every other animation fixture here is muxed from RGBA
+        // and therefore decodes as RGBA. Measured: the whole suite stayed green
+        // with that leg deleted outright, with the channels swapped
+        // (R↔B, G↔B) and with the synthesised alpha written as 0 — all four
+        // reach the user as a wrongly coloured or invisible model preview.
+        let frames = vec![
+            solid_rgb(6, 5, [200, 30, 40]),
+            solid_rgb(6, 5, [10, 210, 20]),
+            solid_rgb(6, 5, [20, 30, 220]),
+        ];
+        let webp = mux_rgb_animation(&frames, 6, 5, &[100, 150, 250]);
+
+        // Precondition: the fixture really is the opaque shape and zenwebp
+        // really does hand back 3 B/px for it — otherwise this test silently
+        // degenerates into the RGBA leg the other tests already cover.
+        let mut decoder = zenwebp::mux::AnimationDecoder::new(&webp).expect("anim decoder");
+        assert!(!decoder.info().has_alpha, "the fixture must carry no alpha");
+        let raw = decoder.decode_all().expect("decode_all");
+        assert_eq!(
+            raw.iter().map(|f| f.data.len()).collect::<Vec<_>>(),
+            vec![(6 * 5 * 3) as usize; 3],
+            "zenwebp composites an opaque animation to RGB (3 B/px)"
+        );
+        // The source colour survived the lossy round trip closely enough that
+        // the expectation built below is about the MAPPING, not about black.
+        assert!(
+            (raw[0].data[..3][0] as i32 - 200).abs() < 16
+                && (raw[0].data[..3][1] as i32 - 30).abs() < 16
+                && (raw[0].data[..3][2] as i32 - 40).abs() < 16,
+            "frame 0 must still look like the source colour, got {:?}",
+            &raw[0].data[..3]
+        );
+
+        let anim = decode_animation(&webp).expect("decode_animation");
+        assert_eq!((anim.width, anim.height), (6, 5));
+        assert_eq!(anim.frames.len(), 3);
+        assert_eq!(anim.durations_ms, vec![100, 150, 250]);
+        for (index, frame) in anim.frames.iter().enumerate() {
+            assert_eq!(
+                frame.len(),
+                (6 * 5 * 4) as usize,
+                "frame {index} must be normalised to RGBA before it crosses the Python boundary"
+            );
+            // Byte-exact expectation built from zenwebp's OWN rgb output: pins
+            // the channel order and the synthesised alpha without depending on
+            // what the lossy encoder did to the source colour.
+            let expected: Vec<u8> = raw[index]
+                .data
+                .chunks_exact(3)
+                .flat_map(|px| [px[0], px[1], px[2], 255u8])
+                .collect();
+            assert_eq!(*frame, expected, "frame {index} RGB->RGBA mapping");
+        }
+    }
+
+    #[test]
+    fn decode_animation_reports_an_infinite_loop_as_zero() {
+        // `LoopCount::Forever => 0` is the whole decode-side loop contract:
+        // WebP's ANIM Loop Count 0 means "forever", and so does the u16 this
+        // module returns (and PIL's `info["loop"]`), so `py/utils.py` can pass
+        // the value straight back into `webp_encode_animation`. Measured:
+        // mapping Forever to 1 survived the suite — the round-trip tests encode
+        // loop 0 but only ever read a loop back from a `Times(7)` file. A
+        // non-zero answer here re-muxes an infinitely looping preview as a
+        // play-once one.
+        let forever = mux_rgb_animation(
+            &[solid_rgb(4, 4, [1, 2, 3]), solid_rgb(4, 4, [4, 5, 6])],
+            4,
+            4,
+            &[100, 100],
+        );
+        let decoder = zenwebp::mux::AnimationDecoder::new(&forever).expect("anim decoder");
+        assert_eq!(
+            decoder.info().loop_count,
+            LoopCount::Forever,
+            "fixture precondition"
+        );
+        assert_eq!(decode_animation(&forever).expect("decode").loop_count, 0);
+
+        // ...and a finite count still comes back verbatim (the mirror half).
+        let opts = WebpEncodeOpts::default();
+        let frames = vec![solid(4, 4, [1, 2, 3, 255]), solid(4, 4, [4, 5, 6, 255])];
+        let finite = encode_animation(&frames, 4, 4, &[100, 100], 5, &[], &opts).expect("encode");
+        assert_eq!(decode_animation(&finite).expect("decode").loop_count, 5);
+    }
+
+    #[test]
+    fn decode_still_refuses_an_overstated_vp8x_canvas_before_decoding() {
+        // The header probe is the still leg's ONLY pre-allocation guard: it runs
+        // on `ImageInfo::from_webp` BEFORE `decode_rgba`, which is where a canvas
+        // claim would otherwise be paid for. Measured: deleting it survived the
+        // suite, because every other fixture's header agrees with its bitstream
+        // and the probe then looks redundant. A file whose VP8X canvas
+        // disagrees with its bitstream is exactly the hostile shape the module
+        // doc promises to refuse, so the refusal — not a decode — is pinned.
+        let webp = encode_still(
+            &solid(8, 8, [10, 20, 30, 255]),
+            8,
+            8,
+            b"fake-icc",
+            &WebpEncodeOpts::default(),
+        )
+        .expect("encode");
+        let idx = webp
+            .windows(4)
+            .position(|w| w == b"VP8X")
+            .expect("the ICC profile makes the muxer emit VP8X");
+        let mut patched = webp.clone();
+        // VP8X payload: flags(1) + reserved(3), then canvas width-1 and
+        // height-1 as 3-byte LE integers. 9000x9000 = 81 Mpx sits ABOVE this
+        // module's 64 Mpx ceiling and still BELOW zenwebp's own 100 Mpx
+        // `Limits::max_total_pixels`, so the refusal is ours, not the codec's.
+        patched[idx + 12..idx + 15].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+        patched[idx + 15..idx + 18].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+
+        let info = ImageInfo::from_webp(&patched).expect("the patched header is still readable");
+        assert_eq!(
+            (info.width, info.height),
+            (9000, 9000),
+            "fixture precondition"
+        );
+        let claimed = u64::from(info.width) * u64::from(info.height);
+        assert!(
+            claimed > MAX_PIXELS,
+            "the fixture must sit above the ceiling it trips ({claimed} px)"
+        );
+
+        match decode_still(&patched) {
+            Err(WebpError::Canvas(_)) => {}
+            other => panic!("an overstated VP8X canvas must be refused as Canvas, got {other:?}"),
+        }
+    }
+
     /// The per-frame display durations (ms) of an encoded animation, read back
     /// through zenwebp's own animation decoder.
     fn durations_of(webp: &[u8]) -> Vec<u32> {
