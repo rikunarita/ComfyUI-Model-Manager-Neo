@@ -90,7 +90,7 @@ notify + notify-debouncer-full **直接採用**〔extended-notify 不導入〕�
   **1,329 ms → 12.8 ms（×104）**。ヘッダ読みは `read_header_region` へ抽出し
   `header_display_json` と共有（同一 32 MiB キャップ・同一 parse 順）。
   深さ爆発（敵対的な多段ドット名）に備え**再帰ではなく明示スタック**。
-- `watch.rs`（`watch` feature）— notify 8.2.0 + notify-debouncer-full 0.7.0
+- `watch.rs`（`watch` feature）— notify 9.0.0 + notify-debouncer-full 0.8.0
   **直接採用**（extended-notify 不導入）。500 ms デバウンス、
   **ポーリング方式**（notify スレッドは GIL を取らず、重複排除済みの
   パス集合へ追記するだけ = ジョブ API と同一哲学）、`ErrorKind::MaxFilesWatch`
