@@ -2756,6 +2756,17 @@ return_exceptions=True)` が既に回収するため部分結果は同じく返�
 
 ### 20.8 残件（次ターンの実走確認対象）
 
+**push 実測（2026-12-14・dev tip `19e1cdd`）**: dev push で
+`CI #646` / `native #562` / `Security #337` が自動起動したことを GitHub API で
+確認（`web-bundle` は main 限定・`fuzz-long` は schedule のため不出発 = 設計どおり）。
+**Security #337 は success で完了**。**直前 2 tip の `native` はどちらも
+macOS ジョブの `cancelled` で failure** だった（`8ba0188` の native #561 =
+`native-build-macos` cancelled・`2702e86` の native #560 = `native-test (macos-latest)`
+と `integration (macos-latest, …, 3.12)` cancelled）。**失敗ステップは 0 件**で
+§12.1/§14.2/§18.8 が記録する **macOS ランナー容量起因のインフラ cancelled** と
+同型（コード起因ではない）。`native #562` が同じセルで cancelled になった場合は
+同一扱いで再走すること。結果の照会は次ターン（ユーザー指示どおり）。
+
 - 本次 push での `ci.yml`（`verify` + `verify-no-native`）/ `native.yml` /
   `security.yml` 緑。本次は**テストのみの変更**なので、特に:
   - **`verify-no-native`** が 552 passed / 171 skipped で緑か（成果物なし実測は
