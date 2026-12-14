@@ -89,7 +89,7 @@ yaml-rust2 = "0.13.0"
 # debouncer-full a generation back). Versions
 # re-verified against the crates.io API on 2026-09-27 (max_stable_version).
 notify = "8.2.0"
-notify-debouncer-full = "0.7.0"
+notify-debouncer-full = "0.8.0"
 
 # preview WebP codec: zenwebp は純 Rust の
 # WebP codec（lossy VP8 + lossless VP8L の encode/decode・alpha・animation・
