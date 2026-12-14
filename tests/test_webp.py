@@ -1087,3 +1087,195 @@ def test_animation_pixels_keep_the_source_orientation(tmp_path):
     webp = io.BytesIO()
     frames[0].save(webp, "WEBP", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
     assert mid_row_red_balance(webp.getvalue(), "image/webp", "a.webp") > 60, "the native decode leg"
+
+
+# ---------------------------------------------------------------------------
+# which decoder actually runs, and the loop default
+# ---------------------------------------------------------------------------
+def _spy_on_native(utils, monkeypatch):
+    """Wrap the real core so every native entry point the pipeline calls is recorded.
+
+    `_write_preview_content` obtains the core through `utils._native_core()`, so
+    swapping that one function instruments the whole pipeline without touching
+    the prebuilt module. Returns `(spy, calls)`.
+    """
+    real = utils._native_core()
+    assert real is not None, "the caller must have required the native core"
+    calls: list[str] = []
+
+    class _Spy:
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            attr = getattr(real, name)
+            if not callable(attr):
+                return attr
+
+            def wrapper(*args, **kwargs):
+                calls.append(name)
+                return attr(*args, **kwargs)
+
+            return wrapper
+
+    monkeypatch.setattr(utils, "_native_core", lambda: _Spy())
+    return calls
+
+
+def _webp_vp8x_flags(data: bytes) -> int | None:
+    """The VP8X flags byte (`None` when the container has no VP8X chunk).
+
+    Bit 4 (0x10) is the ALPHA flag and bit 1 (0x02) the ANIMATION flag
+    (zenwebp's own `decoder/extended.rs`: ICC 0x20 / ALPHA 0x10 / EXIF 0x08 /
+    XMP 0x04 / ANIMATION 0x02). The ALPHA bit is what decides whether
+    `decode_animation` receives RGBA (4 B/px) or RGB (3 B/px) frames.
+    """
+    for fourcc, payload in _webp_chunks(data):
+        if fourcc == b"VP8X" and payload:
+            return payload[0]
+    return None
+
+
+def test_a_still_webp_input_is_decoded_by_the_native_codec(tmp_path, monkeypatch):
+    """The still leg's decoder choice is pinned at the junction, not by outcome.
+
+    `py/utils.py::_encode_preview_webp_native` decodes a WebP input with
+    zenwebp (`mm.webp_decode`) and anything else with PIL. Measured: forcing
+    the WebP branch off (`if False:`) left the WHOLE suite green — PIL can also
+    decode WebP, and the two produce the same dimensions, so the existing
+    "a WebP input round-trips" test cannot tell which decoder ran.
+
+    That is not a cosmetic question. The native decoder is the leg that applies
+    webp.rs `guard_canvas` (64 Mpx) BEFORE a single pixel is allocated; routed
+    through PIL, an oversized WebP is materialised as RGBA first (PIL's own
+    decompression-bomb check only ERRORS above 178,956,970 px and merely warns
+    above 89,478,485 px) and is refused only afterwards by the encoder. So the
+    branch decides whether a hostile canvas costs 0 bytes or up to ~680 MB.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    webp_in = io.BytesIO()
+    Image.open(io.BytesIO(_gradient_png(48, 36))).save(webp_in, "WEBP")
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+
+    # WebP input -> the native decoder runs, and it runs on the input bytes.
+    calls = _spy_on_native(utils, monkeypatch)
+    utils._write_preview_content(str(model), webp_in.getvalue(), "image/webp", "src.webp", "")
+    assert "webp_decode" in calls, f"a WebP input must be decoded by zenwebp, native calls: {calls}"
+    assert "webp_encode" in calls, calls
+    assert (tmp_path / "m.webp").read_bytes()[:12][8:12] == b"WEBP"
+
+    # PNG input -> PIL decodes, so the native decoder must NOT be called.
+    (tmp_path / "m.webp").unlink()
+    calls = _spy_on_native(utils, monkeypatch)
+    utils._write_preview_content(str(model), _gradient_png(48, 36), "image/png", "src.png", "")
+    assert "webp_decode" not in calls, f"only WebP input goes to zenwebp, native calls: {calls}"
+    assert "webp_encode" in calls, calls
+
+
+def test_an_opaque_animated_webp_keeps_its_colours(tmp_path):
+    """An OPAQUE animated WebP preview survives the pipeline with its colours.
+
+    The realistic hub shape: an animated WebP with no alpha channel. Its VP8X
+    carries no ALPHA flag, so zenwebp composites every frame to RGB (3 B/px) and
+    `znn-codec::webp::decode_animation` has to normalise to RGBA before the
+    pixels cross into Python. Measured: the whole suite stayed green with that
+    normalisation deleted, channel-swapped (R<->B, G<->B) and with the alpha
+    written as 0 — every one of those ships a wrongly coloured or fully
+    transparent model preview.
+
+    This is the Python half of the junction (the byte-exact mapping is pinned on
+    the Rust side by `decode_animation_normalises_an_opaque_webp_to_rgba`); what
+    is pinned here is that the COLOURS, the frame count and the durations all
+    still come out right after decode -> re-encode.
+    """
+    native = _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    colours = [(210, 25, 30), (25, 205, 35), (30, 35, 215)]
+    frames = [Image.new("RGB", (24, 18), c) for c in colours]
+    buf = io.BytesIO()
+    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=[120, 130, 140], loop=0)
+    content = buf.getvalue()
+
+    # precondition: the fixture really is the opaque shape (VP8X ALPHA flag
+    # clear), i.e. the leg under test is the one that runs. PIL keeps RGB frames
+    # as RGB for animation, so an ordinary hub-style animated WebP is exactly
+    # this — measured: flags = 0b00000010 (ANIMATION only).
+    flags = _webp_vp8x_flags(content)
+    assert flags is not None and flags & 0x02, f"the fixture must be animated, VP8X flags = {flags:#010b}"
+    assert not flags & 0x10, f"the fixture must carry no alpha, VP8X flags = {flags:#010b}"
+
+    mm = native.core_if_enabled()
+    in_frames, in_w, in_h, in_durations, _in_loop, _in_icc = mm.webp_decode_animation(content)
+    assert (in_w, in_h) == (24, 18) and len(in_frames) == 3
+    assert all(f[3] == 255 for f in in_frames), "the RGB leg must synthesise an opaque alpha"
+    assert in_durations == [120, 130, 140]
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    utils._write_preview_content(str(model), content, "image/webp", "anim.webp", "")
+    out = (tmp_path / "m.webp").read_bytes()
+
+    assert _webp_anmf_durations(out) == [120, 130, 140], "durations survive the opaque round trip"
+    out_frames, w, h, _durations, _loop, _icc = mm.webp_decode_animation(out)
+    assert (w, h) == (24, 18)
+    assert len(out_frames) == 3, "the animation must not be flattened"
+    for index, (frame, want) in enumerate(zip(out_frames, colours, strict=True)):
+        r, g, b, a = frame[0], frame[1], frame[2], frame[3]
+        assert a == 255, f"frame {index} came back transparent (alpha {a})"
+        assert abs(r - want[0]) < 24 and abs(g - want[1]) < 24 and abs(b - want[2]) < 24, (
+            f"frame {index} pixel 0 is ({r}, {g}, {b}), expected ~{want} — "
+            "a channel swap in the RGB->RGBA normalisation lands here"
+        )
+
+
+def test_an_animation_without_loop_metadata_keeps_looping_forever(tmp_path):
+    """A multi-frame source that carries NO loop count stays an infinite loop.
+
+    `image.info.get("loop", 0)`'s default is the whole contract for sources PIL
+    reports no loop for: a GIF saved without the Netscape extension (measured:
+    PIL then exposes no `loop` key at all) and a multi-page TIFF, which has no
+    animation concept. 0 is WebP's "forever" and PIL's, so the re-muxed preview
+    loops. Measured: changing the default to 1 survived the suite — every other
+    animation fixture passes `loop=` explicitly — and would silently turn those
+    previews into play-once files.
+
+    (A play-once GIF is a real thing; mapping an absent count onto "once" is a
+    behaviour change this stage deliberately does NOT make — the same stance
+    `_DEFAULT_FRAME_DURATION_MS` takes for non-zero source durations. Pinned
+    here so the choice cannot drift unnoticed.)
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    frames = [Image.new("RGB", (16, 12), c) for c in [(200, 20, 20), (20, 200, 20), (20, 20, 200)]]
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    def gif(loop) -> bytes:
+        buf = io.BytesIO()
+        kwargs = {"duration": [111, 222, 333]}
+        if loop is not None:
+            kwargs["loop"] = loop
+        frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], **kwargs)
+        data = buf.getvalue()
+        # the fixture precondition: PIL really does hide the key when omitted
+        with Image.open(io.BytesIO(data)) as opened:
+            assert ("loop" in opened.info) == (loop is not None), opened.info
+        return data
+
+    def remux(content: bytes) -> int | None:
+        if out.exists():
+            out.unlink()
+        utils._write_preview_content(str(model), content, "image/gif", "anim.gif", "")
+        return _webp_anim_loop_count(out.read_bytes())
+
+    assert remux(gif(None)) == 0, "an absent loop count means forever, not 'play once'"
+    assert remux(gif(0)) == 0, "an explicit forever stays forever"
+    assert remux(gif(2)) == 2, "a finite count still survives"
