@@ -472,6 +472,38 @@ def test_mypy_files_covers_every_backend_module():
     assert listed == actual, f"mypy files drift: {sorted(actual ^ listed)}"
 
 
+def test_the_linter_pin_is_the_same_everywhere_it_is_declared():
+    """The Ruff pin is declared in THREE places and nothing compared them.
+
+    Ruff is pinned (not floated) in `pyproject.toml`'s `[dependency-groups].dev`
+    — that is what `uv sync --frozen` gives a developer — and independently in
+    ci.yml's `uv pip install` line, which is what the lint/format gate actually
+    runs. The README badge is the public claim. Measured: bumping one and not
+    the others left every gate green, so the local toolchain and the CI
+    toolchain silently diverge — the same "config drift after a consolidation"
+    class this module already pins for the mypy `files` list, and the reason a
+    ruff upgrade is a three-file commit rather than a one-file commit.
+    """
+    import re
+
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    group = _pyproject()["dependency-groups"]["dev"]
+
+    pins = [req.split("==")[1] for req in group if req.startswith("ruff==")]
+    assert len(pins) == 1, f"pyproject's dev group must pin ruff exactly once: {group}"
+    pyproject_pin = pins[0]
+
+    ci_pins = set(re.findall(r"\bruff==([\w.]+)", ci))
+    assert ci_pins == {pyproject_pin}, (
+        f"ci.yml installs {sorted(ci_pins)} but pyproject's dev group pins {pyproject_pin} — "
+        "the CI lint gate and the documented local toolchain must be the same ruff"
+    )
+
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    badge = set(re.findall(r"badge/Ruff-([\w.]+)-", readme))
+    assert badge == {pyproject_pin}, f"the README badge says {sorted(badge)}, the pin is {pyproject_pin}"
+
+
 def test_fuzz_lock_matches_the_workspace_lock():
     """The fuzz workspace (native/crates/znn-codec/fuzz — its own workspace
     root so cargo-fuzz never joins the parent) carries its OWN committed
