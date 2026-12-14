@@ -152,3 +152,63 @@ jobs:
       # on every OS.
       - name: Python tests (pytest)
         run: python -m pytest tests -q
+
+  # Degraded-platform mode: the SAME suite with the prebuilt core removed.
+  #
+  # Why a second job instead of a step inside `verify`: the extension's
+  # documented contract for a machine without a binary ("other architectures,
+  # 32-bit, exotic libc") is that it still installs and degrades — browsing,
+  # downloading and hashing fall back to pure Python while ZipNN and the
+  # preview WebP report the loader's exact reason. ~170 tests exist to prove
+  # that, and they only run when native/bin is ABSENT. dev and main both
+  # COMMIT the ten artifacts and native.yml's integration job always builds
+  # one first, so **no existing job ever exercises the degraded mode** — a
+  # test that silently depends on the artifact stays green everywhere and only
+  # breaks the project's documented local regression run. Measured 2026-12-14:
+  # `test_ms_backend_brackets_the_opaque_transfer_with_two_boundaries`
+  # asserted the artifact-mode progress sequence unconditionally and failed
+  # 1 / 504 / 170 locally while every CI job was green.
+  #
+  # Same interpreter, same dependency list and same pins as `verify` (no
+  # mypy/ruff — this job runs tests only), so the two jobs cannot drift apart.
+  verify-no-native:
+    # The suite is ~25 s here; 30 min bounds a stalled package mirror far
+    # below GitHub's 6 h default (same reasoning as `verify`).
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # artipacked hardening (zizmor): no git operation in this job needs
+          # credentials; keep none persisted on the runner.
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      # uv adoption: the same drop-in `uv pip install --system` as `verify`.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Python dependencies
+        env:
+          # Same MAL-block trial as `verify` (Agent/MEMO.md) — rollback rule:
+          # ANY failure or stall attributable to this env removes it in the
+          # same session, from BOTH jobs.
+          UV_MALWARE_CHECK: "1"
+        run: uv pip install --system -r requirements.txt pytest pytest-asyncio aiohttp pyyaml requests pillow
+
+      - name: Python tests without the prebuilt core (degraded-platform mode)
+        run: |
+          # GitHub's built-in `shell: bash` is `bash -e` WITHOUT pipefail
+          # (actions/runner ScriptHandler.GetScriptArgumentsFormat("sh")),
+          # so the tee below would mask a pytest failure without this.
+          set -o pipefail
+          rm -rf native/bin
+          python -m pytest tests -q 2>&1 | tee /tmp/no_native.log
+          # The mode must really be degraded. If nothing skips, native/bin is
+          # back on the tree (or the loader stopped honouring it) and this job
+          # has quietly become a duplicate of `verify` — fail loudly instead.
+          grep -qE '[1-9][0-9]* skipped' /tmp/no_native.log

@@ -14,9 +14,10 @@ loop count and the ICC profile at the container-byte level) and the native
 WebP decode. The prebuilt distribution retired the PIL re-encode fallback together with the
 MM_NATIVE switch: the zenwebp pipeline is the SINGLE image path, so a missing
 core or an undecodable input surfaces the historical RuntimeError instead of
-silently re-encoding through PIL. Every test here skips cleanly where no
-native artifact is built (ci.yml on dev); on main and in the native
-workflow's integration job the committed/built binary runs them for real.
+silently re-encoding through PIL. dev and main both commit the ten
+artifacts, so ci.yml's ``verify`` job and the native workflow's integration
+cells run every test here for real; the skip path is what ci.yml's
+``verify-no-native`` job (which deletes ``native/bin``) covers.
 """
 
 from __future__ import annotations

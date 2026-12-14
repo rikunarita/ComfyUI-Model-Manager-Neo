@@ -21,8 +21,10 @@ pool). These tests pin:
   aborting the task.
 
 No native API was added (``api_version`` is unchanged). The hash-computing
-tests skip where no artifact is present (ci.yml on dev); the junction and
-branch tests run everywhere (the degradation test injects the failure).
+tests skip where no artifact is present (ci.yml's ``verify-no-native`` job —
+dev and main both commit the ten artifacts, so ``verify`` runs them for real);
+the junction and branch tests run everywhere (the degradation test injects the
+failure).
 """
 
 from __future__ import annotations
@@ -1079,6 +1081,16 @@ async def test_ms_backend_brackets_the_opaque_transfer_with_two_boundaries(tmp_p
     # only the sequence separates them: dropping the start boundary loses the
     # leading (upload, 0) and dropping the finish boundary collapses the pair of
     # (upload, size) events into one.
+    #
+    # The two leading hash entries need the cosmetic pass to reach its END
+    # boundary, which is why the test injects `_sha256_of_file` above instead of
+    # branching on the artifact: left on the real hasher the 5-event stream
+    # silently degraded to 4 in an artifact-free worktree (no native core → the
+    # pass warns out after its start boundary and `run_hub_upload` swallows it by
+    # design — see `test_a_failed_cosmetic_hash_pass_never_fails_the_upload`).
+    # That is what the artifact-free gate caught; the injection keeps the whole
+    # 5-event assertion unconditional, so the claim under test stays the two
+    # notify() brackets in EVERY environment.
     assert progress == [
         (upload_hf.PHASE_HASH, 0.0),  # the cosmetic hash pass announces itself
         (upload_hf.PHASE_HASH, float(size)),

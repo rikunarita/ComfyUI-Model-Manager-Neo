@@ -52,8 +52,10 @@ def _reset_native_loader():
 def _skip_without_native():
     """the prebuilt distribution: preview IMAGE writes go through the native zenwebp encoder
     exclusively (the PIL re-encode fallback retired with MM_NATIVE), so tests
-    that write a WebP need the built core; they skip on ci.yml@dev where no
-    artifact is present and run on main / in the integration job."""
+    that write a WebP need the built core. dev AND main both commit the ten
+    artifacts (`git ls-files native/bin`), so ci.yml's `verify` and native.yml's
+    integration cells run them for real; the skip path is what ci.yml's
+    `verify-no-native` job (which deletes native/bin) covers."""
     native = _reset_native_loader()
     if native.core_if_enabled() is None:
         pytest.skip(f"native core unavailable: {native.reason()}")

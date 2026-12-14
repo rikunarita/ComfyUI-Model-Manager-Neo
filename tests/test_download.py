@@ -174,7 +174,8 @@ async def test_write_loop_survives_a_lost_hasher_handle_and_rereads(download_env
     and KEEP WRITING, so a download whose bytes are perfectly fine still
     completes - verified by the ``_sha256_of`` re-read fallback in
     ``_download_complete`` (no inline digest was staged). Uses a fake core, so
-    it runs WITHOUT a built native binary (ci.yml's verify job covers it)."""
+    it runs WITHOUT a built native binary — every CI job covers it (ci.yml's
+    `verify` and `verify-no-native`, and native.yml's integration cells)."""
     from aiohttp import web
     from aiohttp.test_utils import TestServer
 

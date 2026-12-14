@@ -982,3 +982,87 @@ def test_every_fuzz_target_is_declared_seeded_and_fuzzed_by_both_workflows():
         "reach the format's decoder, so the gate is vacuous. Add hand-designed structural seeds "
         "(both a valid container and hostile mutations of it) under fuzz/corpus/<target>/."
     )
+
+
+# ---------------------------------------------------------------------------
+# ci.yml's degraded-platform job: the suite must also run WITHOUT the artifacts
+# ---------------------------------------------------------------------------
+def _ci_jobs() -> dict:
+    import yaml
+
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+
+
+def test_ci_runs_the_suite_with_the_prebuilt_core_removed():
+    """The degraded-platform mode is a DOCUMENTED user-facing configuration
+    ("on a platform without a binary … the extension still installs" — the
+    READMEs' engine section) and ~170 tests exist to prove it, but NO job used
+    to exercise it: dev and main both COMMIT the ten artifacts and native.yml's
+    integration job builds one first, so every CI cell ran the artifact mode.
+
+    That blind spot is not theoretical. Measured 2026-12-14: a progress-sequence
+    test in `tests/test_upload.py` asserted the artifact-mode event list
+    unconditionally and failed the project's documented local no-artifact
+    regression run (1 failed / 504 passed / 170 skipped) while every CI job was
+    green. This pin keeps the job that closes it wired:
+
+    * the job exists and is not `continue-on-error` (a red degraded mode is a
+      real regression, not advice);
+    * it actually removes `native/bin` before running pytest — without the
+      removal it silently duplicates `verify` and proves nothing;
+    * it asserts that the run SKIPPED something, so the mode cannot quietly
+      stop being degraded (the loader ignoring the removal, or native/bin
+      coming back) and turn the job into a no-op twin of `verify`;
+    * its dependency list is the `verify` job's minus the two lint tools, so
+      the two jobs cannot drift apart.
+    """
+    jobs = _ci_jobs()
+    job = jobs.get("verify-no-native")
+    assert job is not None, f"ci.yml lost the degraded-platform job (jobs: {sorted(jobs)})"
+    assert not job.get("continue-on-error"), "the degraded mode must block, not warn"
+
+    steps = job["steps"]
+    runs = [step.get("run", "") for step in steps if step.get("run")]
+    # "python -m pytest", NOT bare "pytest" — the dependency-install step
+    # installs pytest-asyncio and would match first.
+    test_step = next((r for r in runs if "python -m pytest" in r), None)
+    assert test_step is not None, "the job must run pytest"
+    assert re.search(r"rm\s+-rf\s+native/bin", test_step), test_step
+    assert "native/bin" in test_step.split("python -m pytest")[0], "the removal must precede the run"
+    assert re.search(r"skipped", test_step), "the job must verify the mode really skipped something"
+    # GitHub's built-in `shell: bash` is `bash -e` WITHOUT pipefail, so the tee
+    # would otherwise mask a pytest failure (see the workflow's own comment).
+    assert "set -o pipefail" in test_step, test_step
+
+    install = next(r for r in runs if "uv pip install" in r)
+    verify = next(
+        (s.get("run", "") for s in jobs["verify"]["steps"] if "uv pip install" in s.get("run", "")),
+        None,
+    )
+    assert verify is not None
+    assert install.strip() == verify.replace(" mypy", "").replace(" ruff==0.17.5", "").strip(), (
+        "the degraded job must install exactly what verify installs minus the lint tools "
+        f"\n  verify: {verify}\n  degraded: {install}"
+    )
+
+
+def test_ci_degraded_job_pins_the_same_toolchain_as_verify():
+    """Same interpreter, same SHA-pinned actions as `verify`.
+
+    A drift here (a newer setup-python in one job only) makes the two jobs
+    disagree about the environment the suite is proven in, which is the whole
+    point of running it twice.
+    """
+    jobs = _ci_jobs()
+    for key in ("verify", "verify-no-native"):
+        uses = [step.get("uses") for step in jobs[key]["steps"] if step.get("uses")]
+        assert any(u and u.startswith("actions/setup-python@") for u in uses), (key, uses)
+        assert any(u and u.startswith("astral-sh/setup-uv@") for u in uses), (key, uses)
+        for ref in uses:
+            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"unpinned action in {key}: {ref}"
+    verify_py = re.search(
+        r"python-version:\s*['\"]?([\w.]+)",
+        (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"),
+    )
+    assert verify_py, "ci.yml lost its python-version pin"
+    assert verify_py.group(1) == "3.12"

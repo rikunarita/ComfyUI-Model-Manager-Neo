@@ -453,7 +453,8 @@ def test_scan_repeated_base_path_prefix_keeps_the_subfolder(tmp_path, monkeypatc
     `removeprefix`, and this pins the two together.
     """
     # Golden test: BOTH engines must run, so it skips where the native binary is
-    # absent (ci.yml's verify job) exactly like the other parity tests here.
+    # absent (ci.yml's `verify-no-native` job) exactly like the other parity
+    # tests here. dev/main commit the artifacts, so `verify` runs it for real.
     _require_native()
     import folder_paths
 
@@ -492,7 +493,7 @@ def test_scan_survives_a_non_utf8_sidecar(tmp_path, monkeypatch, index_cache, wh
     reads lossily. Both engines now decode with replacement characters, which
     this pins entry-for-entry.
     """
-    _require_native()  # skips without a built artifact (ci.yml's verify job)
+    _require_native()  # skips without a built artifact (ci.yml's verify-no-native)
     import folder_paths
 
     ck = tmp_path / "checkpoints"
