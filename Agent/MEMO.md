@@ -2251,3 +2251,208 @@ cancelled になった場合は同一扱いで再走すること。
 - **zenwebp 0.5.0**（2026-12-10 publish）の dependabot PR が次週立つ見込み。
   マージ時は `/native` と fuzz の **2 entry が揃って**動くこと
   （lock 等値テストが fail-safe）。
+
+## 19. ツールチェーン系統 第 6 厳密精査（2026-12-14・dev tip `2702e86` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（アップロード preflight ハッシュの
+native 化／Node 26 化／Ruff ピンの更新／uv 導入（開発・CI 層限定）／mypy 設定の
+pyproject 統合／設定ファイル全面見直し／zenwebp によるプレビュー WebP 刷新／
+`py/utils.py` の残り requests の aiohttp 化 — の 8 項目）を、§11–§18 の 5 セッションが
+修正済みである現行ツリーに対して再精査した。実測は 3 系統 — (a) §18.2 が台本へ恒久
+入れた「実行インタプリタの仮想環境ピン + 無変異 pre-flight 必須」を守った**変異プローブ
+123 件**（+ ci.yml への手動変異 2 件）、(b) PEP 440 リファレンス実装
+（`packaging.specifiers`）との**差分マトリクス 240 case**、(c) プレビュー管の
+**実入力プローブ 8 群**（0 遅延・ループ回数・多頁 TIFF・canvas・ICC・静止画・1×1
+パレット）— で行った。
+
+**実装修正 2 件**（§19.1）・**テスト網の穴 9 件の充填**（§19.2・新規 10 テスト +
+既存 1 本の作り直し）・**記述の実測訂正 1 件**（§19.3）。変異 123 件の内訳は
+**CAUGHT 102 / SURVIVED 21** で、生存 21 件のうち **6 件が実穴**（§19.2 へ充填）、
+残り 15 件は等価変異・調整定数・他セッション既記録の「修正しない」判断（§19.4）。
+実入力プローブ 8 群は**全て文書化済み契約どおり**で、疑って実測した 2 件
+（APNG duration の u32 域・EXIF 反転）はいずれも**修正すべき欠陥ではない**ことを
+一次根拠で確認した（§19.4）。
+
+pytest は成果物あり **713 passed / 1 skipped**、成果物なし **543 passed / 171
+skipped**（どちらも**合計 714 で整合** — `--collect-only` も両モード 714 を実測）。
+`src/` 前端ソース・出荷バイナリ 10 本・`web/` バンドル（再生成差分は
+`web/version.yaml` の `build_time` のみ → 規程どおり復元、`manager.js` は md5 同一を
+実測）・Rust ソース・ワークフロー 7 本・dependabot 設定は無変更。
+
+### 19.1 実装修正（機能バグ）
+
+1. **実行時依存の仕様比較が PEP 440 とズレていた（`~=` と `==X.Y.*`）** —
+   `py/utils.py::_spec_satisfied`。`is_installed()` は ComfyUI 起動時に
+   「インストール済み分布が要件を満たすか」を判定し、満たさなければ
+   `pip_install()` で是正する唯一の経路（同関数の RANGE ENFORCEMENT 注記が記録する
+   設計）。手書きのサブセット実装は `packaging` を参照実装に 240 case 差分実測した
+   結果、2 演算子が標準と食い違っていた:
+
+   | 指定                 | 実測（修正前） | PEP 440        | 実害                                                                                                                                                                             |
+   | -------------------- | -------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | `2.0` vs `~=1.4`     | 満たす         | **満たさない** | 互換リリース演算子が素の `>=` として実装されており、除外すべき次 major を受理。範囲外分布が「インストール済み」と判定され `pip_install` が走らず、**下限指定が名目化**する       |
+   | `2.3.0` vs `~=2.2.0` | 満たす         | **満たさない** | 同上（minor 域）                                                                                                                                                                 |
+   | `1.4.2` vs `==1.4.*` | 満たさない     | **満たす**     | プリフィクス一致が完全一致で比較され、**適合しているインストール済み版が「未導入」に見える** → `is_installed` の BUG FIX 注記が記録する「毎起動で pip が再実行される」回帰と同型 |
+
+   修正は 2 演算子の意味を PEP 440 どおりにしたこと（`~=X.Y[.Z]` =
+   `>=X.Y[.Z]` かつ `==<最後を除く全段落>.*`、`==`/`!=` の末尾 `.*` はプリフィクス
+   一致、`~=X` はリリース接頭辞を指示しないので成立不能、`==*` は全一致）。
+   **現行の requirements.txt / pyproject は `~=` もワイルドカードも一切使わない**
+   ため、本修正は今日の出荷挙動を 1 バイトも変えない（= 誤修正リスク実質ゼロ）まま、
+   将来の指定変更が静かに効かなくなる穴を塞ぐ。修正後は**同一マトリクス 240 case
+   で不一致 0**（参照側が無効指定として拒否する `==*` / `~=2` は防御的分支で扱い、
+   それ以外で不一致 0）を実測。
+
+2. **撤回クレート ゲートが空の index レコードで無言 passing していた（fail-open）** —
+   `scripts/check_yanked_crates.py::yanked_versions`。3 つ目の答え
+   （「読めたが version レコードが 0 件」）が `cache[name] = {}` →
+   `if not table: continue` に落ち、**problems へ一切記録されない**ため、
+   切断・空の 200 応答がそのクレートの全ピンを**警告すら出さずに**検査せず
+   `PASSED — no yanked pins` を出力していた。ゲートの設計思想（「検査できなかった」
+   と「撤回済み」は別の答えであり、後者だけが赤くなる）に対する実穴。
+   空レコードを problems へ記録する 1 行の追加で「警告付き PASS」へ是正
+   （ネットワーク断で Security を赤くしない方針は維持）。
+   `test_an_unreachable_index_warns_but_does_not_block` は**ファイル自体が無い**
+   フィクスチャ（reader が raise する）なので原理的に見えない穴だった。
+
+### 19.2 テスト網の穴（実測 SURVIVED → CAUGHT、新規 10 テスト + 作り直し 1 本）
+
+| 変異（実測 SURVIVED）                                                                                                                | 充填                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `_resolve_local_preview` の containment を `startswith(real_base + os.sep)` → `startswith(real_base)`（**区切り文字 1 文字**の緩和） | `test_resolve_local_preview_refuses_a_sibling_sharing_the_root_prefix`（tests/test_http.py）— 既存のトラバーサル 3 本と symlink 1 本は全て `..` で**十分遠く**へ抜けるため接頭辞自体が切れ、区切り文字の緩和を誰も見ていなかった。型ルート名の**接頭辞を共有する兄弟ディレクトリ**（`checkpoints-secret`）が 2 者を分ける唯一の形で、緩和すると私有ファイルがプレビュー・スロットに入り公開プレビュー経路で取り出せる。`get_full_path` / `read_model_preview` と同一の分離アンカー形を鏡像で固定 |
+| 歩行脚の `canvas = image.size` を `(h, w)` へ（`w, h` は正しいまま）                                                                 | `test_animation_pixels_keep_the_source_orientation`（tests/test_webp.py）— `test_animation_output_dimensions_come_from_the_canvas` は docstring で「rotated preview を弾く」と**名指ししている**のに、フィクスチャが**単色**のため回転を検出できない（単色ブロックを転置 canvas へ resize しても同じ単色）。実測: 宣言サイズは `(32, 11)` のまま、**画素だけ回転**して全スイート緑。水平勾配フィクスチャへ差し替え、左右半分の平均 R 差で固定（実測 実 +113.9 / 転置 −26.2、閾値 60）            |
+| `decode_json` の LookupError フォールバックを utf-8 → latin-1                                                                        | `test_decode_json_degrades_an_unknown_codec_to_utf8_not_a_latin1_fallback`（tests/test_http.py）— 既存の unknown-codec 検証は**ASCII 本文のみ**で、どの 1 バイトフォールバックとも区別できない。docstring が公約する「unknown codec は UTF-8 へ退避」が non-ASCII 本文で初めて観測可能になり、初回実測で CAUGHT                                                                                                                                                                                  |
+| `fetch_bytes_capped` の `return body or None` → `return body`                                                                        | `test_fetch_bytes_capped_reports_an_empty_body_as_none`（tests/test_http.py）— 呼び出し側 `search.py` は `if body is None: raise web.HTTPNotFound()`。本文 0 バイトの 200 が「空のアバター」として**キャッシュされ恒久的に 200 で配信**される退化で、既存テストは全て非空本文                                                                                                                                                                                                                    |
+| `MsBackend.ensure_repo` の `visibility="private" if private else "public"` を `"public"` 固定                                        | `test_ms_backend_creates_a_private_repo_only_when_asked`（tests/test_upload.py、private 両値を parametrize）— 他の全 ModelScope テストが `ensure_repo` をスタブで置き換えるため**実物を呼ぶテストが 1 本も無く**、チェックボックスが無視されて**公開リポジトリにモデルが上がる**（push 時点で CDN が保持するため後追い非可能）変異が全緑で生存。存在チェックと呼び出し戻り値（`created` フラグの素）も同時に固定                                                                                 |
+| ci.yml の `verify-no-native` の `python-version` を 3.13 へ                                                                          | `test_ci_degraded_job_pins_the_same_toolchain_as_verify` を**作り直し**（tests/test_native_workflow_contract.py）— docstring は「Same interpreter … as `verify`」と公約するのに、本体は**ファイル全体の `re.search` 初出**（= `verify` の値）しか読んでおらず、degraded 側を何へ動かしても緑（**40 passed を実測**）。ジョブ単位で読むよう変更                                                                                                                                                   |
+| 同 job の action SHA を別コミットへ（setup-python / checkout / setup-uv の 3 変異）                                                  | 同上 — 「全 ref が 40 進 40 字」だけでは**同じ action の別 SHA**を通すため、action 名単位で ref の一致を比較するよう変更（3 変異とも CAUGHT を実測）                                                                                                                                                                                                                                                                                                                                             |
+| 空 index レコードの problems 記録（§19.1-2 の修正）除去                                                                              | `test_an_empty_index_record_is_a_warning_never_a_silent_pass`（tests/test_yanked_crate_gate.py）— 「読めるが 0 件」のフィクスチャは**ファイルが存在する**ため既存の不通テストでは見えない                                                                                                                                                                                                                                                                                                        |
+| `parse_lock` のテーブルヘッダ flush 除去                                                                                             | `test_parse_lock_ends_a_package_at_a_table_header`（同）— Cargo.lock v4 は依存をインライン配列で書くため**コミット済み 2 本はこの枝を通らない**（完全性テストでは原理的に見えない）。docstring が名指しする `[metadata]` / `[package.dependencies]` の意味を、ヘッダ本体に `name =` が来る合成 lock で固定（除去すると実クレートが消え**幽霊ピンを検査**する）                                                                                                                                   |
+
+### 19.3 記述の実測訂正（実コード不変のところ）
+
+- **`scripts/check_yanked_crates.py` の `ATTEMPTS` 注記** — 「three attempts
+  **with a short pause**」とあったが、`_fetch_index` に**sleep は無い**（即時 3 連打）。
+  値と挙動は無変更のまま注記だけを事実に揃え、「移送失敗は警告にしか降格しないため
+  間隔より実行時間の上界が重要」という実際の理由を明記した。
+
+### 19.4 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+**疑って実測し、欠陥でないと分かったもの（本次の新規）:**
+
+- **APNG duration が PyO3 の `Vec<u32>` 域を超える疑い** — §13.1 が loop 回数に
+  施した u16 クランプの**duration 版**があるはずだと疑い実測した。
+  **fcTL の delay_num / delay_den は共に 2 バイト**（APNG 仕様）で、Pillow の
+  リーダも `i16(s, 20)` / `i16(s, 22)`（Pillow 12.3.0 実査）→ 上限は
+  65535 × 1000 = 65,535,000 ms で **u32（4,294,967,295）に余裕で収まる**。
+  GIF は u16 × 10 ms、WebP ANMF は 24 bit。**越える経路が存在しない**ため
+  クランプは不要（追加すれば誤修正）。なお Pillow の duration は **float**
+  （`delay_num / delay_den * 1000`）で、現行の `int(...)` は切り捨て
+  （実測 `[33.33]×3 → [33, 33, 33]`）。仕様どおりの丸めであり挙動変更はしない。
+- **プレビュー保存側が EXIF orientation を適用しない** — 保存経路
+  （`_encode_preview_webp_native`）は `ImageOps.exif_transpose` を呼ばないため、
+  orientation 付き JPEG はブラウザ表示と違う向きで保存され得る。
+  しかし `git log -S exif_transpose --all -- py/` は**ヒット 0**、
+  `grep -rn exif py/*.py` の実体は**配信側**（`py/information.py`）のみで、
+  zenwebp 導入前の PIL 経路も同じく適用していなかった（= **既存挙動の parity**）。
+  配信側は §16.5 が「保存側の刷新の範囲外・native `webp_encode` に exif 引数が
+  無く API 拡張なしには移せない」と記録済み。保存側-only で変えると
+  **保存と配信で向きが食い違う**という新規の非対称を生むため今回も触らない。
+- **`resolve_file_content_type` が素の major type を返す**（§18.3 既記録）—
+  本次も独立に同一結論。フル MIME へ直すと `_write_preview_content` が素の
+  `"video"` を受理する形になり、§12.5 の「AVI/WMV/FLV の magic は拡張しない」
+  判断を再導入する。
+
+**等価・到達不能・調整定数と判定して追ピンしない（実測 SURVIVED）:**
+
+- `frame.info.get("duration", _DEFAULT_FRAME_DURATION_MS)` の既定を 0 へ
+  — 直後の `raw_duration or _DEFAULT_FRAME_DURATION_MS` が 0 を握るため**等価**。
+- `_resolve_local_preview` の `len(parts) < 5` → `< 4` — 4 要素 URL は
+  `"/".join([])` = `""` → 解決先が型ルート自身になり `isfile` が False を返す
+  （§13.6 の等価変異 U12 と同型）。
+- `save_model_previews` の `strict` raise 除去（§16.5）・`report_progress` の
+  0.4 s スロットル除去・`boundary` の 0 側除去・`phase_changed` 除去（§16.5）・
+  `needs_hash` 接続詞除去・`all_skipped` の件数 guard 除去（§18.6）・
+  `decode_json` の `.strip()` 除去（§16.5）・`fetch_preview` の `or ""` 除去
+  （§13.6 H2）・`first_url` の preflight URL 除去（§13.6 P10）・
+  `_sha256_of_file` の `core_if_enabled()` → `core()`（アップロード時点で
+  `load()` は完了済みで両者同一）・`ATTEMPTS` 3 → 1（調整定数、§13.6 同断）。
+- **`append_related_assets` の `readme_done` フラグと `path_in_repo` 重複検査は
+  互いに冗長**（本次の新規判定）— `get_model_all_descriptions` は
+  **モデルと同じ basename の .md を最大 1 本**しか返さない
+  （`file_basename == basename` の等値フィルタ）ため 2 本目の README.md は
+  生まれない。逆に重複検査だけを消しても `readme_done` が同一 repo 名を
+  作らない。§17.4 の「論理的冗長な重複条件」と同一判定で、両方とも残す。
+
+**PEP 440 の既知の限界（§19.1-1 の修正でも残す）:**
+
+- **インストール済み側に pre-release / dev 接尾辞が付いた場合の順序** —
+  `1.5.2rc1` は数値段落へ還元される（`(1, 5, 2, 1)`）ため `1.5.2` より**上**に
+  並ぶ（PEP 440 では下）。完全な比較関数が必要で、`packaging` は
+  「インストールが走る前」の起動経路では保証されない依存。部分実装は
+  **新たな不一致を生む**ことを実測で確認した（`_version_tuple` をリリース段落のみに
+  絞ると `==1.5.2` が `1.5.2rc1` に**一致してしまい**、これも PEP 440 違反）。
+  現行のどの要件も pre-release を持たないため、**docstring に限界を明記し、
+  限界そのものをテストで固定**した（将来直すべき時にこのテストが赤くなる）。
+
+### 19.5 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7/§11.6/§12.6/§13.8/§14.7/§17.5 の結論を
+再確認し、§18.7 の 1 件追加は本次も維持）。本次の変更は
+`py/utils.py`・`scripts/check_yanked_crates.py`・`tests/`×6・`Agent/*` のみで、
+**ワークフロー 7 本・dependabot 5 エントリ・トリガー・permissions は無変更**。
+dev push は既存の `push: branches: [main, dev]` で CI / native / Security が
+自動起動する（§18.5-2 で追加された `verify-no-native` も ci.yml 内なので同様に
+自動受信）。
+
+- **action ピン 12 ref（11 ピン）を GitHub API で本日再検証 → 12/12 一致**
+  （checkout `3d3c42e`=v7.0.1 / setup-node `8fccf15`=v7.2.0 /
+  setup-python `6d4fd22`=v7.1.0 / upload-artifact `cf430e0`=v7.0.2 /
+  download-artifact `9000827`=v8.0.2 / pnpm-action `73e4699`=v6.1.1 /
+  setup-uv `36300ba`=v10.4.2 / rust-cache `d1527c8`=v2.9.3 /
+  gitleaks `e0c47f4`=v3.0.0 / zizmor-action `1b4550e`=v0.9.2 /
+  osv-scanner `32d3cd4`=v2.7.1（再利用ワークフローの 2 ref は同一ピン））。
+  annotated tag は peel して照合。**floating は `dtolnay/rust-toolchain@stable` /
+  `@nightly` のみ**（`.github/zizmor.yml` の方針どおり、実測でも 2 ref）。
+  本サンドボックスでは `api.github.com` の `/git/objects/<sha>` 経路が 404 に
+  なるため、`/git/refs/tags/<tag>` + `/git/tags/<sha>` で peel して照合した
+  （`/commits/<sha>` と `/tags` は到達する）。
+- **zizmor / actionlint は本次も再走査していない**（ワークフロー 1 行も
+  変更していないため行スコープ ignore の再ポイント不要、zizmor の
+  指摘対象が構造的に不変）。**CI ピンと同一版の取得は本次サンドボックスでは
+  未実施**（§18.7 の実測値 16 ignored / 52 suppressed がそのまま有効）。
+- **`delete_branch_on_merge = true` の扱いは引き続きユーザー専任**（§8.7 —
+  §17 が実測で裏付けたとおり、`dev` を PR の head に使う限り dev→main マージ毎に
+  `dev` が消える。off を推奨、本次も変更しない）。
+
+**環境の注意（次回セッション向け・本次の実測）**: (a) システム python は
+**3.13.5** で CI は **3.12**（本次の全実測は 3.13.5 の仮想環境、
+`uv venv` + `uv pip install`。CI と同一構成の 3.12 venv は本次未作成）。
+(b) ミラー index を指す `UV_INDEX_URL` / `PIP_INDEX_URL` が既定で入っているため
+**`uv sync` / `uv lock` は `uv.lock` を汚す**（§12.5/§13.8 再確認）—
+本次は `uv pip install` 経路のみを使い `uv.lock` は無変更を実測。
+(c) **`api.github.com` の `/git/objects/<sha>` が 404**（上記）。
+(d) Rust は rustup で **stable 1.100.1**（CI の native-test と同一版）を新規導入、
+Node は公式 tarball（npmmirror の `binaries/node` ミラー）で **26.10.0**。
+
+### 19.6 残件（次ターンの実走確認対象）
+
+- 本次 push での `ci.yml`（`verify` + **`verify-no-native`**）/ `native.yml` /
+  `security.yml` の緑。特に:
+  - **`verify-no-native`** — 本次の新規テスト 10 本のうち 1 本
+    （`test_animation_pixels_keep_the_source_orientation`）は
+    `_require_native()` で skip するため、実測どおり
+    **543 passed / 171 skipped**（合計 714）で緑か。
+  - **Windows integration 3 セル** — 本次の新規テストはパス等値比較を
+    使わない（`join_path` 経由・名前集合・コンテナバイト・画素値のみ）。
+    兄弟ディレクトリ検査は `tmp_path` 配下で OS 非依存。
+  - **`native-test`** — Rust は無変更なので 208 + 4 / 5 のまま。
+  - **Security の `crate-yanks`** — §19.1-2 の修正後、実 index に対して
+    ローカルで `scanned 170 pinned crates / PASSED / exit 0` を実測済み。
+- 成果物あり **713 passed / 1 skipped**・成果物なし **543 passed / 171 skipped**
+  の CI 実走での再確認（本次のローカル実測は §19 冒頭）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
+- Dependabot の次回 run（月曜 04:00 UTC）が zenwebp 0.5.0 / jiter 0.19.0 /
+  pyo3 0.30.1 / blake3 1.8.9 / yaml-rust2 0.13.2 を提案するか（§16.7 から継承。
+  提案は正常、マージはユーザー判断。`/native` と fuzz の 2 entry が揃って動くこと
+  を lock 等値テストが強制する）。
