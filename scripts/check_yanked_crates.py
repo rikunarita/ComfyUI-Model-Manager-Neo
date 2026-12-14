@@ -73,8 +73,10 @@ DEFAULT_LOCKS = (
 
 INDEX_BASE = "https://index.crates.io"
 USER_AGENT = "ComfyUI-Model-Manager-Neo/check-yanked-crates"
-#: crates.io's sparse index is a static CDN; three attempts with a short pause
-#: absorb a transient 5xx without turning a network blip into a red gate.
+#: crates.io's sparse index is a static CDN; three attempts absorb a transient
+#: 5xx without turning a network blip into a red gate. The retries are
+#: immediate on purpose — this gate only ever downgrades a transport failure to
+#: a warning, so keeping the step short matters more than spacing the attempts.
 ATTEMPTS = 3
 TIMEOUT = 30.0
 
@@ -174,7 +176,16 @@ def yanked_versions(
                 problems.append(f"{name}: index payload is not JSON ({e})")
                 cache[name] = {}
                 continue
-            cache[name] = {str(r.get("vers")): bool(r.get("yanked", False)) for r in records}
+            table = {str(r.get("vers")): bool(r.get("yanked", False)) for r in records}
+            if not table:
+                # A payload that parses but lists NO version is a truncated or
+                # empty response, not "this crate has no versions". Left silent
+                # it is a fail-open: `if not table: continue` below would drop
+                # every pin of this crate without a word, and the gate would
+                # report a clean bill of health for crates it never checked.
+                # "could not check" is a warning, and a warning is honest.
+                problems.append(f"{name}: index payload carries no version records")
+            cache[name] = table
         table = cache[name]
         if not table:
             continue  # already recorded as a problem

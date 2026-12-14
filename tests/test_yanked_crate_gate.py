@@ -292,3 +292,72 @@ def test_the_gate_is_wired_into_the_security_workflow():
     # installs nothing
     assert job.get("permissions") == {"contents": "read"}, job.get("permissions")
     assert job.get("timeout-minutes"), "the job must bound its runtime"
+
+
+def test_an_empty_index_record_is_a_warning_never_a_silent_pass(tmp_path, capsys):
+    """A record that parses but lists NO version is "could not check", not "clean".
+
+    The index reader distinguishes three answers: a definitive ``yanked: true``
+    (block), an unreachable index (warn), and — implicitly — a payload that
+    parses to zero records. That third case used to fall through
+    ``cache[name] = {...}`` into ``if not table: continue`` with NO problem
+    recorded, so a truncated or empty 200 response made the gate skip every pin
+    of that crate and still print ``PASSED — no yanked pins``: a fail-open in a
+    gate whose whole job is to not miss a withdrawal.
+
+    ``test_an_unreachable_index_warns_but_does_not_block`` cannot see it — that
+    fixture has no file at all, so the reader raises. Here the file exists and
+    is readable, it just carries no records.
+    """
+    lock = tmp_path / "Cargo.lock"
+    lock.write_text(
+        '[[package]]\nname = "serde"\nversion = "1.0.229"\n'
+        'source = "registry+https://github.com/rust-lang/crates.io-index"\n',
+        encoding="utf-8",
+    )
+    index = tmp_path / "index"
+    record = index / _gate.sparse_path("serde")
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("", encoding="utf-8")  # 200 OK, zero records
+
+    assert _run(tmp_path, [lock], index) == 0, "an unreadable record is a warning, not a failure"
+    captured = capsys.readouterr()
+    assert "could not fully check serde" in captured.err, captured.err
+    assert "PASSED with warnings" in captured.out, captured.out
+    assert "PASSED — no yanked pins" not in captured.out, "a crate that was never checked must not read as clean"
+
+
+def test_parse_lock_ends_a_package_at_a_table_header():
+    """A table header closes the current package block, so a ``name``/``version``
+    line below it can never be attributed to that block.
+
+    The parser's docstring names ``[metadata]`` / ``[package.dependencies]`` as
+    exactly the headers that end a block, and the completeness test above cannot
+    see the rule: Cargo.lock v4 writes dependencies inline, so neither committed
+    lock contains such a header and deleting the flush kept the whole suite
+    green. The lock below is therefore SYNTHETIC — it is the shape the documented
+    rule exists for (a header whose body carries ``name =``/``version =`` lines).
+    Without the flush, ``aaa``'s block swallows the header's body: the real crate
+    disappears from the scan surface and a phantom ``not-a-crate 1.1.1`` is
+    checked against the index instead — a gate that silently verifies the wrong
+    pin while still reporting a clean bill of health.
+    """
+    lock = """
+version = 4
+
+[[package]]
+name = "aaa"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "zzz"
+version = "2.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[package.metadata]
+name = "not-a-crate"
+"""
+    assert _gate.parse_lock(lock) == [("aaa", "1.1.1"), ("zzz", "2.2.2")], (
+        "the header's body must not be attributed to the package block above it"
+    )
