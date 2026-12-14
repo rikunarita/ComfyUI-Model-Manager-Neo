@@ -88,7 +88,7 @@ yaml-rust2 = "0.13.0"
 # (0.1.x, single author, pulls tokio into the shipped binary, pins
 # debouncer-full a generation back). Versions
 # re-verified against the crates.io API on 2026-09-27 (max_stable_version).
-notify = "8.2.0"
+notify = "9.0.0"
 notify-debouncer-full = "0.7.0"
 
 # preview WebP codec: zenwebp は純 Rust の
