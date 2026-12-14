@@ -859,7 +859,24 @@ async def test_fetch_preview_passes_through_a_generic_content_type(hub_factory):
 async def test_save_model_preview_falls_back_to_url_content_type_when_missing(model_lib, monkeypatch):
     """When the fetch reports NO content-type (a real CDN can omit it; aiohttp's
     test server cannot), save_model_preview falls back to
-    `resolve_file_content_type(url)` exactly as the pre-aiohttp migration requests path did."""
+    `resolve_file_content_type(url)` exactly as the pre-aiohttp migration requests path did.
+
+    TWO contracts are pinned here, because the naive version of this test was
+    measured to be soft (removing the fallback entirely survived it):
+
+    1. the outcome is driven by the MAGIC BYTES + the URL extension, not by the
+       fallback. `resolve_file_content_type` returns the bare MAJOR type
+       ("image" / "video" — py/information.py compares it with `== "video"`),
+       while `_write_preview_content` keys off a full MIME type
+       (`startswith("video/")`), so the fallback value can never flip `kind`.
+       A WebP body behind a `.mp4` URL therefore still re-encodes to `m.webp`;
+       were the fallback ever made effective, this case would store the WebP
+       bytes as `m.mp4`. That is the discriminating assertion.
+    2. the fallback still runs, and its only remaining observable effect is the
+       wording of the FileTypeError / decode error (``content_type or
+       'unknown'``): an undecodable body behind a `.gif` URL reports "image",
+       not "unknown".
+    """
     _skip_without_native()
     import os
 
@@ -875,9 +892,36 @@ async def test_save_model_preview_falls_back_to_url_content_type_when_missing(mo
         return webp, ""  # server sent no content-type
 
     monkeypatch.setattr(http_client, "fetch_preview", fake_fetch)
+
+    # contract 1: magic bytes decide — the .mp4 URL does NOT make this a video
     await utils.save_model_preview(model_path, "https://cdn.example.com/img/p.webp")
-    # the URL-sniff fallback (or the WebP magic bytes) still re-encode to .webp
     assert os.path.isfile(os.path.join(checkpoints, "m.webp"))
+    assert not os.path.exists(os.path.join(checkpoints, "m.mp4"))
+
+    async def fake_fetch_video_url(url, *, headers=None, timeout=None):
+        return webp, ""
+
+    monkeypatch.setattr(http_client, "fetch_preview", fake_fetch_video_url)
+    await utils.save_model_preview(model_path, "https://cdn.example.com/clip/p.mp4")
+    assert os.path.isfile(os.path.join(checkpoints, "m.webp")), "the WebP magic must win over the .mp4 URL"
+    assert not os.path.exists(os.path.join(checkpoints, "m.mp4")), (
+        "the URL-content-type fallback must not flip `kind` (resolve_file_content_type "
+        "returns a bare major type, _write_preview_content wants a full MIME type)"
+    )
+
+    # contract 2: the fallback is still called and reaches the error wording
+    async def fake_fetch_undecodable(url, *, headers=None, timeout=None):
+        return b"not an image at all", ""
+
+    monkeypatch.setattr(http_client, "fetch_preview", fake_fetch_undecodable)
+    with pytest.raises(RuntimeError, match="FileTypeError: expected image or video") as exc:
+        await utils.save_model_preview(model_path, "https://cdn.example.com/img/broken.gif")
+    assert "got image" in str(exc.value), f"the .gif URL's major type must reach the wording: {exc.value}"
+    assert "unknown" not in str(exc.value), "the fallback was skipped (the wording would say 'unknown')"
+    # an extension mimetypes cannot resolve keeps the "unknown" wording
+    with pytest.raises(RuntimeError, match="FileTypeError: expected image or video") as exc2:
+        await utils.save_model_preview(model_path, "https://cdn.example.com/img/broken.zzz")
+    assert "got unknown" in str(exc2.value), exc2.value
 
 
 @pytest.mark.asyncio
@@ -1752,3 +1796,264 @@ def test_every_hub_call_site_uses_its_documented_timeout_budget():
     # `total` is None everywhere: the requests parity contract (no overall
     # deadline — a slow-but-steady transfer is never aborted)
     assert all(b[2] is None for b in budgets.values()), budgets
+
+
+# ---------------------------------------------------------------------------
+# second-pass mutation gaps (measured SURVIVED on the current tip)
+# ---------------------------------------------------------------------------
+
+
+def test_preview_extension_priority_keeps_videos_before_images_within_a_slot():
+    """Within ONE gallery slot a video outranks an image (the documented
+    "videos first, then images" priority of ``PREVIEW_EXTENSIONS``).
+
+    Complementary to `test_gallery_listing_order_is_slot_major_not_extension_major`,
+    which pins the SLOT-major order end to end through `get_model_all_previews`;
+    this pins the extension order INSIDE a slot, which that fixture (one
+    extension per slot) cannot see — reversing `PREVIEW_EXTENSIONS` kept the
+    whole suite green.
+
+    ``get_model_preview_name`` returns the FIRST hit of
+    ``preview_candidates``, so the order decides a model's card preview
+    whenever a slot holds both — which happens whenever a model that used to
+    have a video preview is re-saved with an image one (the download-completion
+    writer ``save_model_previews`` does not clear the slot first; only the
+    editor writer does). Reversing the order silently swaps the card preview.
+    """
+    utils = import_ext("utils")
+    names = set(utils.PREVIEW_EXTENSIONS)
+    assert names == {".webm", ".mp4", ".webp", ".png", ".jpg", ".jpeg", ".gif", ".bmp"}
+    assert utils.PREVIEW_EXTENSIONS.index(".webm") < utils.PREVIEW_EXTENSIONS.index(".webp")
+    assert utils.PREVIEW_EXTENSIONS.index(".mp4") < utils.PREVIEW_EXTENSIONS.index(".png")
+    candidates = utils.preview_candidates("m")
+    # slot 0 comes first, and inside it videos before images
+    assert candidates[0] == "m.webm"
+    assert candidates.index("m.webp") > candidates.index("m.webm")
+    # the primary slot precedes every later slot (the listing-order contract)
+    assert candidates.index("m.webp") < candidates.index("m.preview.webp")
+    assert candidates.index("m.preview.webp") < candidates.index("m.preview2.webp")
+    # THE discriminating assertion: the slot suffix is the OUTER loop, so even
+    # the LAST extension of slot 0 precedes the FIRST extension of slot 1.
+    # The documented historic defect was exactly this inversion ("the old
+    # extension-major order listed e.g. `m.preview2.mp4` BEFORE the primary
+    # `m.webp`, so any gallery holding a video kept re-sorting the primary away
+    # from slot 1 on every rescan"). An extension-major rebuild of the same
+    # list keeps every assertion above, so only this one catches it.
+    assert candidates.index("m.bmp") < candidates.index("m.preview.webm"), (
+        "slot 0's last extension must precede slot 1's first (suffix-major order)"
+    )
+    assert candidates.index("m.webp") < candidates.index("m.preview2.mp4")
+
+
+def test_resolve_local_preview_refuses_a_symlink_escape(model_lib):
+    """The containment guard resolves symlinks (``os.path.realpath``), not just
+    lexically normalises (``abspath``).
+
+    ``_resolve_local_preview``'s docstring names the contract: "Same realpath
+    guard the `GET /model-manager/preview/...` route in py/information.py
+    applies". A symlink INSIDE the model folder pointing at a private file
+    outside it satisfies an abspath-only check (the link's own path is under
+    the base) and would then be read into the preview slot and served — the
+    preview source strings are untrusted input (hub page data / POST body).
+    The existing traversal tests only cover literal ``..`` segments, so the
+    measured mutation (realpath -> abspath on one side) survived.
+
+    POSIX-only in practice: Windows symlink creation needs privileges the CI
+    runners do not grant, so the test skips there rather than lying (the same
+    stance as ``test_a_module_symlinked_out_of_the_bin_dir_is_rejected``).
+    """
+    import os
+
+    utils = import_ext("utils")
+    checkpoints = model_lib / "checkpoints"
+    outside = model_lib.parent / "private"
+    outside.mkdir(parents=True, exist_ok=True)
+    secret = outside / "private.png"
+    secret.write_bytes(b"\x89PNG\r\n\x1a\n" + b"secret")
+    link = checkpoints / "ok.webp"
+    try:
+        os.symlink(secret, link)
+    except (OSError, NotImplementedError, AttributeError):
+        pytest.skip("symlinks are unavailable on this host")
+
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/ok.webp") is None, (
+        "a symlink escaping the model folder must not be readable through the preview slot"
+    )
+    # a real file inside the folder still resolves (the guard is not a blanket refusal)
+    real = checkpoints / "real.webp"
+    real.write_bytes(_webp_bytes())
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/real.webp") == utils.join_path(
+        str(checkpoints), "real.webp"
+    )
+
+
+def test_resolve_local_preview_requires_an_existing_file(model_lib):
+    """The guard answers None for a path that does not exist, so the caller
+    takes its "not one of ours" branch instead of opening the path.
+
+    Without the ``os.path.isfile`` gate the caller's ``open(local, "rb")``
+    raises ``FileNotFoundError`` and the tolerant download path reports a
+    traceback-shaped warning instead of the documented "Ignoring invalid
+    preview URL" skip; the editor path reports "Invalid file" mechanics it
+    never meant to. Measured SURVIVED before this pin.
+    """
+    utils = import_ext("utils")
+    (model_lib / "checkpoints" / "here.webp").write_bytes(_webp_bytes())
+    missing = utils._resolve_local_preview("/model-manager/preview/checkpoints/0/missing.webp")
+    assert missing is None, "a non-existent preview path must not be handed back"
+    # a directory is not a preview either (the containment check passes for it)
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/") is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_preview_sources_skips_null_slots_but_keeps_the_gallery(model_lib, hub_factory):
+    """The reachable shape of the null slot: a gallery of
+    ``[None, "", <good url>]`` resolves to exactly the good entry.
+
+    ``resolve_preview_sources`` must skip None/"" (they are not sources), and
+    must NOT turn them into failures — otherwise an editor save carrying a
+    null slot fails the whole gallery with "Failed to resolve preview entries".
+    """
+    utils = import_ext("utils")
+    hub = await hub_factory({"GET /ok.webp": (200, _webp_bytes(), {"Content-Type": "image/webp"})})
+    staged, failures = await utils.resolve_preview_sources([None, "", f"{hub.base}/ok.webp"])
+    assert failures == [], failures
+    assert len(staged) == 1, "only the real source is staged"
+    assert staged[0][0] == f"{hub.base}/ok.webp"
+    assert staged[0][2] == _webp_bytes()
+
+
+@pytest.mark.asyncio
+async def test_fetch_status_json_returns_a_payload_for_200_only(hub_factory):
+    """`fetch_status_json` mirrors the call sites that branched on
+    ``r.status_code != 200``: ANY status other than exactly 200 answers
+    ``(status, None)`` without raising.
+
+    Relaxing the gate to ``>= 400`` makes a 204 (no body) or a 3xx (an HTML
+    redirect page) fall into ``decode_json`` and escape as ``HttpJsonError`` —
+    the one thing this helper's contract forbids ("WITHOUT raising on a non-2xx
+    status"). Measured SURVIVED: the existing pin only covers 404 and 200.
+    """
+    http_client = import_ext("http_client")
+    hub = await hub_factory(
+        {
+            "GET /no-content": (204, b""),
+            "GET /redirect": (301, b"<html>moved</html>"),
+            "GET /teapot": (418, b"not a json body"),
+        }
+    )
+    for path, expected in (("/no-content", 204), ("/redirect", 301), ("/teapot", 418)):
+        status, payload = await http_client.fetch_status_json(f"{hub.base}{path}")
+        assert status == expected, path
+        assert payload is None, f"{path} must not be decoded as JSON"
+
+
+@pytest.mark.asyncio
+async def test_the_shared_session_is_closed_on_app_cleanup(prompt_server):
+    """`install_cleanup_hook` must really register on the ComfyUI app.
+
+    An aiohttp session that outlives its loop logs "Unclosed client session"
+    and leaks the connector's sockets; the hook is the only thing that closes
+    it on shutdown (``__init__.py`` calls it next to the watcher hooks). The
+    registration is a two-line side effect nothing else observes, so the
+    measured mutation (replacing ``app.on_cleanup.append`` with ``pass``)
+    survived every existing test until this pin. The stub PromptServer carries
+    no ``app`` attribute, so the test attaches a minimal one — which also
+    covers the "unexpected server object must not break startup" branch.
+    """
+    http_client = import_ext("http_client")
+
+    # branch 1: no `app` on the server object -> install silently, never raises
+    http_client.install_cleanup_hook()
+
+    class _App:
+        def __init__(self) -> None:
+            self.on_cleanup: list = []
+
+    app = _App()
+    prompt_server.app = app
+    http_client.install_cleanup_hook()
+    assert len(app.on_cleanup) == 1, "the cleanup hook must be registered exactly once"
+
+    # and the registered callback really closes the shared session
+    await http_client.get_session()
+    session = http_client._session  # type: ignore[attr-defined]
+    assert session is not None and not session.closed
+    await app.on_cleanup[0](app)
+    assert http_client._session is None  # type: ignore[attr-defined]
+    assert session.closed
+
+
+def test_write_resolved_previews_clears_a_slot_whose_kind_changed(model_lib):
+    """The old-set removal runs on EVERY editor write, not only when the
+    gallery shrinks.
+
+    ``_write_preview_content`` picks the extension from the CONTENT (videos keep
+    their container, images become WebP), so a same-size gallery whose slot
+    changed kind leaves the previous container behind: slot 0 written as
+    ``m.webm`` and then re-saved as an image produces ``m.webp`` WHILE ``m.webm``
+    is still on disk. ``preview_candidates`` orders videos before images, so the
+    STALE ``m.webm`` becomes the model's primary preview — the user replaced a
+    video preview with an image and the card keeps playing the old video.
+    Measured SURVIVED by a "remove only when the gallery shrinks" mutation,
+    which the shrink test cannot see (it always writes fewer entries).
+    """
+    _skip_without_native()
+    import os
+
+    utils = import_ext("utils")
+    checkpoints = str(model_lib / "checkpoints")
+    model_path = os.path.join(checkpoints, "m.safetensors")
+    with open(model_path, "wb") as f:
+        f.write(b"x")
+
+    video = b"\x1aE\xdf\xa3\x00\x00\x00\x00\x00\x00\x00\x00"  # EBML: _sniff_kind -> video
+    # 1) slot 0 is a video, slot 1 an image
+    assert (
+        utils.write_resolved_previews(
+            model_path, [("clip.webm", "video/webm", video), ("a.webp", "image/webp", _webp_bytes())]
+        )
+        == 2
+    )
+    assert os.path.isfile(os.path.join(checkpoints, "m.webm"))
+    assert os.path.isfile(os.path.join(checkpoints, "m.preview.webp"))
+
+    # 2) the SAME two slots re-saved, slot 0 now an image
+    assert (
+        utils.write_resolved_previews(
+            model_path,
+            [("a.webp", "image/webp", _webp_bytes((9, 1, 1))), ("b.webp", "image/webp", _webp_bytes((1, 9, 1)))],
+        )
+        == 2
+    )
+    assert not os.path.exists(os.path.join(checkpoints, "m.webm")), (
+        "a slot whose kind changed must not leave the old container behind"
+    )
+    assert os.path.isfile(os.path.join(checkpoints, "m.webp"))
+    # the primary preview is the new image, not the stale video
+    assert utils.get_model_preview_name(model_path) == "m.webp"
+
+
+def test_resolve_local_preview_reads_a_sub_directory_preview(model_lib):
+    """A preview URL may name a file BELOW the type root (a model in a
+    sub-folder), and the guard rejoins every remaining path segment:
+    `"/".join(parts[4:])`, not `parts[4]`.
+
+    Taking only `parts[4]` survived every existing test because all of them use
+    a flat file name — and it turns a sub-folder preview into a read of the
+    DIRECTORY (which `isfile` then rejects), so a legitimate sub-folder
+    preview silently loses its round-trip read and falls through to the HTTP
+    branch that a relative URL cannot satisfy.
+    """
+    import os
+
+    utils = import_ext("utils")
+    sub = model_lib / "checkpoints" / "sub" / "deeper"
+    sub.mkdir(parents=True)
+    (sub / "x.webp").write_bytes(_webp_bytes())
+
+    resolved = utils._resolve_local_preview("/model-manager/preview/checkpoints/0/sub/deeper/x.webp")
+    assert resolved == utils.join_path(str(model_lib / "checkpoints"), "sub/deeper/x.webp")
+    assert os.path.isfile(resolved)
+    # a query string is stripped before the split, as always
+    assert utils._resolve_local_preview("/model-manager/preview/checkpoints/0/sub/deeper/x.webp?v=2") == resolved

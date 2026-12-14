@@ -1217,3 +1217,142 @@ async def test_a_batch_that_both_deduped_and_oid_skipped_is_skipped_but_not_dedu
     assert complete[0]["deduplicated"] is False, (
         "a batch that mixes a preflight dedup with a hub-side oid skip has no content-level proof for every file"
     )
+
+
+@pytest.mark.asyncio
+async def test_start_hub_upload_sizes_the_task_by_bytes_not_by_file_count(tmp_path, monkeypatch):
+    """`_start_hub_upload`'s `total_size` is the SUM OF FILE SIZES, and it is
+    the denominator of every progress percentage the dialog renders. Replacing
+    it with `len(files)` survived every existing test because they pass
+    `total_size` to `run_hub_upload` directly and never enter `_start_hub_upload`
+    — so the progress bar's denominator was unpinned end to end.
+    """
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    class _Pool:
+        def __init__(self) -> None:
+            self.submitted: list = []
+
+        def submit(self, coro, task_id):
+            self.submitted.append((coro, task_id))
+            coro.close()  # never scheduled: the task must not start in-test
+
+    class _Download:
+        download_thread_pool = _Pool()
+
+    download = import_ext("download")
+    monkeypatch.setattr(download, "get_model_download", lambda: _Download())
+
+    small = tmp_path / "a.safetensors"
+    small.write_bytes(b"a" * 100)
+    big = tmp_path / "b.safetensors"
+    big.write_bytes(b"b" * 90_000)
+    files = [
+        {"local_path": str(small), "path_in_repo": "a.safetensors"},
+        {"local_path": str(big), "path_in_repo": "b.safetensors"},
+    ]
+    backend = upload_hf.HubUploadBackend()
+    task_id = await upload_hf._start_hub_upload({}, "tok", files, "owner/repo", "models", False, backend)
+
+    prepare = [d for ev, d in sent if ev == "update_hf_upload_progress"]
+    assert prepare, "the initial 0% event must be sent"
+    assert prepare[0]["totalSize"] == 100 + 90_000, prepare[0]
+    assert prepare[0]["progress"] == 0.0
+    assert prepare[0]["phase"] == upload_hf.PHASE_PREPARE
+    assert upload_hf.HF_UPLOAD_TASKS[task_id]["fileCount"] == 2
+
+
+def test_forget_task_bounds_the_bookkeeping_table():
+    """`_forget_task` drops finished tasks AND evicts the oldest entries once
+    the table passes `HF_UPLOAD_TASKS_LIMIT` — the bound that keeps a
+    long-running ComfyUI session from growing the table without limit. Removing
+    the eviction loop survived every test: the table is module state nothing
+    else inspects, and the limit is far above any test's task count.
+    """
+    upload_hf = import_ext("upload_hf")
+    table = upload_hf.HF_UPLOAD_TASKS
+    saved = dict(table)
+    table.clear()
+    try:
+        limit = upload_hf.HF_UPLOAD_TASKS_LIMIT
+        for i in range(limit + 5):
+            table[f"t{i}"] = {"status": "complete"}
+        upload_hf._forget_task(f"t{limit + 4}")
+        assert len(table) <= limit, f"the table must stay bounded: {len(table)} > {limit}"
+        assert "t0" not in table, "the oldest entry is evicted first"
+        assert f"t{limit - 1}" in table
+        # a missing task id is tolerated (the pop is best effort)
+        upload_hf._forget_task("never-existed")
+        assert len(table) <= limit
+    finally:
+        table.clear()
+        table.update(saved)
+
+
+@pytest.mark.asyncio
+async def test_a_preflight_duplicate_reports_the_upload_phase(tmp_path, monkeypatch):
+    """A preflight duplicate is done with this file, so its progress event
+    reports PHASE_UPLOAD — not the PHASE_HASH the hash stage just left behind.
+    Reporting the hash phase here would leave the dialog saying "hashing" on a
+    file that will never be transferred. The bookkeeping side of the duplicate
+    branch is pinned elsewhere; this pins the event's phase label.
+    """
+    native = _reset_native_loader()
+    if native.core_if_enabled() is None:
+        pytest.skip(f"native core unavailable: {native.reason()}")
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    data = os.urandom(1024 * 1024 + 5)
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(data)
+    sha = hashlib.sha256(data).hexdigest()
+
+    class FakeBackend(upload_hf.HfBackend):
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return _fake_api(sha, len(data))
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def upload_one(self, api, payload, in_repo):  # pragma: no cover - must not run
+            raise AssertionError("a deduped file must never transfer")
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{repo_id}/blob/main/{in_repo}"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-dup-phase",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=len(data),
+        backend=FakeBackend("tok", "owner/repo"),
+    )
+    phases = [d["phase"] for ev, d in sent if ev == "update_hf_upload_progress"]
+    # hash start, hash end, the duplicate branch's own event, the completion event
+    assert phases == [
+        upload_hf.PHASE_HASH,
+        upload_hf.PHASE_HASH,
+        upload_hf.PHASE_UPLOAD,
+        upload_hf.PHASE_UPLOAD,
+    ], f"the duplicate branch must report the upload phase, not the hash phase: {phases}"
