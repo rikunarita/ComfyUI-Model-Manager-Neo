@@ -1,6 +1,6 @@
 //! Optional filesystem watching of the model library.
 //!
-//! `notify` 8.2.0 + `notify-debouncer-full` 0.7.0 **directly** (the
+//! `notify` 9.0.0 + `notify-debouncer-full` 0.8.0 **directly** (the
 //! `extended-notify` wrapper is explicitly NOT used: a 0.1.x
 //! single-author crate that pulls `tokio` into the shipped binary and pins
 //! debouncer-full a generation back).
