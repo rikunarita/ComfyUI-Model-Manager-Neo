@@ -884,3 +884,81 @@ def test_animation_budget_counts_rgba_bytes_and_exact_boundaries(monkeypatch, tm
     with pytest.raises(ValueError, match="animation too large"):
         utils._guard_animation_budget(10, 10, 2)
     monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 1024 * 1024 * 1024)
+
+
+# ---------------------------------------------------------------------------
+# zero-duration animation frames: ONE policy for both legs
+# ---------------------------------------------------------------------------
+def test_animated_webp_zero_duration_frames_use_the_documented_100ms(tmp_path):
+    """BUG FIX regression (zero-duration frames on the native leg).
+
+    A WebP ANMF Frame Duration of 0 means "as fast as possible", and the WebP
+    container spec leaves its interpretation to the implementation: "the
+    interpretation of the Frame Duration of 0 (and often <= 10) is defined by
+    the implementation. Many tools and browsers assign a minimum duration
+    similar to GIF" (doc/webp-container-spec.txt, 'ANMF' Chunk). The GIF/APNG
+    leg already mapped a falsy duration onto the 100 ms browser convention;
+    the animated-WebP leg passed the native decoder's verbatim 0 straight to
+    the muxer, which floors it at **1 ms** — so a legal 0-duration animated
+    WebP preview played at ~1000 fps while the identical GIF preview played at
+    10 fps. Both legs now share `_DEFAULT_FRAME_DURATION_MS`.
+
+    A NONZERO source duration is still preserved verbatim (including the
+    sub-10 ms values a 60 fps+ export legitimately carries): only the
+    implementation-defined 0 is mapped.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    def webp(durations: list[int]) -> bytes:
+        frames = [Image.new("RGB", (20, 16), (i * 40 % 256, 90, 130)) for i in range(len(durations))]
+        buf = io.BytesIO()
+        frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=durations, loop=0)
+        return buf.getvalue()
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    def remux(durations: list[int]) -> list[int]:
+        if out.exists():
+            out.unlink()
+        utils._write_preview_content(str(model), webp(durations), "image/webp", "anim.webp", "")
+        return _webp_anmf_durations(out.read_bytes())
+
+    assert utils._DEFAULT_FRAME_DURATION_MS == 100, "the documented browser/GIF convention"
+    # every frame 0 -> the convention, not the encoder's 1 ms floor
+    assert remux([0, 0, 0]) == [100, 100, 100], "a 0-duration WebP frame must not reach the 1 ms floor"
+    # a mixed animation keeps its real timings and only normalises the zeros
+    assert remux([0, 0, 200]) == [100, 100, 200]
+    # nonzero durations survive EXACTLY, including sub-10 ms ones
+    assert remux([40, 60, 250]) == [40, 60, 250]
+    assert remux([1, 5, 10]) == [1, 5, 10], "only the implementation-defined 0 is remapped"
+
+    # the GIF leg of the SAME pipeline agrees (one policy, not two)
+    gif_frames = [Image.new("RGB", (20, 16), (i * 40 % 256, 90, 130)) for i in range(3)]
+    gif_buf = io.BytesIO()
+    gif_frames[0].save(gif_buf, "GIF", save_all=True, append_images=gif_frames[1:], duration=[0, 0, 0], loop=0)
+    if out.exists():
+        out.unlink()
+    utils._write_preview_content(str(model), gif_buf.getvalue(), "image/gif", "anim.gif", "")
+    assert _webp_anmf_durations(out.read_bytes()) == [100, 100, 100], "both legs share the zero-duration policy"
+
+
+def test_native_encoder_floor_is_1ms_which_is_why_the_mapping_exists(tmp_path):
+    """The Rust muxer floors a 0 duration at 1 ms (`znn-codec/src/webp.rs`:
+    `durations_ms…max(1)`), so the Python layer's mapping is load-bearing:
+    dropping it silently produces 1 ms frames instead of failing loudly. This
+    pins the native half of that junction through the prebuilt core."""
+    native = _require_native()
+    mm = native.core_if_enabled()
+    rgba = bytes([200, 30, 30, 255] * (12 * 10))
+    frames = [rgba, rgba, rgba]
+    out = mm.webp_encode_animation(frames, 12, 10, [0, 0, 0], 0, b"", 80.0, 4, False)
+    assert _webp_anmf_durations(out) == [1, 1, 1], "the muxer floor is 1 ms — see _DEFAULT_FRAME_DURATION_MS"
+    assert _webp_anmf_durations(mm.webp_encode_animation(frames, 12, 10, [0, 7, 250], 0, b"", 80.0, 4, False)) == [
+        1,
+        7,
+        250,
+    ]

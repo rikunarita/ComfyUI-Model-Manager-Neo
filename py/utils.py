@@ -624,6 +624,22 @@ def _resolve_local_preview(url: str) -> str | None:
 _WEBP_QUALITY = 80.0
 _WEBP_METHOD = 4
 
+#: Display duration (ms) of an animation frame whose source duration is 0.
+#:
+#: A zero frame delay means "as fast as possible", NOT "one millisecond". The
+#: WebP container spec leaves it to the implementation — "the interpretation of
+#: the Frame Duration of 0 (and often <= 10) is defined by the implementation.
+#: Many tools and browsers assign a minimum duration similar to GIF"
+#: (doc/webp-container-spec.txt, 'ANMF' Chunk / Frame Duration) — and the
+#: browser/GIF convention that convention names is 100 ms. Passing the 0
+#: through instead lands on the encoder's own 1 ms floor
+#: (`znn-codec/src/webp.rs`: `durations_ms…max(1)`), i.e. a ~1000 fps runaway.
+#:
+#: Both animation legs share this ONE value: the PIL-walked leg (GIF / APNG)
+#: already mapped a falsy duration to it, and the native leg (animated WebP)
+#: now maps it too — see `_encode_preview_webp_native`.
+_DEFAULT_FRAME_DURATION_MS = 100
+
 # ---------------------------------------------------------------------------
 # Animation budget for the frame-materialising legs of the preview encoder.
 #
@@ -699,7 +715,9 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
     when their RGBA expansion exceeds the animation budget
     ([_guard_animation_budget] — the mirror of the native canvas/memory caps),
     and the PIL leg re-checks every frame it walks, because a multi-frame
-    source is not required to keep one canvas.
+    source is not required to keep one canvas. Both legs also map a zero
+    source frame duration onto [_DEFAULT_FRAME_DURATION_MS] (the browser/GIF
+    convention — the encoder's own floor would be a 1 ms runaway).
     Raises on any failure — the caller wraps it in the historical
     "Unsupported or corrupt preview image" RuntimeError (the prebuilt
     distribution: the PIL re-encode fallback is gone with MM_NATIVE).
@@ -723,6 +741,15 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
                 # Animated WebP: decode natively so the per-frame durations
                 # survive (PIL leaves WebP frame durations unset).
                 frames, w, h, durations, loop, icc = mm.webp_decode_animation(content)
+                # BUG FIX (zero-duration frames, native leg): zenwebp reports the
+                # source ANMF Frame Duration verbatim, and a legal 0 ("as fast as
+                # possible") reached the muxer's 1 ms floor — the same runaway the
+                # PIL leg below already maps onto the 100 ms browser convention.
+                # A 0-duration animated WebP preview therefore played at ~1000 fps
+                # while the identical GIF preview played at 10 fps. Both legs now
+                # share ONE policy (_DEFAULT_FRAME_DURATION_MS); a NONZERO source
+                # duration is always preserved verbatim.
+                durations = [int(d) or _DEFAULT_FRAME_DURATION_MS for d in durations]
             else:
                 # Animated GIF (or other multi-frame non-WebP): PIL walks the
                 # frames, applying disposal, and reports each frame's duration.
@@ -739,15 +766,17 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
                     # a 13000x13000 sibling passed the guard as (4, 4, 2) and
                     # still materialised 169 Mpx = 676 MB of RGBA, peak RSS
                     # 2,466 MB for a 507 MB input). PIL's own decompression-bomb
-                    # check only ERRORS above 2 * MAX_IMAGE_PIXELS (357 Mpx) and
-                    # merely WARNS above 89 Mpx, so it is no substitute for the
+                    # check only ERRORS above 2 * MAX_IMAGE_PIXELS (178,956,970
+                    # px = 179 Mpx) and merely WARNS above MAX_IMAGE_PIXELS
+                    # (89,478,485 px = 89.5 Mpx), so it is no substitute for the
                     # 64 Mpx mirror of webp.rs `MAX_PIXELS`. `frame.size` comes
                     # from the IFD, so the refusal still happens before a single
                     # pixel of that frame is decoded. Homogeneous sources (GIF,
                     # APNG — PIL composites both onto one canvas) are unaffected:
                     # every frame already equals the pre-flight canvas.
                     _guard_animation_budget(frame.size[0], frame.size[1], 1)
-                    durations.append(int(frame.info.get("duration", 100) or 100))
+                    raw_duration = int(frame.info.get("duration", _DEFAULT_FRAME_DURATION_MS))
+                    durations.append(raw_duration or _DEFAULT_FRAME_DURATION_MS)
                     frame_img = frame.convert("RGBA")
                     if frame_img.size != canvas:
                         frame_img = frame_img.resize(canvas)
