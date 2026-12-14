@@ -870,7 +870,9 @@ GIL/自由執行緒兩種建置下（x86_64 與 Windows ARM64 雙方）import ab
 **安全關卡**與上述檢查並行，由 `Security` 工作流程承載：**CodeQL**
 （default setup、extended 查詢套件 —— TypeScript/Vue、Python、Rust 以及
 Actions 設定本身）、**OSV-Scanner**（全部四個相依面；PR 以新引入的漏洞
-攔截）、**Gitleaks**（與 GitHub 自帶 push protection 並行的全歷史金鑰
+攔截）、**撤回 crate 關卡**（把兩份已提交的 `Cargo.lock` 與 crates.io
+sparse index 對照 —— yank 不屬於 advisory，OSV-Scanner 看不到它）、
+**Gitleaks**（與 GitHub 自帶 push protection 並行的全歷史金鑰
 掃描）與 **zizmor**（工作流程加固）；所有接受的風險都附有書面理由 ——
 詳見 [`SECURITY.md`](SECURITY.md)。
 

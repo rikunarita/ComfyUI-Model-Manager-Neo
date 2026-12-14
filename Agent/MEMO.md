@@ -1272,3 +1272,255 @@ dev push は既存トリガーで CI / native / Security が自動起動する�
 - **注記**: 8d7aba6c（dev）と 3806d18（main）は同一変更（serde_json 1.0.157 + 同一
   checksum）であり、PR #147（dev→main）へ取り込まれても本記録（§15）は main 側の手順書として
   残る。将来の再発防止は §8.5 とあわせて osv-full ゲートが担う。
+
+## 16. ツールチェーン系統 第 3 厳密精査（2026-12-14・dev tip `9b4e592` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（アップロード preflight ハッシュの
+native 化／Node 26 化／Ruff 更新／uv 導入（開発・CI 層限定）／mypy 設定の pyproject
+統合／設定ファイル全面見直し／zenwebp によるプレビュー WebP 刷新／`py/utils.py` の
+requests 残りの aiohttp 化）を、§11–§14 の修正をすべて含む現行ツリーで第 3 パスとして
+再精査した。前セッション（§14）以降の差分 — `39cfbf6`（置換ロールバック・
+サイドカー競合ガード・ミラー HTTP スコープ・latest リビジョン固定）と
+dependabot の 17 件（native: notify 9.0.0 / notify-debouncer-full 0.8.0 / sha2 0.11.3 /
+crc32fast 1.5.6 / ignore 0.4.35、py: numpy 2.5.5 / pyyaml 6.0.4 / huggingface-hub 2.6.0 /
+modelscope-hub 0.7.3 / pytest 9.2.0、actions: setup-node 7.2.0 / zizmor-action 0.9.2 /
+setup-uv 10.4.2、npm development 17 件）— も精査対象に含めた。
+
+**変異プローブ 95 件**でテスト網の捕捉力を実測し、生存 44 件のうち**実穴 22 件を
+9 本の新規テスト＋3 本の既存テスト拡張で充填**（すべて CAUGHT を再実測）。残る
+生存は等価変異・調整定数・本段階の範囲外として §16.5 に記録。新規テスト 28 本
+（632 → **660 passed**）。実装修正 1 件（§16.1）、依存・設定の実測修正 3 件
+（§16.2）、恒久ゲート新設 1 件（§16.6）。`src/` 前端ソース・出荷バイナリ 10 本・
+`web/` バンドル（再生成差分は `build_time` のみ → 規程どおり復元）・Rust ソースは
+無変更。
+
+### 16.1 実装修正（機能バグ）
+
+1. **アニメ予算の 1 フレーム上限が「フレームごとに寸法が違う」入力で素通りしていた**
+   — `py/utils.py::_encode_preview_webp_native`。§12.2 が新設した
+   `_guard_animation_budget()` は `Image.open` の**先頭フレームの canvas と
+   フレーム数だけ**を見る（「1 バイトも物化せずに拒否できる」ことが設計意図）。
+   ところがマルチフレーム入力は**必ずしも 1 つの canvas を保たない** —
+   **マルチページ TIFF は IFD ごとに ImageWidth/ImageLength を持つ**ため、
+   `image.size` はページ 0 の情報でしかなく、後続の大きいページは予算を素通りする
+   （GIF・APNG は PIL が 1 つの canvas へ合成するため同型にならない — 実測:
+   10×10 + 4×30 の APNG は 2 フレームとも 10×30 で返る）。
+   **一次実測**（Pillow 13.0.0・本サンドボックス）: 4×4 + 13000×13000
+   （= 169 Mpx）の 2 ページ TIFF で `_guard_animation_budget` が呼ばれた引数は
+   **`(4, 4, 2)` の 1 回だけ**、実際に PIL が歩いたフレーム寸法は
+   `[(4, 4), (13000, 13000)]`、**ピーク RSS 2,466 MB**（入力 507 MB の 4.9 倍）。
+   PIL 自身の decompression bomb 検査は代替にならない — `MAX_IMAGE_PIXELS`
+   （89,478,485 px）超は **warning のみ**、`raise` はその 2 倍
+   （357,913,940 px）超で、webp.rs `MAX_PIXELS` の鏡像である 64 Mpx を
+   **5.6 倍**も通り過ぎてから初めて止まる。169 Mpx 自体は warning すら
+   `Image.open` 時点ではなく `load_prepare` 時点で、しかも非致命。
+   **修正**: PIL が歩くループ内で `_guard_animation_budget(frame.size[0], frame.size[1], 1)`
+   を 1 フレームごとに呼ぶ（`frame.size` は IFD 由来で、`convert()` の**前**に
+   読めるため、やはり 1 ピールドも物化せずに拒否できる）。先頭チェックは
+   そのまま残す — 同一 canvas の正当なプレビュー（GIF/APNG）は全フレームが
+   先頭寸法と等しいため**挙動完全不変**で、意味が変わるのは「大きすぎる後続
+   ページ」だけ。`n_frames=1` の呼び出しでは 64 Mpx × 4 B = 256 MB < 1 GiB なので
+   総量側分岐は構造的に発火せず、実質 1 フレーム上限のチェックになる
+   （docstring に明記）。**到達経路**: `_write_preview_content` は content-type が
+   `image/*` なら魔数を見ずに画像脚へ回すので、`image/tiff` を返すハブ/CDN、
+   および**エディタへ多ページ TIFF をドラッグ＆ドロップ**した
+   multipart アップロード（ブラウザが content-type を付ける）で到達する。
+   回帰テストは予算定数を縮小して実 TIFF で両半分（拒否＋ファイル非生成／
+   寸法の違うだけ の正当な多ページ TIFF は従来どおりエンコード）を固定。
+
+### 16.2 依存・設定の実測修正（crates.io sparse index 一次照合）
+
+crates.io REST API は本サンドボックスから **403**（User-Agent 有無に無関係に
+拒否）のため、**cargo 自身と同じ crates.io sparse index
+（`https://index.crates.io/<path>`）**を一次資料として全 crate を照合した
+（path 規則は実測: `1/<n>` / `2/<n>` / `3/<1文字>/<n>` / `<2文字>/<2文字>/<n>`、
+`index.crates.io/3/l/log`・`/se/rd/serde`・`/no/ti/notify-debouncer-full` は
+すべて 200、`/3/se/sem` は 404 = 3 文字規則は「先頭 1 文字」）。
+
+2. **コミット済み Cargo.lock 2 本が撤回（yanked）済み serde 1.0.229 を
+   ピンしていた** — `serde` / `serde_core` / `serde_derive` の **1.0.229 は
+   2026-12-08 に crates.io から撤回**された（serde-rs/serde#3088: serde と
+   serde_derive の rust-version 不一致。**セキュリティ欠陥ではない**。
+   同日公開の **1.0.230** が後継で、rust-version 1.71）。dev tip `9b4e592`
+   （2026-12-14）の時点で `native/Cargo.lock` と
+   `native/crates/znn-codec/fuzz/Cargo.lock` の**両方**が 1.0.229 を保持し、
+   `native/Cargo.toml` の宣言 floor も 1.0.229 だった。
+   **既存ゲートが一切捕捉できない理由（実測で確認）**:
+   - `osv-scanner`（Security/osv-full）は**advisory だけ**を見る。yank は
+     advisory ではないので緑（Security run #330 は実際に success）。
+   - `cargo` は**lock が既に名指ししている yanked 版を受け入れる**ので
+     `cargo check --locked` / `cargo metadata --locked` は緑（本サンドボックスで
+     両方 exit 0 を実測）。
+   - dependabot は置換を提案し得るが、本リポジトリは全 ecosystem に
+     **cooldown 7 日**を課しているため、1.0.230（2026-12-08 22:29Z 公開）は
+     直後の月曜 run（12-15 04:00Z）では**まだ対象外**で、実際に提案されるのは
+     翌週の 12-22 になり得る = 最大 2 週間。
+     実害は advisory 無しでも具体的で、**lock を再生成した瞬間に「テストした
+     ツリー」と違うツリーが解決される**（yanked 版は新規解決から除外される）
+     こと、および `cargo audit` / `cargo deny`（`yanked = "deny"`）が赤くなること。
+     **修正**: 両ワークスペースで `cargo update -p serde --precise 1.0.230`
+     （**lock の 6 行だけ** — version 3 + checksum 3、他 167 クレートは不変と
+     `git diff --stat` で実測）。checksum は sparse index から独立に引いて
+     照合（serde `8437a8b4…`、serde_core `10d1b8f4…`、serde_derive `b0ae7ca7…`）。
+     宣言 floor も `1.0.230` へ（caret 範囲 `^1.0.230` は lock を含むので
+     解決は動かず、`cargo check --workspace --locked` と fuzz の
+     `cargo metadata --locked` が両方 exit 0 のことを実測）。
+3. **`native/Cargo.toml` の zenwebp 版数主張が `native/NOTICE` と矛盾** —
+   Cargo.toml は「2026-09-29 再確認（0.4.5 は yanked・**0.4.4 =
+   max_stable_version**）」のままだった一方、NOTICE は §11.2-5 で **0.4.6** へ
+   訂正済み。sparse index 実測（2026-12-14）では **max_stable = 0.5.0**
+   （0.4.5 の yanked は依然真、lock の解決は 0.4.6）。**0.5.0 は宣言
+   `^0.4.4` の外**なので、Dependabot の提案を待って手当てでは範囲を広げない
+   （出荷 10 バイナリの再ビルドを伴う判断）。Cargo.toml・NOTICE とも
+   「宣言 floor 0.4.4 / lock 0.4.6 / max_stable 0.5.0」の三つを区別して記述。
+4. **その他の crate 宣言の照合結果（変更なし・根拠を Cargo.toml へ記録）** —
+   `rayon 1.12.0` / `thiserror 2.0.21` / `serde_json 1.0.157` / `sha2 0.11.3` /
+   `crc32fast 1.5.6` / `ignore 0.4.35` / `notify 9.0.0` /
+   `notify-debouncer-full 0.8.0` / `tempfile 3.27.0` / `proptest 1.12.0` は
+   max_stable と一致。`blake3 1.8.7` / `yaml-rust2 0.13.0` / `memmap2 0.9.11` /
+   `jiter 0.17.0` / `pyo3 0.29.2` は **floor 宣言**で、caret 範囲が現行
+   max_stable（1.8.9 / 0.13.2 / 0.9.12 / 0.30.1）を既に許す
+   （`jiter 0.19.0` と `zenwebp 0.5.0` は範囲変更が必要 = Dependabot 側）。
+   `bincode 3.0.0` は crates.io 上 `compile_error!` プレースホルダのまま
+   （§Plan 時代からの既知、2.0.1 が実質 latest stable）。
+   Python 側は `uv.lock` の **61 パッケージ全件**を PyPI JSON API で照合し
+   **yanked 0 件**（`comfyui-model-manager-neo` は仮想 root、`torch 2.15.0+cpu`
+   は download.pytorch.org 配布で PyPI に無いので 404 = 想定どおり）。
+
+### 16.3 テスト網の穴（変異実測 SURVIVED → 充填）
+
+95 件キャンペーンで生存した 44 件のうち、**実穴 22 件**を埋めて CAUGHT を再実測。
+
+| 変異                                                                                                                                                   | 充填                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| アニメ budget の `pixels * 4 * n_frames` から `* 4` を消す                                                                                             | `test_animation_budget_counts_rgba_bytes_and_exact_boundaries` — 4 分だけ緩んだ予算は monkeypatch 定数のテストでは**原理的に見えない**                                                                    |
+| 両分岐の `>` ↔ `>=`（境界意味論）                                                                                                                      | 同上 — §12.2 が「native と同一（`>` 拒否・`==` 通過）」と記録しながら未固定だった両境界                                                                                                                   |
+| 先頭フレーム canvas の `w, h = canvas` を `canvas[::-1]` へ                                                                                            | `test_animation_output_dimensions_come_from_the_canvas` — **`w*h*4 == h*w*4` なので長さ検査を全部通り抜け、回転したプレビューが出る**。フレーム数・duration・loop・ICC は固定済みでも寸法は無_PIN_ だった |
+| 歩行中の `resize(canvas)` 除去                                                                                                                         | `test_animation_budget_refuses_an_oversized_sibling_frame` / `test_animation_frame_is_resized_to_the_muxer_canvas` — 多ページ TIFF が `BufferMismatch` で**プレビューごと消える**                         |
+| PIL 脚の `icc = image.info.get("icc_profile")` を `icc = b""` へ                                                                                       | `test_animation_icc_survives_the_pil_walked_leg` — ICC 固定は**アニメ WebP 脚（native decode）だけ**で、GIF/APNG/TIFF 脚は未固定だった                                                                    |
+| §16.1 の 1 フレーム予算（除去／先頭寸法への差し替え）                                                                                                  | `test_animation_budget_refuses_an_oversized_sibling_frame`（除去は CAUGHT。先頭寸法差し替えは `frame.size == image.size` がループ内で成立するため**等価変異**）                                           |
+| `preview_candidates` の suffix-major ↔ extension-major 入れ替え                                                                                        | `test_gallery_listing_order_is_slot_major_not_extension_major` — docstring が「過去の実際の欠陥」と明記する**保存したプライマリ交換が毎回元に戻る**不具合が**無ピン**だった                               |
+| `_sniff_kind` の `head[8:12] == b"WEBP"` 除去                                                                                                          | `test_sniff_kind_recognises_every_documented_magic` へ RIFF/AVI・RIFF/WAVE の否定 2 本 — `_is_webp` 側は §13.4 で固定済み、**魔数側の鏡像が抜けていた**                                                   |
+| `_ProgressFile.read` の転送段 `_on_progress(position, …)` 除去                                                                                         | `test_progress_file_reports_every_read_of_the_transfer_pass` — high-water テストは `reports[0]` しか見ないので**対話ダイアログの進捗が全部消えても緑**                                                    |
+| `HfBackend.upload_one` の `head_sha` 取得／oid 比較／`transferred_bytes` 返却                                                                          | `test_hf_backend_reports_transferred_bytes_and_detects_an_unchanged_commit` — 全結合テストが**自前 backend を注入**していたため実 HF 脚は 1 度も走っていなかった                                          |
+| LFS null-action の `AttributeError` リトライ（`raise` へ）                                                                                             | `test_hf_backend_retries_the_null_lfs_action_once_through_the_path` — 無関係な AttributeError が握り潰されない側も含む                                                                                    |
+| `MsBackend.upload_one` の 2 つの `notify()`・`streams_upload_progress = False`                                                                         | `test_ms_backend_brackets_the_opaque_transfer_with_two_boundaries` — **`py/upload_modelscope.py` は全テストから 1 度も呼ばれていなかった**。progress イベント列の完全一致で固定                           |
+| `deduplicated` の `skipped_count == 0` 連言除去                                                                                                        | `test_a_batch_that_both_deduped_and_oid_skipped_is_skipped_but_not_deduplicated` — §13.4 の混合バッチは「dedup ＋ 実転送」で、2 条件が**一致してしまい**切り分けられなかった                              |
+| 装飾ハッシュ段の `except` 除去（ModelScope）                                                                                                           | `test_a_failed_cosmetic_hash_pass_never_fails_the_upload` — 「PURELY cosmetic = アップロードを失敗させてはならない」が未固定                                                                              |
+| 呼び出し箇所の timeout 差し替え（avatar bytes 10.0 / owner probe 8.0 / README HUB / identify `_LOOKUP_TIMEOUT` / search / information / preview 既定） | `test_every_hub_call_site_uses_its_documented_timeout_budget` — **AST で 12 箇所の呼び出し集合と実効 budget を全集合等値で固定**。定数だけでは呼び出し箇所が黙って別の定数へ移れる                        |
+| `install_cleanup_hook` の `app.on_cleanup.append(...)` 除去                                                                                            | `test_install_cleanup_hook_registers_the_session_close` — 登録・実際の close・`app` 無しの無音 no-op・例外の飲み込みの 4 半分。**`__init__.py` が呼ぶのにテストが 0** だった                              |
+| 撤回 crate ゲート（§16.6）の各決定                                                                                                                     | `tests/test_yanked_crate_gate.py` 14 本（offline fixture）                                                                                                                                                |
+
+### 16.4 記述の同期（実コード不変のところ）
+
+5. **fallow dupes の実測値** — §14.6 が「18 lines（9 行 clone × 2）」と記録した
+   clone は現行 **11 行 × 2 = 「22 lines (0.1%)」**（`DialogHfUpload.vue:336-346`
+   と `DialogUpload.vue:97-107`）。`39cfbf6` の popover 表面共有以降のドリフトで、
+   `fallow dupes` は exit 0 の informational（ERROR レベルは
+   unused-exports / unused-files / unresolved-imports のみ）なのでゲートは緑のまま。
+   **§14.6 の原文はそのまま**残し（その時点の実測）、現値は本节と
+   verification §14 に記録する（§13.10 の「過去記録は改変しない」方針どおり）。
+6. **dependency-cruiser の実測** — 141 modules / 431 dependencies
+   （verification §13 の記録は 140 / 427。同上の理由で原文保持・現値を新記録へ）。
+7. **`native/Cargo.toml` の crate 表** — §16.2 の照合結果（照合日・照合手段・
+   floor と max_stable の区別・Dependabot 待ちの理由）をコメントへ記録。
+
+### 16.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+- **`save_model_previews(strict=…)` の `strict` は実呼び出し側が 1 件も True を
+  渡さない**（本番呼び出しは `py/download.py:546` の 1 箇所のみ）。`strict` は
+  `855965b` がエディタの更新 PUT 経路のために作り、その経路は aiohttp 化で
+  `resolve_preview_sources` + `write_resolved_previews` へ置き換わって消えた。
+  **§12.5 の「未使用 `platform` 引数は触らない」と同じ判断**で署名はそのまま
+  （変異「strict 時の raise 除去」が生存するのはこのためで、実害ゼロ）。
+- **`MsBackend.upload_one` の `return None, False` を
+  `return payload.transferred_bytes, False` へ** — opaque ハブは 1 パスしか読まないので
+  `transferred_bytes` は常に 0、`if transferred:` で両方 falsy = **等価変異**。
+- **`_ProgressFile` の `read()` 内 `_guard` 的 `boundary = sent_bytes in (0, file_total)`
+  から `0` 側を消す** — 0 バイト報告は常に phase 変化と同時（hash → upload）なので
+  `phase_changed` が既に通す = **等価変異**。
+- **`decode_json` の `(charset or "").strip()` から `.strip()` を消す** — 空白入り
+  charset は `LookupError` → 既定の utf-8 へ落ち、結果が同一 = **等価変異**。
+- **`close_session` の `session.closed` 検査除去** — aiohttp の `close()` は冪等。
+  **`get_session()` のループ変化時 close 除去**も、本番ではループが変わらない
+  （§13.6 の既記録）ため到達しない。
+- **`_sniff_kind` の `status != 200` → `>= 400`** — 3xx は `fetch_status_json` が
+  `(status, None)` を返し `payload or {}` の `id` が無くて continue = **等価変異**。
+- **調整定数** — `report_progress` の 0.4 s スロットル、`_CONNECTION_LIMIT`、
+  `ttl_dns_cache`（§13.6 の H4/H10 と同じ判断。値を固定するテストは将来の
+  正当な調整を縛る）。
+- **`py/information.py` のプレビュー配信側**（`_encode_preview` の PIL WebP
+  エンコード、`_PREVIEW_ENCODE_CACHE` の key/上限、ETag 304、realpath ガード）—
+  変異 4 件が生存したが、**本段階（保存側のプレビュー WebP 刷新）の範囲外**。
+  配信側は 1024 px への thumbnail と EXIF を運んでおり、native
+  `webp_encode(rgba, w, h, icc, …)` には exif 引数が無いので**API 拡張なしには
+  移せない**（プレビュー WebP 刷新の範囲宣言は
+  「`_write_preview_content` の image 分岐」で、配信ルートは含まない）。
+  実バグは確認できなかったため本次は触らない。
+- **`fetch_preview` の body 無上限・`_resolve_local_preview` の負インデックス受理・
+  `_sniff_kind` の AVI/WMV/FLV 未対応・`uv lock` のミラー環境誤報・data: URI の
+  表示アーティファクト** — §12.5/§13.6/§14.6 の既記録どおり。本次も独立に同一
+  結論（**修正しない**）。
+
+### 16.6 GitHub Actions のセッティング
+
+- **新設 1 件: `Security` ワークフローの `crate-yanks` ジョブ**（§16.2-2 の欠陥
+  クラスを恒久封鎖）。`scripts/check_yanked_crates.py`（標準ライブラリのみ・
+  依存インストール無し）が**コミット済み Cargo.lock 2 本**を crates.io sparse
+  index と照合する。**失敗ポリシーは意図的に非対称**: 確定した
+  `yanked: true`（または index から消えた版）は **blocking（exit 1）**、
+  index 不通は **warning のみ（exit 0）** — ネットワーク断で Security が赤く
+  なるゲートは「狼の子」になり無効化されるため（ci.yml の `uv audit`
+  observation slot と同じ設計判断）。トリガーは Security の既存
+  （dev/main push・PR・月曜 03:00 UTC・dispatch）をそのまま使い、
+  **yank の翌 run で必ず赤くなる**。
+  **恒久テスト 14 本**（`tests/test_yanked_crate_gate.py`、全て offline fixture）:
+  sparse path 規則・lock parser（path メンバー除外と**実 lock 2 本の全件一致**）・
+  決定表 4 分岐（確定 yank は exit 1／clean は 0／不通は warning のみ 0／
+  スキャン対象 lock の欠落は**空振り green を許さない** exit 1）・
+  デフォルト走査面が 2 本both であること・security.yml への結線
+  （`continue-on-error` 無し・最小 permissions・timeout 有り）、そして
+  **ネットワーク無しで効く永久ピン**「コミット済み lock 2 本は
+  serde/serde_core/serde_derive **1.0.229** を名指ししてはならない」と
+  「`native/Cargo.toml` の宣言 floor が撤回版であってはならない」。
+- **それ以外の変更なし**: ワークフロー 7 本のトリガー・ジョブ構成・permissions・
+  dependabot 5 エントリは不変（dev push は既存トリガーで CI / native / Security が
+  自動起動）。**action ピン 11 本**（`uses:` 12 行・osv-scanner は 2 行で 1 ピン）
+  の SHA↔タグ対応を GitHub API で全件再検証 → **11/11 一致**
+  （checkout 3d3c42e=v7.0.1 / setup-node 8fccf15=v7.2.0 / setup-python 6d4fd22=v7.1.0 /
+  upload-artifact cf430e0=v7.0.2 / download-artifact 9000827=v8.0.2 /
+  pnpm-action 73e4699=v6.1.1 / setup-uv 36300ba=v10.4.2 / rust-cache d1527c8=v2.9.3 /
+  gitleaks e0c47f4=v3.0.0 / zizmor-action 1b4550e=v0.9.2 /
+  osv-scanner 32d3cd4=v2.7.1 — 再利用ワークフローは `contents` API で
+  当該 SHA にファイルが存在することも確認）。floating は
+  `dtolnay/rust-toolchain@nightly` のみ（zizmor.yml の方針どおり）。
+- **zizmor 1.31.1（CI ピン）`--offline .github`**: **No findings
+  （16 ignored / 51 suppressed）**。baseline（§14.7 の 50）からの +1 は
+  `info[anonymous-definition]`（job に `name:` が無い）で、**リポジトリ全 7
+  ワークフロー 22 ジョブが `name:` を持たない既存様式**と同じもの
+  （`--pedantic` で kinds を内訳照合: before 2 informational → after 3、
+  他の kind は全て同数）。新ジョブの permissions 行には
+  `undocumented-permissions` を増やさないようコメントを付けた。
+  **actionlint 1.7.7**: 既知の `windows-11-vs2026-arm` ラベル未収録 **5 件**のみ
+  （新規 0）。
+- **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 — dev→main マージ毎に
+  dev が自動削除される。off を推奨。本次も変更しない）。
+
+### 16.7 残件（次ターンの実走確認対象）
+
+- 本次 push での `ci.yml` / `native.yml` / `security.yml` 緑。特に
+  **security.yml の新ジョブ `crate-yanks`**（index 到達・exit 0・summary 出力）と
+  **Windows integration 3 セル**（新規テストの跨プラットフォーム性 — TIFF
+  fixture は Pillow の libtiff 依存だが `features.check("libtiff")` は全
+  対象 Pillow wheel で真、パス等値比較は使っていない）。
+- `native.yml` の **serde 1.0.230 による 10 バイナリ再ビルド**。dev では
+  publish しないので、出荷バイナリ内の撤回版除去は **main マージ後の
+  publish-bin** で完了する（§15 と同じ理屈 — lock 更新だけでは
+  コンパイル済み成果物は変わらない）。
+- 撤回ゲートが実際に赤くなるかの**発火実測**は本次で済み（1.0.229 へ
+  巻き戻した lock で exit 1 を確認、復元後 exit 0）。CI 実走での再確認は
+  次ターン。
+- Dependabot の次回 run（月曜 04:00 UTC）が `zenwebp 0.5.0` / `jiter 0.19.0` /
+  `pyo3 0.30.1` / `blake3 1.8.9` / `yaml-rust2 0.13.2` を提案するか
+  （提案は正常。マージはユーザー判断）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。

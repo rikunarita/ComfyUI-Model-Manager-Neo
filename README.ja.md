@@ -971,7 +971,9 @@ abi3t 成果物を 3.15 の GIL/フリースレッド両 build で（x86_64 と 
 **セキュリティゲート**は上記すべてと並んで `Security` ワークフローが
 担当します: **CodeQL**（default setup・extended クエリスイート —
 TypeScript/Vue・Python・Rust、そして GitHub Actions ワークフロー自体）、**OSV-Scanner**
-（4 つの依存面すべて。PR は新規混入の脆弱性でゲート）、**Gitleaks**
+（4 つの依存面すべて。PR は新規混入の脆弱性でゲート）、**撤回クレートゲート**
+（2 本のコミット済み `Cargo.lock` を crates.io sparse index と照合 — yank は
+advisory ではないため OSV-Scanner では見えません）、**Gitleaks**
 （GitHub 自身の push protection と並走する全履歴シークレット走査）、
 **zizmor**（ワークフローのハードニング検査）。accept した検出はすべて理由付きで
 記録されています — 詳細は [`SECURITY.md`](SECURITY.md)。

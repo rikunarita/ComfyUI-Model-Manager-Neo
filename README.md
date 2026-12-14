@@ -1001,8 +1001,10 @@ including free-threaded 3.15t cells — and cross-validates against the official
 **CodeQL** (default setup, extended query suite — TypeScript/Vue, Python,
 Rust and the Actions configuration itself), **OSV-Scanner** (all four
 dependency surfaces; pull requests are gated on newly introduced
-vulnerabilities), **Gitleaks** (full-history secret sweeps beside GitHub's
-own push protection) and **zizmor** (workflow hardening), with every
+vulnerabilities), a **withdrawn-crate gate** (both committed `Cargo.lock`
+files against the crates.io sparse index — a yank is not an advisory, so
+OSV-Scanner cannot see it), **Gitleaks** (full-history secret sweeps beside
+GitHub's own push protection) and **zizmor** (workflow hardening), with every
 accepted finding recorded with its reason — see
 [`SECURITY.md`](SECURITY.md).
 

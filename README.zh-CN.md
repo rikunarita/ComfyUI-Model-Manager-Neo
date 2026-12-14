@@ -870,7 +870,9 @@ GIL/自由线程两种构建下（x86_64 与 Windows ARM64 双方）import abi3t
 **安全关卡**与上述检查并行，由 `Security` 工作流承载：**CodeQL**
 （default setup、extended 查询套件 —— TypeScript/Vue、Python、Rust 以及
 Actions 配置本身）、**OSV-Scanner**（全部四个依赖面；PR 以新引入的漏洞
-拦截）、**Gitleaks**（与 GitHub 自带 push protection 并行的全历史密钥
+拦截）、**撤回 crate 关卡**（把两份已提交的 `Cargo.lock` 与 crates.io
+sparse index 对照 —— yank 不属于 advisory，OSV-Scanner 看不到它）、
+**Gitleaks**（与 GitHub 自带 push protection 并行的全历史密钥
 扫描）与 **zizmor**（工作流加固）；所有接受的风险都带有书面理由 ——
 详见 [`SECURITY.md`](SECURITY.md)。
 
