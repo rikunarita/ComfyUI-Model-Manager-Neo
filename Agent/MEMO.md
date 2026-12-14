@@ -2217,6 +2217,18 @@ rustup で **stable 1.100.1**（CI の native-test と同一版）を入れ、
 
 ### 18.8 残件（次ターンの実走確認対象）
 
+**push 実測（2026-12-14・dev tip `91cf019`）**: dev push で
+`CI #643` / `native #559` / `Security #333` が自動起動したことを GitHub API
+で確認（`web-bundle` は main 限定・`fuzz-long` は schedule のため不出発 =
+設計どおり）。**Security #333 は success で完了**。結果の照会は次ターン
+（ユーザー指示どおり）。
+
+**直前 tip `c4ebe80` の native #558 は failure**（本次の push とは無関係な
+先行事象）。失敗 job は **`integration (macos-latest, …, 3.12)` の
+`cancelled` 1 件のみ**で、§12.1/§14.2 が記録する**macOS ランナー容量起因の
+インフラ cancelled**と同型（コード起因ではない）。`native #559` が同じセルで
+cancelled になった場合は同一扱いで再走すること。
+
 - 本次 push での `ci.yml`（**新ジョブ `verify-no-native` を含む**）/
   `native.yml` / `security.yml` 緑。特に:
   - `verify-no-native`: 実測どおり **534 passed / 170 skipped** で緑か
