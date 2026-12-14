@@ -124,6 +124,13 @@ notify-debouncer-full = "0.8.0"
 # max_stable_version = **0.5.0**（0.4.5 は yanked 依然真）。0.5.0 は caret 範囲の
 # 外なので Dependabot の提案待ち — 宣言範囲の手当て変更はしない（出荷 10
 # バイナリの再ビルドを伴う判断のため）。native/NOTICE の版数主張と一致させる。
+# 機械ガード 2 本（この 3 区分の取り違えは実際に 2 回 stale になった:
+# native/NOTICE は 2026-12-09、ここと同じ主張の姉妹箇所は 2026-12-14 に訂正）:
+#   tests/test_distribution.py::test_zenwebp_version_claims_match_the_resolved_lock
+#     — NOTICE の Version 主張 == lock の実解決版、宣言 floor ≤ 実解決版・同 major、
+#       そして「floor = max_stable」を語順どちらでも主張しないこと
+#   tests/test_distribution.py::test_fuzz_lock_matches_the_workspace_lock
+#     — fuzz ワークスペースの専用 lock との全共有クレート一致
 zenwebp = "0.4.4"
 
 # Test / bench support

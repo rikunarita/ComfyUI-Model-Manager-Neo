@@ -603,3 +603,86 @@ def test_no_internal_plan_or_stage_identifiers_survive_in_the_tree():
     # Guard the guard: a scan that silently read nothing proves nothing.
     assert scanned > 200, f"only {scanned} text files scanned - the file list or the skip rules broke"
     assert not offenders, f"internal plan/stage identifiers remain: {offenders}"
+
+
+def test_zenwebp_version_claims_match_the_resolved_lock():
+    """The three places that name a zenwebp version must agree, and each must
+    say WHICH kind of version it is.
+
+    zenwebp ships under three distinct numbers and conflating them is a real,
+    measured defect class, not a nitpick:
+
+    * the DECLARATION FLOOR in ``native/Cargo.toml`` (``zenwebp = "0.4.4"`` —
+      a caret range, so ``>=0.4.4, <0.5.0``);
+    * the RESOLVED version in ``native/Cargo.lock`` (what actually compiles
+      into the shipped binaries and the fuzz gate);
+    * the ``max_stable_version`` crates.io reports (a moving external fact).
+
+    A comment that asserted "0.4.4 = max_stable_version" went stale twice: the
+    ``native/NOTICE`` instance was corrected to 0.4.6 on 2026-12-09, and the
+    ``native/Cargo.toml`` twin of the SAME claim was missed by that sweep and
+    re-verified only on 2026-12-14 (crates.io had moved to 0.5.0 a day after
+    the NOTICE re-verification). This pin compares what is mechanically
+    comparable — NOTICE's claimed version against the lock's resolved version,
+    and the Cargo.toml floor against the lock — so a future bump that updates
+    the lock but not the prose fails here. The external ``max_stable`` is
+    deliberately NOT pinned (it moves without a repository change); the prose
+    only has to stop claiming an equality this test can disprove.
+    """
+    lock = tomllib.load((REPO_ROOT / "native" / "Cargo.lock").open("rb"))
+    resolved = {pkg["name"]: pkg["version"] for pkg in lock.get("package", [])}
+    assert "zenwebp" in resolved, "zenwebp must be in the workspace lock"
+    resolved_version = resolved["zenwebp"]
+
+    # 1. native/NOTICE's "Version:" attribution entry must name the resolved
+    #    version. The entry is a hanging block ("Version:   resolved 0.4.6 in
+    #    Cargo.lock (the workspace declares the 0.4.4 floor; …)"), so the FIRST
+    #    version token of the entry — not of the whole file — is the claim.
+    notice = (REPO_ROOT / "native" / "NOTICE").read_text(encoding="utf-8")
+    lines = notice.splitlines()
+    head = next((n for n, line in enumerate(lines) if re.match(r"^\s*Version:", line)), None)
+    assert head is not None, "native/NOTICE must carry a 'Version:' attribution line"
+    indent = len(lines[head]) - len(lines[head].lstrip())
+    entry = [lines[head]]
+    for line in lines[head + 1 :]:
+        if line.strip() and (len(line) - len(line.lstrip())) > indent:
+            entry.append(line)
+        else:
+            break
+        if len(entry) > 8:  # a runaway continuation would mean a malformed entry
+            break
+    claimed = re.search(r"(\d+\.\d+\.\d+)", " ".join(entry))
+    assert claimed, f"the Version entry names no version: {' '.join(entry)!r}"
+    assert claimed.group(1) == resolved_version, (
+        f"native/NOTICE claims zenwebp {claimed.group(1)} but the lock resolves {resolved_version}"
+    )
+
+    # 2. native/Cargo.toml's declaration floor must be a floor of the lock, not
+    #    a claim about what resolves. caret range: same major, >= floor.
+    cargo = tomllib.load((REPO_ROOT / "native" / "Cargo.toml").open("rb"))
+    declared = cargo["workspace"]["dependencies"]["zenwebp"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", declared), f"unexpected zenwebp declaration {declared!r}"
+    floor = tuple(int(part) for part in declared.split("."))
+    got = tuple(int(part) for part in resolved_version.split("."))
+    assert got[0] == floor[0], "a major-version change needs an explicit declaration edit"
+    assert got >= floor, f"the lock resolves {resolved_version}, below the declared floor {declared}"
+
+    # 3. the Cargo.toml comment must not tie the FLOOR to crates.io's
+    #    max_stable_version in either word order — that equality is exactly
+    #    what went stale twice ("0.4.4 = max_stable_version" and its mirror).
+    raw = (REPO_ROOT / "native" / "Cargo.toml").read_text(encoding="utf-8")
+    head = raw[: raw.index("zenwebp = ")]
+    tail = head[head.rindex("# preview WebP codec") :]
+    #    Two ordered equality shapes, in EITHER word order. A proximity window
+    #    is NOT enough: the correct current comment names the floor and
+    #    max_stable within 80 characters of each other while stating them as
+    #    two different facts, and a window test false-positives on it.
+    stale = re.search(rf"{re.escape(declared)}\s*=\s*max_stable", tail) or re.search(
+        rf"max_stable\w*\s*=\s*\**{re.escape(declared)}\b", tail
+    )
+    assert stale is None, (
+        "the zenwebp comment must state declaration floor / resolved version / "
+        f"crates.io max_stable as THREE separate facts — an equality between "
+        f"'{declared}' and max_stable (in either word order) goes stale on the "
+        "next upstream release"
+    )

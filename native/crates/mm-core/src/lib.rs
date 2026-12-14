@@ -307,8 +307,12 @@ mod mm_core {
     /// `(rgba, width, height, icc_profile)` (`icc_profile` empty when the file
     /// carries no ICCP chunk). The WebP-decode leg of the preview pipeline and
     /// the surface the `webp_decode` `ASan` fuzz target drives (preview WebP). GIL
-    /// released; corrupt / hostile input raises `RuntimeError` (the
-    /// Python caller falls back to the PIL path), never a panic.
+    /// released; corrupt / hostile input raises `RuntimeError`, never a panic —
+    /// `py/utils.py` maps it to the historical "Unsupported or corrupt preview
+    /// image" wording (the download-completion path warns and skips, the editor
+    /// path surfaces it). There is no PIL re-encode fallback to fall back to:
+    /// it was retired together with the `MM_NATIVE` switch, so this decode is
+    /// the SINGLE WebP input path.
     #[pyfunction]
     fn webp_decode(py: Python<'_>, data: &[u8]) -> PyResult<(Vec<u8>, u32, u32, Vec<u8>)> {
         super::webp::webp_decode(py, data)
