@@ -28,6 +28,7 @@ branch tests run everywhere (the degradation test injects the failure).
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import types
 
@@ -805,3 +806,404 @@ def test_progress_file_notify_emits_the_exact_boundaries(tmp_path):
         (0, 6144, upload_hf.PHASE_UPLOAD),
         (6144, 6144, upload_hf.PHASE_UPLOAD),
     ], "notify() must forward the exact boundaries to the progress callback"
+
+
+# ---------------------------------------------------------------------------
+# _ProgressFile: the per-chunk transfer report itself
+# ---------------------------------------------------------------------------
+def test_progress_file_reports_every_read_of_the_transfer_pass(tmp_path):
+    """``read()`` is the ONLY progress source for a streaming hub
+    (``huggingface_hub`` pushes the payload through it), so each read of the
+    transfer pass must report its position. The high-water test above reads the
+    wrapper purely to check ``transferred_bytes`` and asserts only ``reports[0]``
+    — deleting the ``_on_progress`` call kept the whole suite green while the
+    upload dialog lost every intermediate update (a bar stuck at 0 until the
+    completion event). Pins the sequence, not just the first element, and pins
+    that the total is the FILE size on every report."""
+    upload_hf = import_ext("upload_hf")
+    path = tmp_path / "blob.bin"
+    path.write_bytes(bytes(512))
+    reports: list[tuple[int, int, str]] = []
+    payload = upload_hf._ProgressFile(str(path), lambda s, t, p: reports.append((s, t, p)))
+    try:
+        while payload.read(128):
+            pass
+        assert reports == [], "the hashing pass reports nothing"
+        payload.seek(0)
+        assert len(payload.read(128)) == 128
+        assert len(payload.read(256)) == 256
+        assert len(payload.read(128)) == 128
+        assert reports == [
+            (0, 512, upload_hf.PHASE_UPLOAD),  # the transfer announces its start
+            (128, 512, upload_hf.PHASE_UPLOAD),
+            (384, 512, upload_hf.PHASE_UPLOAD),
+            (512, 512, upload_hf.PHASE_UPLOAD),
+        ], f"every read of the transfer pass must report its position, got {reports}"
+    finally:
+        payload.close()
+
+
+# ---------------------------------------------------------------------------
+# HfBackend.upload_one — the real Hugging Face transfer leg
+# ---------------------------------------------------------------------------
+class _HfApiStub:
+    """Minimal ``HfApi`` stand-in for ``HfBackend.upload_one``.
+
+    The read pattern mirrors the real client, because ``_ProgressFile``'s
+    hashing-pass / transfer-pass split depends on it: ``huggingface_hub``'s
+    ``UploadInfo.from_fileobj`` (lfs.py) does ``read(512) -> seek(0) ->
+    sha_fileobj (to EOF) -> tell() -> seek(0)`` for EVERY addition, and the
+    send pass reads the payload again. The wrapper treats the first read after
+    that EOF+rewind as the start of the transfer — so a stub that reads once
+    would model the hub incorrectly and report 0 bytes for a full upload.
+    """
+
+    def __init__(self, head_sha=None, oid=None, raise_on_upload=None):
+        self._head_sha = head_sha
+        self._oid = oid
+        self._raise = raise_on_upload
+        self.uploaded_path = None
+        self.sent_bytes = 0
+
+    def repo_info(self, **_kw):
+        if self._head_sha is None:
+            raise RuntimeError("repo_info unavailable")
+        return types.SimpleNamespace(sha=self._head_sha)
+
+    @staticmethod
+    def _drain(fileobj) -> int:
+        fileobj.seek(0, io.SEEK_SET)
+        total = 0
+        while True:
+            chunk = fileobj.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+        return total
+
+    def upload_file(self, path_or_fileobj, path_in_repo, **_kw):
+        if self._raise is not None and not isinstance(path_or_fileobj, str):
+            raise self._raise
+        if isinstance(path_or_fileobj, str):
+            # the retry path hands over a plain filesystem path
+            with open(path_or_fileobj, "rb") as f:
+                self.sent_bytes = len(f.read())
+        else:
+            path_or_fileobj.read(512)  # UploadInfo sample
+            self._drain(path_or_fileobj)  # the sha256 pass
+            self.sent_bytes = self._drain(path_or_fileobj)  # the send pass
+        self.uploaded_path = path_or_fileobj
+        return types.SimpleNamespace(oid=self._oid)
+
+
+def _payload_for(tmp_path, data: bytes, reports: list | None = None):
+    upload_hf = import_ext("upload_hf")
+    path = tmp_path / "blob.bin"
+    path.write_bytes(data)
+    sink = reports if reports is not None else []
+    return upload_hf._ProgressFile(str(path), lambda s, t, p: sink.append((s, t, p))), len(data)
+
+
+def test_hf_backend_reports_transferred_bytes_and_detects_an_unchanged_commit(tmp_path):
+    """``HfBackend.upload_one`` is the leg that turns the Hub's answer into the
+    two numbers the completion event carries. Nothing exercised it: every
+    junction test injects its own backend, so returning ``None`` instead of
+    ``payload.transferred_bytes`` (the dialog would read 0 bytes for a full
+    upload) and hardcoding ``oid_skipped = False`` (a Hub-side empty commit
+    would be reported as a real transfer) both survived.
+
+    The oid comparison is the whole of the "the hub declined to commit"
+    signal: it must be TRUE only when the head sha was readable AND the result
+    carries an oid AND the two are equal as strings.
+    """
+    upload_hf = import_ext("upload_hf")
+    backend = upload_hf.HfBackend("tok", "owner/repo")
+
+    # a real transfer: the wrapper's high-water count is what travels
+    payload, size = _payload_for(tmp_path, b"neo" * 512)
+    api = _HfApiStub(head_sha="1" * 40, oid="2" * 40)
+    with payload:
+        transferred, skipped = backend.upload_one(api, payload, "m.safetensors")
+    assert transferred == size, "the high-water transfer count must reach the completion event"
+    assert skipped is False, "a moved commit oid is a real transfer"
+    assert api.uploaded_path is payload, "the streaming path passes the file-like wrapper"
+    assert api.sent_bytes == size, "the hub really consumed the payload"
+
+    # the hub kept the commit: same oid before and after
+    payload2, _ = _payload_for(tmp_path, b"neo" * 512)
+    api2 = _HfApiStub(head_sha="3" * 40, oid="3" * 40)
+    with payload2:
+        _transferred2, skipped2 = backend.upload_one(api2, payload2, "m.safetensors")
+    assert skipped2 is True, "an unchanged commit oid is the hub declining to commit"
+
+    # a failing repo_info must degrade to "not skipped", never abort the upload
+    payload3, _ = _payload_for(tmp_path, b"neo" * 512)
+    api3 = _HfApiStub(head_sha=None, oid="4" * 40)
+    with payload3:
+        _t3, skipped3 = backend.upload_one(api3, payload3, "m.safetensors")
+    assert skipped3 is False, "an unreadable head sha cannot prove anything"
+
+    # a result without an oid proves nothing either (the third conjunct)
+    payload4, _ = _payload_for(tmp_path, b"neo" * 512)
+    api4 = _HfApiStub(head_sha="5" * 40, oid=None)
+    with payload4:
+        _t4, skipped4 = backend.upload_one(api4, payload4, "m.safetensors")
+    assert skipped4 is False, "a missing result oid cannot prove anything"
+
+
+def test_hf_backend_retries_the_null_lfs_action_once_through_the_path(tmp_path):
+    """``huggingface_hub``'s LFS batch validation reads
+    ``response.get("actions", {}).get("upload")``, which raises
+    ``'NoneType' object has no attribute 'get'`` when the Hub answers the
+    git-lfs batch request with an explicit ``"actions": null`` — the protocol's
+    way of saying "this object is already in storage". The retry through the
+    plain PATH (the xet route) is the documented workaround, and it is the only
+    place that answers that protocol shape; an unrelated AttributeError must
+    still propagate. Neither half was pinned."""
+    upload_hf = import_ext("upload_hf")
+    backend = upload_hf.HfBackend("tok", "owner/repo")
+
+    null_action = AttributeError("'NoneType' object has no attribute 'get'")
+    payload, size = _payload_for(tmp_path, b"neo" * 512)
+    api = _HfApiStub(head_sha="1" * 40, oid="2" * 40, raise_on_upload=null_action)
+    with payload:
+        transferred, skipped = backend.upload_one(api, payload, "m.safetensors")
+    assert transferred is None and skipped is False, (
+        "the retry answers '(0, False)': the hub already had the object, so no "
+        "byte count and no oid-skip claim are available"
+    )
+    assert api.uploaded_path == payload._file.name, "the retry must pass the plain path, not the wrapper"
+    assert api.sent_bytes == size, "the retried path upload really read the file"
+
+    # an unrelated AttributeError is a real bug and must not be swallowed
+    payload2, _ = _payload_for(tmp_path, b"neo" * 512)
+    other = AttributeError("'UploadFile' object has no attribute 'token'")
+    api2 = _HfApiStub(head_sha="1" * 40, oid="2" * 40, raise_on_upload=other)
+    with payload2, pytest.raises(AttributeError, match="no attribute 'token'"):
+        backend.upload_one(api2, payload2, "m.safetensors")
+
+
+# ---------------------------------------------------------------------------
+# MsBackend — the opaque-hub transfer leg
+# ---------------------------------------------------------------------------
+class _MsApiStub:
+    """``modelscope_hub.HubApi`` stand-in: the hub consumes the payload opaquely,
+    so the stub never reads it (that is exactly why ``MsBackend`` has to report
+    the transfer boundaries by hand)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def upload_file(self, repo_id, repo_type, payload, path_in_repo, **kw):
+        self.calls.append((repo_id, repo_type, payload, path_in_repo, kw.get("commit_message")))
+        return object()
+
+
+@pytest.mark.asyncio
+async def test_ms_backend_brackets_the_opaque_transfer_with_two_boundaries(tmp_path, monkeypatch):
+    """``modelscope_hub`` reads the file-like into bytes BEFORE transferring, so
+    ``_ProgressFile.read`` never sees the transfer pass. ``MsBackend.upload_one``
+    therefore reports the two honest boundaries by hand — "transfer starting"
+    (the bar returns to this file's baseline and the phase flips to Uploading)
+    and "transfer finished". Dropping either one left the whole suite green
+    while the ModelScope dialog froze on the hash pass's 100%.
+
+    Also pins the class-level ``streams_upload_progress = False``: it is what
+    makes the shared pipeline run the explicit cosmetic hash pass and what tells
+    the UI to render the transfer as indeterminate. Flipping it to True keeps
+    every behavioural test green and silently removes BOTH."""
+    upload_hf = import_ext("upload_hf")
+    upload_ms = import_ext("upload_modelscope")
+    utils = import_ext("utils")
+
+    assert upload_ms.MsBackend.streams_upload_progress is False, (
+        "modelscope_hub exposes no per-chunk callback — the pipeline must keep "
+        "the explicit hash pass and the indeterminate transfer bar"
+    )
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+
+    data = b"neo" * 4096
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(data)
+    size = len(data)
+
+    progress: list[tuple] = []  # (phase, uploadedSize) in emission order
+    complete_count = [0]
+
+    async def recording_send_json(event, data_, sid=None):
+        sent.append((event, data_))
+        if event == "update_hf_upload_progress":
+            progress.append((data_["phase"], data_["uploadedSize"]))
+        elif event == "hf_upload_complete":
+            complete_count[0] += 1
+
+    monkeypatch.setattr(utils, "send_json", recording_send_json)
+
+    api = _MsApiStub()
+    backend = upload_ms.MsBackend("tok", "owner/repo")
+    monkeypatch.setattr(backend, "make_api", lambda _token: api)
+    monkeypatch.setattr(backend, "ensure_repo", lambda _api, _repo, _private: False)
+    monkeypatch.setattr(backend, "preflight_remote", lambda *_a: None)
+
+    # the real MsBackend.upload_one, driven through the shared pipeline
+    await upload_hf.run_hub_upload(
+        task_id="t-ms",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=size,
+        backend=backend,
+    )
+
+    assert api.calls, "the hub must actually be called"
+    # The WHOLE ordered event stream. The two notify() boundaries and the
+    # pipeline's own final 100 % event carry identical phase/size payloads, so
+    # only the sequence separates them: dropping the start boundary loses the
+    # leading (upload, 0) and dropping the finish boundary collapses the pair of
+    # (upload, size) events into one.
+    assert progress == [
+        (upload_hf.PHASE_HASH, 0.0),  # the cosmetic hash pass announces itself
+        (upload_hf.PHASE_HASH, float(size)),
+        (upload_hf.PHASE_UPLOAD, 0.0),  # notify(): "transfer starting"
+        (upload_hf.PHASE_UPLOAD, float(size)),  # notify(): "transfer finished"
+        (upload_hf.PHASE_UPLOAD, float(size)),  # the pipeline's final 100 %
+    ], f"unexpected progress sequence: {progress}"
+    assert complete_count[0] == 1
+
+    complete = [d for ev, d in sent if ev == "hf_upload_complete"]
+    assert complete and complete[0]["provider"] == "modelscope"
+    assert complete[0]["transferredBytes"] == 0.0, "the opaque hub reports no byte count"
+    upload_events = [d for ev, d in sent if ev == "update_hf_upload_progress"]
+    assert all(d["chunked"] is False for d in upload_events), (
+        "every event of an opaque transfer must tell the UI to render it as indeterminate"
+    )
+    # the completion link is built from the SAME international endpoint the API
+    # client was constructed with, in ModelScope's own /models/<repo>/files/<path>
+    # web shape (not the Hub's /blob/main/ shape)
+    assert backend.file_url("owner/repo", "models/m.safetensors") == (
+        "https://www.modelscope.ai/models/owner/repo/files/models/m.safetensors"
+    )
+    assert backend.tree_url("owner/repo", "models") == "https://www.modelscope.ai/models/owner/repo/files/models"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cosmetic_hash_pass_never_fails_the_upload(tmp_path, monkeypatch):
+    """The ModelScope progress hash is PURELY cosmetic — it exists so the bar
+    shows real activity for a hub that consumes the payload opaquely. The
+    contract says a failure (no native core, unreadable file) must degrade to a
+    warning and let the transfer run. Removing the ``except`` kept the suite
+    green while turning a missing native core into a failed upload."""
+    upload_hf = import_ext("upload_hf")
+    upload_ms = import_ext("upload_modelscope")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+    monkeypatch.setattr(upload_hf, "_sha256_of_file", lambda _p: (_ for _ in ()).throw(OSError("no native core")))
+
+    warned: list[str] = []
+    monkeypatch.setattr(utils, "print_warning", lambda msg, *_a: warned.append(msg))
+
+    path = tmp_path / "m.safetensors"
+    path.write_bytes(b"neo" * 2048)
+    api = _MsApiStub()
+    backend = upload_ms.MsBackend("tok", "owner/repo")
+    monkeypatch.setattr(backend, "make_api", lambda _token: api)
+    monkeypatch.setattr(backend, "ensure_repo", lambda _api, _repo, _private: False)
+    monkeypatch.setattr(backend, "preflight_remote", lambda *_a: None)
+
+    await upload_hf.run_hub_upload(
+        task_id="t-ms-hashfail",
+        token="tok",
+        files=[{"local_path": str(path), "path_in_repo": "m.safetensors"}],
+        repo_id="owner/repo",
+        path_in_repo="m.safetensors",
+        private=False,
+        total_size=path.stat().st_size,
+        backend=backend,
+    )
+
+    assert api.calls, "a cosmetic hash failure must not stop the transfer"
+    assert any("upload progress hashing skipped" in w for w in warned), warned
+    assert not any(ev == "hf_upload_error" for ev, _ in sent), "the failure must not surface as an upload error"
+    complete = [d for ev, d in sent if ev == "hf_upload_complete"]
+    assert complete, "the upload still completes"
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_both_deduped_and_oid_skipped_is_skipped_but_not_deduplicated(tmp_path, monkeypatch):
+    """``deduplicated`` additionally requires ``skipped_count == 0``: it claims
+    "our OWN preflight proved the bytes already exist". A batch where one file
+    deduped through the preflight and another was oid-skipped by the hub has no
+    such proof for the second file, so reporting it as deduplicated tells the
+    user something we did not observe. The existing mixed-batch test only pairs
+    a dedup with a REAL transfer, where both conditions agree — the
+    dedup+oid-skip pair is the one that separates them."""
+    upload_hf = import_ext("upload_hf")
+    utils = import_ext("utils")
+
+    sent: list[tuple] = []
+
+    async def fake_send_json(event, data, sid=None):
+        sent.append((event, data))
+
+    monkeypatch.setattr(utils, "send_json", fake_send_json)
+    monkeypatch.setattr(upload_hf, "_sha256_of_file", lambda _p: "d" * 64)
+
+    a = tmp_path / "a.safetensors"
+    a.write_bytes(b"aaa" * 1024)
+    b = tmp_path / "b.safetensors"
+    b.write_bytes(b"bbb" * 1024)
+
+    class MixedSkipBackend(upload_hf.HubUploadBackend):
+        provider = "hf"
+        streams_upload_progress = True
+
+        def make_api(self, token):
+            return object()
+
+        def ensure_repo(self, api, repo_id, private):
+            return False
+
+        def preflight_remote(self, api, repo_id, in_repo, file_size):
+            if in_repo == "a.safetensors":
+                return {"needs_hash": True, "remote_sha": "d" * 64, "url": "https://huggingface.co/a"}
+            return None
+
+        def upload_one(self, api, payload, in_repo):
+            return (0, True)  # transferred nothing AND the commit oid did not move
+
+        def file_url(self, repo_id, in_repo):
+            return f"https://huggingface.co/{in_repo}"
+
+    await upload_hf.run_hub_upload(
+        task_id="t-dedup-plus-oids",
+        token="tok",
+        files=[
+            {"local_path": str(a), "path_in_repo": "a.safetensors"},
+            {"local_path": str(b), "path_in_repo": "b.safetensors"},
+        ],
+        repo_id="owner/repo",
+        path_in_repo="models",
+        private=False,
+        total_size=a.stat().st_size + b.stat().st_size,
+        backend=MixedSkipBackend(),
+    )
+    complete = [d for ev, d in sent if ev == "hf_upload_complete"]
+    assert complete and complete[0]["skipped"] is True
+    assert complete[0]["skippedCount"] == 1
+    assert complete[0]["deduplicated"] is False, (
+        "a batch that mixes a preflight dedup with a hub-side oid skip has no content-level proof for every file"
+    )

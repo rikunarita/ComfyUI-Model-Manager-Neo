@@ -1355,6 +1355,13 @@ def test_sniff_kind_recognises_every_documented_magic():
     assert utils._sniff_kind(b"\x1aE\xdf\xa3\x00\x00\x00\x00\x00\x00") == "video"
     assert utils._sniff_kind(b"\x00" * 12) is None
     assert utils._sniff_kind(b"") is None
+    # RIFF is a CONTAINER, not a format: AVI and WAV share the fourcc with WebP.
+    # Matching on `RIFF` alone routes a video/audio payload into the image leg
+    # (PIL + the zenwebp decoder) instead of storing it verbatim as a video —
+    # the same dispatch argument `test_is_webp_requires_the_webp_fourcc` makes
+    # for `_is_webp`, on the other side of the same junction.
+    assert utils._sniff_kind(b"RIFF\x00\x00\x00\x00AVI LIST") is None, "a RIFF/AVI container is not an image"
+    assert utils._sniff_kind(b"RIFF\x00\x00\x00\x00WAVEfmt ") is None, "a RIFF/WAVE container is not an image"
 
 
 @pytest.mark.asyncio
@@ -1514,3 +1521,234 @@ def test_raise_for_status_matches_the_requests_boundaries():
         http_client.raise_for_status(503, "Service Unavailable", "https://hub.example/x")
     assert str(server_err.value) == "503 Server Error: Service Unavailable for url: https://hub.example/x"
     assert server_err.value.response.status_code == 503
+
+
+def test_gallery_listing_order_is_slot_major_not_extension_major(model_lib):
+    """The preview LISTING order is slot-major (`for suffix in _PREVIEW_SUFFIXES:
+    for ext in PREVIEW_EXTENSIONS`), never extension-major.
+
+    This is the order `manager.scan_models` publishes and it has to agree with
+    the positional slot writes of `save_model_previews()` /
+    `write_resolved_previews()`. Extension-major order was a real historical
+    defect (documented on `preview_candidates`): a gallery that mixes a video
+    into a later slot lists `m.preview2.mp4` BEFORE the primary `m.webp`, so the
+    carousel's primary and the "which file is slot 0" answer both flipped on
+    every rescan and a saved primary swap never stuck. Pinning the order needs a
+    MIXED-EXTENSION gallery — every other gallery test here uses one extension,
+    where the two orders coincide.
+    """
+    import os
+
+    utils = import_ext("utils")
+    checkpoints = str(model_lib / "checkpoints")
+
+    # slot 0 = an image, slot 1 = absent, slot 2 = a video. `PREVIEW_EXTENSIONS`
+    # lists ".webm"/".mp4" BEFORE ".webp", so extension-major order puts the
+    # video first; slot-major keeps the primary at the head.
+    files = ["m.webp", "m.preview2.mp4"]
+    for name in files:
+        with open(os.path.join(checkpoints, name), "wb") as f:
+            f.write(b"x")
+
+    listed = utils.get_model_all_previews(os.path.join(checkpoints, "m.safetensors"))
+    assert listed == ["m.webp", "m.preview2.mp4"], (
+        f"the listing must follow slot order, got {listed} — an extension-major order "
+        "re-promotes a later video slot over the primary on every rescan"
+    )
+    assert utils.get_model_preview_name(os.path.join(checkpoints, "m.safetensors")) == "m.webp"
+
+    # and the same order through the pure-name helper the scan uses
+    assert utils.previews_in_names(set(files), "m") == ["m.webp", "m.preview2.mp4"]
+
+
+# ---------------------------------------------------------------------------
+# the shared session's shutdown hook and the per-call-site timeout budgets
+# ---------------------------------------------------------------------------
+class _FakeApp:
+    """Minimal aiohttp ``Application`` stand-in: only ``on_cleanup`` matters."""
+
+    def __init__(self) -> None:
+        self.on_cleanup: list = []
+
+
+class _FakeServer:
+    def __init__(self, app) -> None:
+        self.app = app
+
+
+@pytest.mark.asyncio
+async def test_install_cleanup_hook_registers_the_session_close(monkeypatch):
+    """The extension entry point calls ``http_client.install_cleanup_hook()``
+    so the shared aiohttp session is closed when ComfyUI shuts down — without
+    it the session outlives its loop, leaks the connector's sockets and logs
+    "Unclosed client session". Nothing pinned ANY of it: replacing
+    ``app.on_cleanup.append(_on_cleanup)`` with ``pass`` kept the whole suite
+    green, because no test ever looked at the hook list.
+
+    Pins all four halves of the contract: exactly one callback is registered,
+    that callback really closes the shared session, a server object without a
+    usable ``app`` is a silent no-op, and an ``app`` that raises on attribute
+    access must not break startup (the docstring's "never break startup on an
+    unexpected server object").
+    """
+    config = import_ext("config")
+    http_client = import_ext("http_client")
+
+    app = _FakeApp()
+    monkeypatch.setattr(config, "serverInstance", _FakeServer(app))
+    http_client.install_cleanup_hook()
+    assert len(app.on_cleanup) == 1, "exactly one cleanup callback must be registered"
+
+    # the registered callback really closes the session
+    session = await http_client.get_session()
+    assert not session.closed
+    await app.on_cleanup[0](app)
+    assert session.closed, "the cleanup callback must close the shared session"
+    assert http_client._session is None, "and drop the module-level handle"
+
+    # a server without an app: silent no-op, nothing registered, no raise
+    bare = _FakeApp()
+    monkeypatch.setattr(config, "serverInstance", _FakeServer(None))
+    http_client.install_cleanup_hook()
+    assert bare.on_cleanup == []
+
+    # an app without on_cleanup: same
+    monkeypatch.setattr(config, "serverInstance", _FakeServer(object()))
+    http_client.install_cleanup_hook()
+
+    # an app whose attribute access explodes: the hook must swallow it
+    class _Exploding:
+        @property
+        def app(self):
+            raise RuntimeError("no server for you")
+
+    monkeypatch.setattr(config, "serverInstance", _Exploding())
+    http_client.install_cleanup_hook()  # must not raise
+
+
+def test_every_hub_call_site_uses_its_documented_timeout_budget():
+    """The timeout CONSTANTS are pinned by
+    ``test_timeout_table_keeps_the_historical_requests_budgets``; this pins the
+    JUNCTION — the budget each call site actually ends up with. A call site that
+    silently switches to another constant (or drops its explicit budget for a
+    shared default) keeps every functional test green while changing that
+    route's hang behaviour, and the mock hub answers instantly so no behaviour
+    test can observe it.
+
+    The budgets are the verbatim `requests` literals the aiohttp migration
+    replaced (verified against the removed lines of that commit):
+    `timeout=10, stream=True` for the avatar BYTES fetch — a DIFFERENT call from
+    the avatar/owner *info* probes, which used `timeout=8`; `SEARCH_TIMEOUT` for
+    the search fan-out and the two Civitai probes; `_LOOKUP_TIMEOUT` for the
+    by-hash lookup; `(10, 60)` for the hub page lookups; `(15, 120)` for
+    previews; and `HUB_TIMEOUT` for the README fetch (born in the aiohttp era,
+    so it has no requests predecessor).
+
+    The assertion is a whole-set equality, so a NEW call site without a pin and
+    a REMOVED one both fail: the table cannot quietly stop covering the code.
+    """
+    import ast
+    from collections import Counter
+
+    http_client = import_ext("http_client")
+    modules = {
+        "search": import_ext("search"),
+        "readme": import_ext("readme"),
+        "identify": import_ext("identify"),
+        "information": import_ext("information"),
+        "utils": import_ext("utils"),
+    }
+    #: the default each primitive applies when the call site passes no budget
+    primitive_defaults = {
+        "fetch_json": http_client.HUB_TIMEOUT,
+        "fetch_status_json": http_client.HUB_TIMEOUT,
+        "fetch_bytes_capped": http_client.AVATAR_TIMEOUT,
+        "fetch_preview": http_client.PREVIEW_TIMEOUT,
+    }
+
+    def resolve(expr, module_name: str):
+        """Evaluate a call site's `timeout=` expression to its requests-style pair."""
+        if expr is None:
+            return None
+        if isinstance(expr, ast.Constant):
+            return float(expr.value)
+        if isinstance(expr, ast.Name):
+            return getattr(modules[module_name], expr.id)
+        if isinstance(expr, ast.Attribute):
+            return getattr(http_client, expr.attr)
+        raise AssertionError(f"unsupported timeout expression: {ast.unparse(expr)}")
+
+    def owner(node, parents: dict) -> str:
+        """The enclosing function name of an AST node (module-level: `<module>`)."""
+        current = node
+        while current is not None:
+            if isinstance(current, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                return current.name
+            current = parents.get(current)
+        return "<module>"
+
+    discovered: Counter = Counter()
+    budgets: dict = {}
+    for rel, module_name in (
+        ("py/search.py", "search"),
+        ("py/readme.py", "readme"),
+        ("py/identify.py", "identify"),
+        ("py/information.py", "information"),
+        ("py/utils.py", "utils"),
+    ):
+        tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        parents: dict = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[child] = node
+
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            method = node.func.attr
+            if method not in primitive_defaults:
+                continue
+            if not isinstance(node.func.value, ast.Name) or node.func.value.id != "http_client":
+                continue
+            key = (rel, owner(node, parents), method)
+            discovered[key] += 1
+            expr = next((kw.value for kw in node.keywords if kw.arg == "timeout"), None)
+            passed = resolve(expr, module_name)
+            budget = http_client.client_timeout(passed if passed is not None else primitive_defaults[method])
+            effective = (budget.connect, budget.sock_read, budget.total)
+            if key in budgets:
+                assert budgets[key] == effective, f"{key}: two call sites with different budgets"
+            budgets[key] = effective
+
+    assert discovered, "no http_client call site found — the AST walk is broken, not the code"
+    assert dict(discovered) == {
+        ("py/search.py", "_fetch_avatar_bytes", "fetch_bytes_capped"): 1,
+        ("py/search.py", "_ms_owner_info", "fetch_status_json"): 1,
+        ("py/search.py", "_hf_avatar", "fetch_status_json"): 1,
+        ("py/search.py", "_search_civitai", "fetch_json"): 1,
+        ("py/search.py", "civitai_whoami", "fetch_json"): 1,
+        ("py/search.py", "civitai_image_meta", "fetch_json"): 1,
+        ("py/readme.py", "fetch_hub_readme", "fetch_bytes_capped"): 1,
+        ("py/identify.py", "lookup_by_hashes", "fetch_status_json"): 1,
+        ("py/information.py", "search_by_url", "fetch_json"): 2,
+        ("py/information.py", "search_by_url", "fetch_status_json"): 1,
+        ("py/utils.py", "save_model_preview", "fetch_preview"): 1,
+        ("py/utils.py", "resolve_preview_sources", "fetch_preview"): 1,
+    }, f"the http_client call-site set changed — re-derive the budget table: {dict(discovered)}"
+    assert budgets == {
+        ("py/search.py", "_fetch_avatar_bytes", "fetch_bytes_capped"): (10.0, 10.0, None),
+        ("py/search.py", "_ms_owner_info", "fetch_status_json"): (8.0, 8.0, None),
+        ("py/search.py", "_hf_avatar", "fetch_status_json"): (8.0, 8.0, None),
+        ("py/search.py", "_search_civitai", "fetch_json"): (12.0, 12.0, None),
+        ("py/search.py", "civitai_whoami", "fetch_json"): (12.0, 12.0, None),
+        ("py/search.py", "civitai_image_meta", "fetch_json"): (12.0, 12.0, None),
+        ("py/readme.py", "fetch_hub_readme", "fetch_bytes_capped"): (10.0, 60.0, None),
+        ("py/identify.py", "lookup_by_hashes", "fetch_status_json"): (12.0, 12.0, None),
+        ("py/information.py", "search_by_url", "fetch_json"): (10.0, 60.0, None),
+        ("py/information.py", "search_by_url", "fetch_status_json"): (10.0, 60.0, None),
+        ("py/utils.py", "save_model_preview", "fetch_preview"): (15.0, 120.0, None),
+        ("py/utils.py", "resolve_preview_sources", "fetch_preview"): (15.0, 120.0, None),
+    }, f"a call site changed its effective budget: {budgets}"
+    # `total` is None everywhere: the requests parity contract (no overall
+    # deadline — a slow-but-steady transfer is never aborted)
+    assert all(b[2] is None for b in budgets.values()), budgets
