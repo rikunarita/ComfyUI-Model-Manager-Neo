@@ -441,6 +441,55 @@ mod tests {
     }
 
     #[test]
+    fn canvas_guards_are_exclusive_at_both_ceilings() {
+        // `guard_canvas` is the module's ONE soundness boundary ("every entry
+        // point guards the canvas dimensions and the pixel count BEFORE
+        // allocating"), so BOTH ceilings are pinned from BOTH sides — an
+        // off-by-one (`>` -> `>=`) would silently reject a legitimate canvas,
+        // and the reverse would let a 256 MB allocation through on hostile
+        // header bytes. Nothing else in the suite touches the exact boundary:
+        // the Python mirror test pins only the MAX_PIXELS *value*.
+        // dimension ceiling: 16384 is the WebP format max and inclusive
+        assert!(
+            guard_canvas(MAX_DIMENSION, 1).is_ok(),
+            "{MAX_DIMENSION} wide is legal"
+        );
+        assert!(
+            guard_canvas(1, MAX_DIMENSION).is_ok(),
+            "{MAX_DIMENSION} tall is legal"
+        );
+        assert!(
+            matches!(
+                guard_canvas(MAX_DIMENSION + 1, 1),
+                Err(WebpError::Canvas(_))
+            ),
+            "one pixel past the dimension ceiling is refused"
+        );
+        assert!(matches!(guard_canvas(0, 1), Err(WebpError::Canvas(_))));
+        assert!(matches!(guard_canvas(1, 0), Err(WebpError::Canvas(_))));
+        // pixel ceiling: 8192 x 8192 is EXACTLY MAX_PIXELS and stays legal
+        assert!(
+            guard_canvas(8192, 8192).is_ok(),
+            "a canvas of exactly MAX_PIXELS is legal (exclusive ceiling)"
+        );
+        assert_eq!(
+            8192_u64 * 8192,
+            MAX_PIXELS,
+            "the fixture must sit on the ceiling"
+        );
+        assert!(
+            matches!(guard_canvas(8193, 8192), Err(WebpError::Canvas(_))),
+            "one pixel past MAX_PIXELS is refused"
+        );
+        // rgba_len agrees with the guard and is checked, not wrapping
+        assert_eq!(rgba_len(8192, 8192).unwrap(), MAX_PIXELS as usize * BPP);
+        assert!(matches!(
+            rgba_len(u32::MAX, u32::MAX),
+            Err(WebpError::Canvas(_))
+        ));
+    }
+
+    #[test]
     fn decode_rejects_garbage_without_panicking() {
         for bad in [
             &b""[..],
@@ -535,5 +584,63 @@ mod tests {
         let opts = WebpEncodeOpts::default();
         let webp = encode_still(&solid(6, 6, [1, 2, 3, 255]), 6, 6, &[], &opts).expect("encode");
         assert!(decode_animation(&webp).is_err());
+    }
+
+    #[test]
+    fn animation_durations_floor_zero_and_default_missing_entries() {
+        // Two duration rules of the muxer loop, both reachable from the Python
+        // preview pipeline and neither pinned before:
+        //
+        // * `.max(1)` — a 0 duration becomes 1 ms. `py/utils.py` maps a zero
+        //   source duration onto its own 100 ms convention BEFORE calling in
+        //   (a 1 ms frame is a ~1000 fps runaway), so this floor is the
+        //   LAST resort for a caller that did not; `tests/test_webp.py` pins
+        //   both halves of that junction.
+        // * `unwrap_or(100)` — a SHORT durations list (fewer entries than
+        //   frames) defaults the missing ones to 100 ms instead of silently
+        //   making every remaining frame a 0/1 ms flash. `webp_encode_animation`
+        //   documents exactly this ("a missing entry defaults to 100 ms").
+        let opts = WebpEncodeOpts::default();
+        let frames = vec![
+            solid(10, 8, [255, 0, 0, 255]),
+            solid(10, 8, [0, 255, 0, 255]),
+            solid(10, 8, [0, 0, 255, 255]),
+        ];
+
+        let zero = encode_animation(&frames, 10, 8, &[0, 0, 0], 0, &[], &opts).expect("encode");
+        assert_eq!(
+            durations_of(&zero),
+            vec![1, 1, 1],
+            "a 0 duration floors at 1 ms"
+        );
+
+        let mixed = encode_animation(&frames, 10, 8, &[0, 7, 250], 0, &[], &opts).expect("encode");
+        assert_eq!(
+            durations_of(&mixed),
+            vec![1, 7, 250],
+            "only the zero is floored"
+        );
+
+        let short = encode_animation(&frames, 10, 8, &[120], 0, &[], &opts).expect("encode");
+        assert_eq!(
+            durations_of(&short),
+            vec![120, 100, 100],
+            "a missing entry defaults to the documented 100 ms"
+        );
+
+        let empty = encode_animation(&frames, 10, 8, &[], 0, &[], &opts).expect("encode");
+        assert_eq!(durations_of(&empty), vec![100, 100, 100]);
+    }
+
+    /// The per-frame display durations (ms) of an encoded animation, read back
+    /// through zenwebp's own animation decoder.
+    fn durations_of(webp: &[u8]) -> Vec<u32> {
+        let mut decoder = zenwebp::mux::AnimationDecoder::new(webp).expect("anim decoder");
+        decoder
+            .decode_all()
+            .expect("decode_all")
+            .iter()
+            .map(|frame| frame.duration_ms)
+            .collect()
     }
 }
