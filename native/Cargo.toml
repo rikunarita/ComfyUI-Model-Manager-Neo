@@ -87,9 +87,12 @@ yaml-rust2 = "0.13.0"
 # `notify-debouncer-full` DIRECTLY — the `extended-notify` wrapper is not used
 # (0.1.x, single author, pulls tokio into the shipped binary, pins
 # debouncer-full a generation back). Versions
-# re-verified against the crates.io API on 2026-09-27 (max_stable_version).
+# re-verified against the crates.io API on 2026-12-14 (max_stable_version:
+# notify 9.0.0 + notify-debouncer-full 0.8.0 - the two must move together:
+# debouncer-full <0.8 re-exports notify 8, and mixing the two generations in
+# one graph is a type error, not a warning).
 notify = "9.0.0"
-notify-debouncer-full = "0.7.0"
+notify-debouncer-full = "0.8.0"
 
 # preview WebP codec: zenwebp は純 Rust の
 # WebP codec（lossy VP8 + lossless VP8L の encode/decode・alpha・animation・
