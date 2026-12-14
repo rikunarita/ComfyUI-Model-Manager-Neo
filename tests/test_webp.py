@@ -962,3 +962,58 @@ def test_native_encoder_floor_is_1ms_which_is_why_the_mapping_exists(tmp_path):
         7,
         250,
     ]
+
+
+def test_animation_budget_boundaries_are_exact_through_the_writer(tmp_path, monkeypatch):
+    """The budget's exact-boundary semantics measured END TO END, and the
+    retained-total RGBA factor at a value the direct-call pin cannot reach.
+
+    `test_animation_budget_counts_rgba_bytes_and_exact_boundaries` calls
+    `_guard_animation_budget` directly with cap 400 / source 10x10x2 (800 B).
+    That catches the factor collapsing to 1 (200 B, under the cap) but NOT a
+    factor of 3 (600 B — still over 400, so it raises and the assertion passes)
+    or 8. This test pins the boundary at `total == cap` (must PASS) and
+    `total == cap - 1` (must REFUSE) through `_write_preview_content`, which is
+    exactly the pair that separates 4 from 3 and from 8, and it pins `>` (not
+    `>=`) on both ceilings: a source landing exactly on a cap is legal.
+
+    Fixture: a 24x18 GIF of 3 frames -> 432 px per frame, retained RGBA
+    432 * 4 * 3 = 5184 B.
+    """
+    _require_native()
+    utils = import_ext("utils")
+
+    content = _tiny_animated_gif(n_frames=3, size=(24, 18))
+    frame_pixels = 24 * 18
+    rgba_total = frame_pixels * 4 * 3
+    assert rgba_total == 5184
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    def encode(frame_cap: int, total_cap: int) -> None:
+        if out.exists():
+            out.unlink()
+        monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", frame_cap)
+        monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", total_cap)
+        utils._write_preview_content(str(model), content, "image/gif", "anim.gif", "")
+
+    def refuse(frame_cap: int, total_cap: int, needle: str) -> None:
+        with pytest.raises(RuntimeError, match="Unsupported or corrupt preview image") as exc:
+            encode(frame_cap, total_cap)
+        assert needle in str(exc.value), str(exc.value)
+        assert not out.exists(), "a refused animation must not leave a preview behind"
+
+    huge = 1024 * 1024 * 1024
+    # per-frame canvas: exactly at the ceiling passes, one pixel under refuses
+    encode(frame_cap=frame_pixels, total_cap=huge)
+    assert out.exists(), "a canvas exactly at the per-frame ceiling is legal"
+    refuse(frame_cap=frame_pixels - 1, total_cap=huge, needle="codec ceiling")
+    # retained RGBA total: exactly at the budget passes, one byte under refuses
+    encode(frame_cap=huge, total_cap=rgba_total)
+    assert out.exists(), "an expansion exactly at the retained budget is legal"
+    refuse(frame_cap=huge, total_cap=rgba_total - 1, needle="animation too large")
+    # sanity: the real budgets encode the same file
+    encode(frame_cap=64 * 1024 * 1024, total_cap=1024 * 1024 * 1024)
+    assert out.exists()
