@@ -3104,3 +3104,386 @@ report. Good job! (16 ignored, 52 suppressed)`** = §18.7 の baseline と
 - `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
 - **zenwebp 0.5.0** の dependabot PR（宣言 `^0.4.4` の外なので範囲変更が
   必要 = マージはユーザー判断・§16.2/§18.6 の既記録どおり）。
+
+## 22. ツールチェーン系統 第 9 厳密精査（2026-12-15・dev tip `d3589ef` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（アップロード preflight
+ハッシュの native 化／Node 26 化／Ruff ピン更新／uv 導入（開発・CI 層限定）／
+mypy 設定の pyproject 統合／設定ファイル全面見直し／zenwebp によるプレビュー
+WebP 刷新／`py/utils.py` の残り requests 2 箇所の aiohttp 化）を、§11–§21 の
+全セッションが修正済みである起点 `d3589ef` に対して再精査した。段階名や項目
+番号の引用は §13.3 の恒久ガードが弾くため、§13/§14/§16/§18/§19/§20/§21 と
+同じ自己完結表現で書く。
+
+**本次の結論は「実装修正 2 件・テスト網の穴 14 群の充填（新規 47 テスト）・
+プローブ台本の欠陥 1 件の自己検出・§19.4 の記録 1 件の訂正・
+GitHub Actions の変更なし」**。
+変異 229 件（第 1 ラウンド 128 + 第 2 ラウンド 42 + 第 3 ラウンド 55 +
+充填後の確認 4。第 2 は第 1 の生存分を**全スイート**でやり直した再実測、
+第 3 は「充填が効いているかの確認」+「CI / 設定契約の未 probe 面」）を
+1 件ずつ適用して実測した。第 1 = **CAUGHT 86 / SURVIVED 42**、第 2 =
+**CAUGHT 5 / SURVIVED 37**、第 3 = **CAUGHT 48 / SURVIVED 7**、
+第 3 の生存 7 件のうち 4 件を埋めた後の確認 4 件 = **4/4 CAUGHT**。
+無変異 pre-flight は全ラウンドで緑を実測（730 → 774 → 774 passed）。
+
+**変更ファイル**: `native/crates/znn-codec/src/webp.rs`（実装 + Rust テスト 1）・
+`__init__.py`（実装 1 語）・`py/utils.py` と `tests/test_webp.py`（記述同期）・
+`tests/test_distribution.py`（+8）・`tests/test_upload.py`（+7）・
+`tests/test_http.py`（+3）・`tests/test_model_info_route.py`（+1）・
+`tests/test_native_workflow_contract.py`（リテラル導出化）・
+**新規 `tests/test_znn_folder_rule.py`**（26）・`Agent/*`。
+**`src/`・出荷バイナリ 10 本・`web/` バンドル・ワークフロー 7 本・依存定義・
+README 4 言語は無変更**（`pyproject.toml` / `requirements.txt` / `ci.yml` も
+無変更 — 本次はそれらを**_probe の変異対象_**として発火確認しただけ）。
+
+### 22.1 実装修正（機能バグ 2 件）
+
+1. **アニメ WebP の 24 bit ANMF 上限 — 表現不能なフレーム遅延でプレビュー
+   全体が失われていた**（`native/crates/znn-codec/src/webp.rs::encode_animation`）。
+
+   `encode_animation` は要求各フレーム遅延を素のまま zenwebp へ渡していた。
+   WebP の `ANMF` `Duration` フィールドは **24 bit** で、zenwebp 0.4.6 の
+   `mux::assemble::push_frame` は `0x00FF_FFFF` を超える値を
+   `MuxError::FrameDurationTooLarge` で**拒否**する（一次根拠:
+   `$CARGO_HOME/registry/src/…/zenwebp-0.4.6/src/mux/assemble.rs` の
+   `if frame.duration_ms > 0x00FF_FFFF { return Err(…) }`、コメントは
+   「The ANMF duration field is 24 bits; `write_u24_le` used to truncate
+   anything larger silently (#78)」）。1 フレームの拒否は
+   `push_encoded_frame` → `add_frame` → `?` で**アニメーション全体**を失敗
+   させるので、`py/utils.py` はそれを `RuntimeError("Unsupported or corrupt
+preview image …")` へ落とし、宽容なダウンロード完了経路は warning + skip、
+   編集経路はエラー表面化 = **プレビューは丸ごと失われる**。
+
+   入力は**完全に合法**で到達する（本番と同じ
+   `_encode_preview_webp_native` を APNG で実走して一次実測）:
+
+   | APNG `fcTL` 遅延  | PIL 13.0.0 の `info["duration"]` | 修正前の実測                                                                                                    |
+   | ----------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+   | 100 ms            | 100                              | OK（container durations `[100, 100, 100]`）                                                                     |
+   | 655,350 ms        | 655350                           | OK                                                                                                              |
+   | 16,777,000 ms     | 16777000                         | OK（= 0xFFFFFF = 16,777,215 の内側）                                                                            |
+   | **16,778,000 ms** | 16778000                         | **`RuntimeError: webp encode failed: Frame duration 16778000 ms exceeds the 24-bit ANMF field (max 16777215)`** |
+   | **65,535,000 ms** | 65535000                         | **同上**                                                                                                        |
+
+   根拠: APNG `fcTL` の遅延は `delay_num / delay_den * 1000`、**両方 u16**。
+   Pillow 13.0.0 の `PngImagePlugin.chunk_fcTL` は
+   `delay_num, delay_den = i16(s, 20), i16(s, 22)`（`delay_den == 0` は 100）
+   で `float(delay_num) / float(delay_den) * 1000` を出すので上限は
+   `65535 / 1 * 1000 = 65,535,000 ms`。**PIL 自身が書ける値**でもある
+   （ライタは `Fraction(d/1000).limit_denominator(65535)` の
+   `numerator > 65535` だけを拒否するので `16778/1` = 16,778,000 ms は合法に
+   書ける）= PIL が書いた APNG でも到達する。
+
+   **§13.1 が `loop_count` に施したクランプと同一級の欠陥**で、フィールドが
+   duration だっただけ（§19.4 は「u32 域を超えない」ことだけを実測し、
+   **符号側である ANMF の 24 bit 域を調べていなかった** — そこが本次の穴）。
+   0xFFFFFF は WebP が表現できる最長フレームなので、クランプが正直な対応
+   （ループ回数で 65535 を選んだのと同じ論法）。
+
+   修正: `MAX_FRAME_DURATION_MS`（0xFFFFFF）・`MIN_FRAME_DURATION_MS`（1）・
+   `DEFAULT_FRAME_DURATION_MS`（100）と `frame_duration_ms()` を新設し、
+   **累積タイムスタンプ段と `finalize` 段の両方**から通す（片方だけ直すと
+   最終フレームが引き続き失敗する）。範囲内の値は 1 バイトも変わらない
+   （`clamp(1, 0xFFFFFF)` は `.max(1)` を内包）ので、**今日動く入力は一切
+   変化しない** = 誤修正リスク実質ゼロ。回帰テスト
+   `encode_animation_clamps_a_duration_beyond_the_24_bit_anmf_field`
+   （中間フレーム / 最終フレーム / u32::MAX / 範囲内通過の 4 群）を新設し、
+   クランプ除去で FAILED・復元で passed を実測。
+
+   **KNOWN LIMITATION（本次は是正しない・doc へ記録）**: 累積タイムスタンプ
+   は u32 ms なので**総再生時間**が 4,294,967,295 ms（49.7 日）を超えると
+   `saturating_add` が飽和し、以降のフレームは 0 ms で保存される。実測:
+   300 フレーム × 16,777,000 ms → 末尾 **42 フレームが 0 ms**
+   （`last3=[0, 0, 16777000]`、合計 4,311,744,295 ms）。256 × 0xFFFFFF で
+   既に飽和。u32 ms でそれ以上を表現する container 符号は無く、失敗では
+   なく**劣化**（プレビューは残り、全フレームも残る）なので本次は是正しない。
+   到達には「1 フレーム 4.66 時間以上 × 256 フレーム」が必要。
+
+2. **`requirements.txt` の空行が `pip_install("")` まで届いて拡張の読み込み
+   自体を止めていた**（`__init__.py`）。
+
+   requirements の解釈がコメント行しか落としておらず、**空行がそのまま
+   `is_installed` / `pip_install` へ渡る**:
+
+   1. `is_installed("")` → `_requirement_name("")` = `""` → `if not name:
+return False`（**正直な答え** — `""` という名前の分布は入っていない）
+   2. `""` は `uninstalled_package` に入り `pip_install("")` が呼ばれる
+   3. `python -m pip install ""` は非 0 で終了し `check=True` が
+      `CalledProcessError` を投げる。この箇所に try/except は無いので
+      **拡張の import 全体が失敗し、ComfyUI がこのノードを読み込まない**
+
+   現行の `requirements.txt` に空行は無く（13 行 = コメント 9 + 依存 4）、
+   それが唯一の発火回避理由。一方で空行は**自然な編集**（コメントで列表を
+   グループ化）で、しかも
+   `test_requirements_matches_pyproject_dependencies` は自前の比較から空行を
+   除外しているため**門は空行の追加を素通りさせる**。
+   修正は 1 語（`if x and not x.startswith("#")`）で、今日の出力挙動は
+   1 バイトも変わらない。`test_the_bootstrap_never_hands_pip_an_empty_requirement`
+   で (a) 空行フィルタの存在 (b) 実行時リスト == pyproject の依存リスト
+   (c) 全 entry に名前がある、を固定。
+
+### 22.2 プローブ台本自体の欠陥（自己検出・§18.2 系譜の第 6 変種）
+
+**`git diff --quiet` でツリー全体を見ていたため、probe と無関係な同時編集が
+「restore が pristine に戻せなかった」という偽の FATAL を出して run を中断した。**
+
+実測: 第 2 ラウンドの 4 件目、`py/http_client.py` の restore は正しく
+成功していた（`git status --porcelain` は `py/http_client.py` を無変更と
+報告）のに、その間に**別ファイル**（`native/crates/znn-codec/src/webp.rs`）
+を編集したことで `git diff --quiet` が非 0 を返し、台本が
+`[FATAL] restore of py/http_client.py did not return the tree to pristine`
+で rc=3 中断した。ファイル名まで出力しているので**一見 restore の失敗**
+に見え、実体は「guard のスコープが質問より広い」。
+
+台本への恒久修正: `tree_clean(paths)` を**対象ファイル限定**
+（`git diff --quiet -- <file>`）へ変更。§11.3（`git checkout` で実作業を
+巻き戻す）→ §14.5（復元用バックアップの鮮度）→ §18.2（実行インタプリタ
+不一致）→ §20（削除変異の復元が逆置換で先頭へ挿入）→ §21.1（stale `.pyc`）
+に続く**第 6 の変種**で、今度は「復元処理」ではなく**復元検証**の側。
+
+副次教訓: probe を走らせている間は**対象ファイルを編集しない**こと。
+本次は probe の要求する「クリーンな作業ツリー」を守るため、**先にコミット
+してから第 3 ラウンドを流した**（§1 の恒久規程「dev の最新状態を確認し、
+作業ツリーをクリーンにする」とも一致）。
+
+### 22.3 テスト網の穴（実測 SURVIVED → 充填、新規 47 テスト）
+
+第 1 ラウンド（128 変異・**対象テスト限定**）で生存 42 件、そのうち
+probe の選択が狭かった 5 件（`_sniff_kind` の 4 magic と
+`preview_candidates` の slot-major 順 — いずれも `tests/test_http.py` に
+既に固定があった）を第 2 ラウンド（**全スイート**）で CAUGHT へ訂正し、
+残る 37 件を手作業で判定して**実穴**を充填した。第 3 ラウンドは
+「充填が実際に効いているか」の確認（A 群 35 件 = **全件 CAUGHT**）と
+**CI / 設定契約の未 probe 面**（B 群 20 件）で、B 群の生存 3 件のうち
+2 件を実穴として埋めた。
+
+| 実穴（すべて全スイートで実測 SURVIVED → 充填後 CAUGHT）                                         | 充填と実害                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `read_download_preview` の basename ガード（`py/information.py`）— **ルート自体にテスト 0 本**  | `test_download_preview_route_refuses_a_separator_smuggled_through_encoding`（tests/test_model_info_route.py）。**aiohttp 3.14.1 を実走して一次確認**: `{filename}` の単一セグメント一致は**エンコード済み path** の性質で、`..%2Fsecret.txt` / `%2e%2e%2fsecret.txt` / `..%2f..%2fetc%2fpasswd` / `sub%2Fabc.webp` は全て `match_info` で既に復号された `../secret.txt` / `../../etc/passwd` / `sub/abc.webp` として handler へ届く（`/model-manager/preview/download/` 単体は 404）。ガードを外すと `join_path(get_download_path(), "../../etc/passwd")` → `web.FileResponse` で **ComfyUI プロセスが読める全ファイルが配信される**（任意ファイル読み取り）。`FileResponse` を差し替えて**配信パス自体**も検証し、`""` と不在名は 404（500 ではない）も固定 |
+| `utils.get_full_path` の traversal raise — テスト 0 本（当該文言は全テストに 1 度も出現しない） | `test_get_full_path_refuses_a_filename_that_escapes_the_type_root` + `…_a_symlink_pointing_outside_the_root`（tests/test_znn_folder_rule.py）。download / editor / upload payload の**全 path 生成**がここに依る。`..`・**root の名前 prefix を共有する兄弟目录**・`../../etc/passwd`・**symlink 脱出**（字面は root 内なので realpath でしか見えない）を固定。`PathIndex` 超過の別文言も                                                                                                                                                                                                                                                                                                                                                                    |
+| `utils.enforce_znn_folder_rule` — **テスト 0 本**、本番呼び出し側は 3 つ                        | `tests/test_znn_folder_rule.py` 新規（26 テスト）: 20 行の判定表 + `is_znn_folder_name`/`is_delta_folder_name`/`is_bundle_folder_name` + **3 経路の junction**（download タスク作成・editor rename・local upload アップロード）。3 変異（規則本体 / `*.znn.*`・`*.znn` 早期 return / sidecar 早期 return）が全て生存していた。実害は**封印された bundle の汚染**: `*_DeltaZNN` は batch / delta の復元が歩く対象で、素の `.safetensors` が入ると folder 名が嘘になり、早期 return の除去は**正常な bundle 内容（delta・圧縮モデル・preview・notes）の書き込みそのものを拒否**する                                                                                                                                                                            |
+| `py/upload.py` — **`py/` で唯一、どのテストからも import されない模块**                         | `test_local_upload_route_refuses_a_bundle_target_and_a_traversal`（同上）。`validate_upload_target` は docstring 自身が **SECURITY FIX**（任意ファイル書き込み・path traversal）と記録。5 本の拒否（folder/filename 欠落・`."." ".."`・`/`・`\`・NUL・既知 model folder 外）を**ルート経由**で固定し、`{success: false}` 文言への落下（= 500 にならない）も検証                                                                                                                                                                                                                                                                                                                                                                                              |
+| 起動時依存 bootstrap — `_spec_satisfied` 以外は**全て無検査**                                   | tests/test_distribution.py 新規 5 本: `_requirement_name`（`[` と `@` 区切り）／`_version_tuple`（`[:4]` と `+`/`-` 除去）／`requirement_satisfied`（all→any）／`is_installed` の **RANGE ENFORCEMENT**（`return True` への変異が生存）／`pip_install` の argv と `check=True`。`__init__.py` の `is_installed`/`pip_install` は **ComfyUI 起動時の依存導入の唯一の経路**で、`[extra]` や direct reference が名前に残ると importlib が `PackageNotFoundError` → **毎起動で pip が再実行**される（`is_installed` の BUG FIX 注記が記録する回帰と同型）。`all`→`any` は `hf_xet>=1.5.2,<2.0.0` の**上限が名目化**する                                                                                                                                          |
+| `HfBackend.ensure_repo` — ModelScope 側は「実物を呼ぶ唯一のテスト」があるが HF 側は **0 本**    | `test_hf_backend_creates_a_private_repo_only_when_asked`（tests/test_upload.py、private 両値を parametrize）。無条件 `create_repo` + `created = True` が生存。(a) `private` が届かず**公開リポジトリにモデルが上がる**（push 時点で CDN が保持し後追い不能 — ModelScope 側 pin が記録するのと同じ不可逆開示）、(b) 既存リポジトリが「本次作成した」と UI へ報告される。HF は keyword 引数・`repo_type` 無しという**別 call shape** なので MsStub は流用できず専用 stub を新設                                                                                                                                                                                                                                                                                |
+| `parse_upload_payload` — テスト 0 本                                                            | `test_the_related_asset_switches_select_the_sidecars_independently`（4 通り直積）+ `test_a_batch_payload_preserves_subfolders_and_the_private_flag`（バッチ + 検証 8 本）。`if include_assets or rename_notes:` → `if include_assets:` が生存。UI は `rename-notes-readme` と `include-related-assets` を**独立した 2 チェックボックス**で出す（`src/components/DialogHfUpload.vue`）ので、「ノートだけを README.md として上げる」が**エラーも出ずに何もしなくなる**。バッチ経路の sub-folder 保持・`repoId`/`pathInRepo` の strip・拒否 8 文言も固定                                                                                                                                                                                                        |
+| `search._sniff_image_content_type` の WebP / SVG / JPEG 分岐                                    | `test_sniff_image_content_type_recognises_every_documented_magic`（tests/test_http.py）。route テストの注入 fetcher が**常に PNG** を返すため 6 分岐のうち 3 つが無検査。proxy の存在理由そのものが content type（module comment: ModelScope CDN が `application/octet-stream` で返し「browsers may refuse to paint inside `<img>`」）で、消えると該当 avatar が**その失敗へ戻る**。6 magic + fallback + 切り詰め RIFF + **SVG 64 byte 窓の既知限界**を記録                                                                                                                                                                                                                                                                                                  |
+| `search.avatar_proxy_url` — テスト 0 本                                                         | `test_avatar_proxy_url_requires_https_and_wraps_the_url_safely`。scheme ゲート除去が生存（route も再検査するので SSRF 中継にはならないが、http の avatar が**恒久的に 404 の壊れた画像**になる）。`quote(url, safe="")` の **query 注入防止**（`&` / `#` を運ぶ URL が 1 パラメータのまま往復すること）も固定                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `http_client.decode_json` の `errors="replace"`                                                 | `test_decode_json_survives_invalid_utf8_the_way_requests_does`。除去が生存。`requests` の `.json()` は `.text` 経由（= `errors="replace"`）で module docstring は parity を公約。無効 UTF-8 byte 1 つ（**str リテラルではなく raw byte** — `'\xff'` は U+00FF で UTF-8 では 2 バイトになり証明にならない）で「response body is not valid JSON」に化ける退化。declared charset 尊重と unknown codec の UTF-8 退避、非 JSON の `HttpJsonError` も `fetch_json` 経由で固定                                                                                                                                                                                                                                                                                      |
+| Ruff ピンの門が **4 言語 README のうち 1 つ**しか見ていなかった                                 | `test_the_linter_pin_covers_every_readme_language`。`README.ja.md` / `README.zh-CN.md` / `README.zh-TW.md` のバッジ単独漂移が全ゲート緑（§1 の恒久規程「ユーザー向け README / USAGE は 4 言語を同期する」に反する）。§21.3 の gate は `README.md` のみ                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Ruff ピンの**第 4 の置き所**がテストのリテラルだった                                            | 同上の後半 + `tests/test_native_workflow_contract.py` を pyproject からの導出へ変更。`verify.replace(" mypy", "").replace(" ruff==0.17.5", "")` は bump 時に `.replace` が no-op になり、**「workflow が漂移した」という誤った文言**で `test_ci_runs_the_suite_with_the_prebuilt_core_removed` が赤くなる。`tests/` に `ruff==<version>` リテラルが無いことも機械固定                                                                                                                                                                                                                                                                                                                                                                                        |
+| `append_related_assets` の `path_in_repo` 重複検査 — §19.4 は「冗長」と記録したが**誤り**       | `test_a_duplicated_batch_entry_does_not_queue_its_sidecars_twice`（tests/test_upload.py）。§19.4 の根拠は「rename フラグが 2 本目の README を作らないから」だったが、検査の**別の仕事**を見落としていた: 同一モデルを 2 度 listed する batch payload（folder 選択バーは client 側で list を組み、誰も dedup しない）で `append_related_assets` が 2 度走り、**preview と note が 2 度ずつ転送される**。除去は全 774 件で生存。実測結果 `[models/a.safetensors, models/a.webp, models/a.md, models/a.safetensors]`（モデル本体の重複は検査の対象外 = 記録のみ）                                                                                                                                                                                               |
+| `get_model_all_descriptions` が **`.txt` も返す**事実が無記録だった                             | `test_a_txt_note_is_uploaded_alongside_the_renamed_markdown_note`（同上）。`filter_files_extensions(files, [".txt", ".md"])` + `splitext(f)[0] == basename` なので `<name>.md` と `<name>.txt` の**2 本**が note になり得る。rename は `.md` だけ (`name.endswith(".md")`) なので `.txt` は自前名で README の隣に上がる。実測 `[models/m.safetensors, models/README.md, models/m.txt]`。**§22.4 の `readme_done` 判定の根拠をこれに合わせて訂正**                                                                                                                                                                                                                                                                                                            |
+| Python ターゲットを名指す **4 箇所**が相互未比較                                                | `test_the_python_target_is_the_same_in_every_config_that_declares_it`（tests/test_distribution.py）。`[project].requires-python` / `[tool.ruff].target-version` / `[tool.mypy].python_version` / ci.yml の `verify`・`verify-no-native` の `python-version`。mypy を 3.13・ruff を py313 へ動かす変異が**どちらも全 774 件で生存**。実害は設定統合が終わったはずの漂移そのもので、mypy は**floor より新しい stdlib** を相手に型検査を通す（`X \| Y` や 3.13 専用 signature が緑になり 3.12 の import 時に落ちる）、ruff は floor で動かない rewrite を出し始める。`line-length` は**意図的に除外**（CI の `ruff format --check` / `ruff check` E501 が素で捕まえるので文字列比較より強い）                                                                   |
+
+### 22.4 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+**等価・到達不能と実測した変異（追ピンしない）**:
+
+- `_sniff_kind` の 4 magic / `preview_candidates` の slot-major 順 — 第 1
+  ラウンドで生存したのは**probe の対象テスト選択が狭かった**ためで、
+  全スイートでは CAUGHT（既存の `test_sniff_kind_recognises_every_documented_magic`
+  と `tests/test_http.py` の slot-major 順 pin が既に埋めていた）。
+  **テストの穴ではなく台本の穴**。
+- `save_model_preview` の `headers=headers or {}` 除去 — **本番の呼び出し側が
+  1 つも headers を渡さない**（`save_model_previews` の実呼び出しは
+  `py/download.py:546` の 3 位置引数のみ）。`platform` 引数も本文で 1 度も
+  読まれない**完全な未使用引数**。§12.5 の「未使用引数」と同断で変更しない
+  （削除も挙動変更なので本次は行わない）。
+- `resolve_model_base_paths` の memo signature 検査除去 — 毎回再計算するだけ
+  の**性能**変異（結果同一）。
+- `_guard_animation_budget` の `int(w) * int(h)` キャスト除去・GIF 脚の
+  `duration` 既定を 0 へ・still 脚の `w, h` を `image.size` から — いずれも
+  §18.6/§21.4 の既記録どおり等価（本次も独立に同一結論）。
+- `resolve_file_content_type` が素の major type を返す — §18.3/§19.4 の
+  既記録どおり。本次も独立に同一結論（フル MIME へ直すと `_write_preview_content`
+  が素の `"video"` を受理し、§12.5 の「AVI/WMV/FLV の magic は拡張しない」
+  判断を再導入する）。
+- `save_model_previews(strict=True)` の raise 除去・`progress_state` の
+  0.4 s スロットル・`phase_changed` 除去（phase 変化は常に境界と同時）・
+  `all_skipped` の件数 guard（`files` は空にならないので到達不能）・
+  `preflight_remote` の非 LFS 分岐（`remote_sha` が None で先に return）・
+  `_sha256_of_file` の `core_if_enabled()` → `core()` — 全て既記録の等価・
+  調整定数。
+- **`append_related_assets` の `readme_done` フラグは冗長（§19.4 の結論は
+  正しいが根拠が不正確だった・本次の訂正）** — §19.4 は
+  「`get_model_all_descriptions` はモデルと同じ basename の **.md を最大 1 本**
+  しか返さない」と記録した。**実測で誤り**: `filter_files_extensions(files,
+[".txt", ".md"])` なので `<name>.md` と `<name>.txt` の **2 本**を返す
+  （`['m.md', 'm.txt']`）。正しい根拠は
+  (a) rename は `name.endswith(".md")` のときだけ、
+  (b) 同一 directory に `<basename>.md` は 1 本しか存在できない、
+  の 2 日で、よって `readme_done` は 2 度観測できない = **到達しない**。
+  同一長の実測: `and not readme_done` 除去は全スイートで生存。
+  **一方で §19.4 が「互いに冗長」とした相手の `path_in_repo` 重複検査は
+  冗長ではない**（§22.3 の表・batch 同一モデル 2 件で sidecar が 2 度転送
+  される）。§22.3 の新テスト 2 本が両者を別々に固定する。
+- `fetch_preview` の `content-type` 既定 `or ""` 除去 — aiohttp の
+  `CIMultiDict.get` は既定値か値を返し、`None` は `if not content_type:` の
+  退避経路で同じ扱い（§13.6 H2 / §20.6）。
+- `close_session` の代入形式・`install_cleanup_hook` の `hasattr` 検査除去 —
+  後者は `AttributeError` が外側の `except Exception` で debug ログに落ち
+  **同じ結果**（startup を壊さない）。
+- `remove_model_preview` の `os.path.exists` 検査除去 —
+  `get_model_all_previews` は dir listing に存在する名前だけを返すので
+  **常に真**（等価）。
+- `ut/resolve-sources-headers-passed` — `headers=None` と `headers={}` は
+  aiohttp で同一（**probe 設計の誤りで等価変異**）。
+- `decode_json` の `(charset or "").strip()` から `.strip()` 除去 —
+  空白入り charset は `LookupError` → 既定 utf-8（§18.6）。
+
+**本次に新しく実測した「到達不能・限界」**:
+
+- **`validate_upload_target` の `Path traversal detected: target escapes the
+model folder` 分岐は到達不能** — filename に separator が無い限り
+  `join_path(base, filename)` は常に `base/filename` で base 内。脱出できる
+  綴り（`../x`・`..\x`・`/etc/x`・`C:\x`）は**全て `/` か `\` を持つ**ので
+  直前の filename チェックで先に弾かれる。よって route からは検証できず、
+  **防御専用**として記録（テストは実際に発火する filename チェック側を固定）。
+- **`ruff` の `line-length` 変更は pytest では捕まらないが、CI の
+  `ruff format --check` / `ruff check`（E501）が素で捕まえる** — 実測:
+  120 → 100 は pytest 全 774 件で生存。ただし同じ変更は
+  「61 files already formatted」を崩し E501 も出すので、CI の 2 ステップが
+  即座に赤くなる。文字列比較の gate を足すより**強い門が既にある**ため
+  追ピンしない（§22.3 の表に理由を記録）。
+- **`requirements.txt` への空行追加は本次の修正後は無害** — 実測: 空行を
+  足しても pytest は全 774 件緑。これは**修正が効いている証拠**で、
+  逆に `__init__.py` のフィルタを戻す変異（`A/bootstrap-blank-filter`）は
+  CAUGHT。両方向を実測で確認した。
+- **`_sniff_image_content_type` の SVG 探索は先頭 64 byte 窓** — XML prolog や
+  コメントが `<svg` を 64 byte 以降へ押すと `application/octet-stream` に
+  なる。広げるのは挙動変更（観測実例が無い経路）で、失敗形は proxy 導入前
+  そのままなので**テストで限界そのものを固定**し、変更しない。
+- **`requirement_satisfied` は末尾カンマを名前から切らない** — `,` は区切り
+  一覧に無い（specifier は常に演算子で始まるので不要）。`"pytest,"` は名前
+  検索が外れて False。PEP 508 が許さない形かつ
+  `test_requirements_matches_pyproject_dependencies` が pyproject との等値を
+  固定しているので requirements.txt に入りようがない。**記録のみ**。
+- **`avatar_proxy` の 304 判定はコンマ列を解釈しない** —
+  `information._not_modified` は `If-None-Match: "a", "b"` を分割して探す
+  が、avatar proxy は `== etag` の一致比較。実害は**余計な 200**（性能のみ、
+  誤った body にはならない）。変更すると 3 経路の挙動統一という別の判断に
+  なるため本次は記録のみ。
+- **`zenwebp` の decoder は 10,000 フレーム上限**（`Limits::default().max_frame_count
+= Some(10_000)`、一次根拠: `src/decoder/limits.rs`）— 一方 `encode_animation`
+  にフレーム数上限は無い（実測: 10,001 フレームの書き込みは成功、
+  読み戻しは `Invalid parameter: frame count 10001 exceeds limit 10000`）。
+  つまり**自分の書いた WebP を自分の pipeline が再読みできない**非対称が
+  理論的に存在する（影響するのは編集経路の gallery 再保存だけで、配信経路は
+  PIL なので影響しない）。是正には「フレーム数を打ち切って内容を減らす」か
+  「入力時点で拒否してプレビューを失う」かの**内容を変える判断**が必要で、
+  どちらも今回の範囲外。記録のみ。
+- **`py/upload.py` の `os.rename(tmp_filepath, filepath)`** — 宛先が既に
+  存在する場合、POSIX は**無言で置換**し Windows は `FileExistsError`。
+  `validate_upload_target` は既存チェックを行わないため、同名アップロードは
+  platform によって挙動が異なる。ただし (a) `py/upload.py` は本段階より前の
+  上流由来で (b) 上流からの既存挙動の parity で (c) 修正は「既存がある場合
+  の挙動」を新設計する行為変更なので、**本次は変更しない**（ユーザー判断）。
+
+### 22.5 記述の同期（実コードの意味は不変）
+
+`.max(1)` という**実装の古い綴り**を参照していた 3 箇所を、本次の新 helper
+名へ同期（§16.4/§17.3/§19.3 の「記述の実測訂正」と同じ扱い）:
+
+- `py/utils.py` の `_DEFAULT_FRAME_DURATION_MS` docstring —
+  「`znn-codec/src/webp.rs`: `durations_ms…max(1)`」→
+  「`MIN_FRAME_DURATION_MS`, applied by `frame_duration_ms`」
+- `tests/test_webp.py::test_gif_frame_duration_zero_becomes_the_documented_100ms`
+  の docstring
+- `tests/test_webp.py::test_native_encoder_floor_is_1ms_which_is_why_the_mapping_exists`
+  の docstring
+
+`Agent/MEMO.md` §18/§20 の `.max(1)` 言及は**その時点の記録**なので改変しない
+（§21.4 の同種判断どおり）。
+
+### 22.6 GitHub Actions のセッティング
+
+**変更なし**（§8.7/§11.6/§12.6/§13.8/§14.7/§16.6/§17.5/§18.7/§19.5/§20.7 の
+「新規不要」結論を本次も維持）。本次の変更は `native/crates/znn-codec/src/
+webp.rs`・`__init__.py`・`py/utils.py`（コメント）・`tests/`×6・`Agent/*`
+だけで、**ワークフロー 7 本・dependabot・トリガー・permissions・依存定義は
+1 行も動かしていない**。dev push は既存の `push: branches: [main, dev]` で
+CI / native / Security が自動起動する。
+
+- **本次は ci.yml / web-bundle.yml / pyproject.toml / requirements.txt /
+  README 4 言語を _probe の変異対象_ として発火確認した**（第 3 ラウンド
+  B 群 20 件・**CAUGHT 17 / SURVIVED 3**）: node-version 漂移（ci /
+  web-bundle 両側）・依存行からの 1 パッケージ除去（verify / verify-no-native
+  両側）・`rm -rf native/bin` 除去・`set -o pipefail` 除去・skip ゲート除去・
+  python-version 漂移・README 3 言語の Ruff バッジ・pyproject の ruff pin・
+  mypy `files` からの 1 モジュール除去・version triple・requirements.txt の
+  1 行変更と**空行追加** → **CAUGHT**。生存 3 件のうち
+  mypy `python_version` と ruff `target-version` は**実穴**として
+  §22.3 の 4 箇所等値 gate を新設し、`line-length` は「CI の ruff 2 ステップが
+  素で捕まえる」ので不追ピン（§22.4）。**設定ファイルの実際の内容は 1 行も
+  動かしていない**（発火確認して即復元、`git status` で実測）。
+- **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 — dev→main を
+  UI マージするたびに `dev` が自動削除される。off を推奨。本次も変更しない）。
+
+**環境の注意（次回セッション向け・本次の実測）**:
+
+(a) **システムの `ruff` は 0.11.2 で `/usr/local/bin/ruff`**（リポジトリの
+ピンは 0.17.5）。`.husky/pre-commit` → lint-staged の `*.py` エントリは
+**PATH の `ruff` を素で呼ぶ**ため、venv を有効化せずにコミットすると
+0.11.2 が走って **0.17.5 では削除済みの上流ルール**（実測: `UP038`
+`non-pep604-isinstance`、`ruff rule UP038` は "Removed"）で pre-commit が
+落ちる。**`.venv/bin` を PATH 先頭へ置いてからコミット**すること。
+lint-staged の前端ツールは `node_modules/.bin` 経由でピンどおり解決される
+が、`ruff` だけはそうではない（`package.json` の `py:*` script も同じ）。
+`uv run ruff` への張替は「sync 済み venv を前提にする」挙動変更なので
+本次は行わず、記録のみにとどめる。
+(b) Node は nodejs.org 公式 tarball で **26.10.0**（既定の v20.19.2 では
+stylelint 18.2.0 が Node 22+ の `Set.prototype.union` を要求して落ちる —
+§10.1/§18.7/§21.5 の既記録どおり）。
+(c) Rust は rustup で **stable 1.100.1**（CI の native-test と同一版）+
+`rustfmt` / `clippy`。`rustup` の初回導入は `-c rustfmt -c clippy`（空格で
+並べると `unexpected argument` で落ちる — 本次の実測）。
+(d) 変異プローブは §21.1 の `PYTHONDONTWRITEBYTECODE=1` + `__pycache__` 削除
+
+- **§22.2 の対象ファイル限定 `git diff`** を全て満たす台本で実施。
+  (e) `uv lock --check` は本サンドボックスでは**ミラー環境誤報**で赤
+  （§16.5/§20.1/§21.4 の既記録）。本次は `uv.lock` を一度も書き換えていない
+  ことを `git status` で実測。
+  (f) **`publish-bin` は main 限定**（`test_publish_job_is_main_only` が機械
+  固定）なので、**dev の `native/bin` は Rust ソースより古いままで設計どおり**。
+  したがって「新しい native 挙動を要求する Python テスト」は
+  `ci.yml verify`（コミット済み成果物で走る）で**必ず赤くなる**。Rust 側の実装
+  変更の回帰テストは `native-test` がソースから直接走らせる **Rust 側**に置く
+  のが正しい（本次の `encode_animation_clamps_…` もそうした）。
+
+### 22.7 残件（次ターンの実走確認対象）
+
+- 本次 push での `ci.yml`（`verify` と **`verify-no-native`**）/ `native.yml` /
+  `security.yml` の緑。特に:
+  - `verify-no-native`: 実測 **602 passed / 175 skipped**（起点 §21.6 の
+    555/175 → 本次 +47 passed。**合計 777 で成果物ありの 777 passed と整合**）。
+    新規 47 本のうち native 依存は 0 本なので skip 側は増えない。
+    `grep -qE '[1-9][0-9]* skipped'` は `175 skipped` で満たす。
+  - `native-test`: Rust テスト 1 本追加 → znn-codec **212 passed** +
+    `--test extended_band` **4 passed**・`-p mm-core --no-default-features`
+    **5 passed**・`cargo fmt --check` 0・`cargo clippy -D warnings` 0。
+  - `integration`: 本次の Rust 変更は `encode_animation` の duration マッピング
+    のみ。既存の duration 系テスト（`test_native_encoder_floor_is_1ms_…` など）
+    は**範囲内なので挙動不変**で、成果物あり 777 passed のまま。
+  - macOS 2 セル（§21.4 のインフラ cancelled）— 同じ形なら
+    `gh run rerun <id> --failed` で再走、コード起因として掘らない。
+  - **Windows integration 3 セル**: 新規テストのクロスプラットフォーム性。
+    `test_znn_folder_rule.py` は `model_lib`（tmp_path）配下の**相対 name
+    列**と `pytest.raises` の文言だけを見ており、**パス文字列の等値比較は
+    していない**（`get_full_path` の戻り値は `str(model_lib / …)` で OS
+    ネイティブ形式そのもの）。symlink テストは `os.name != "posix"` で
+    skip。`tests/test_upload.py` の新規 2 本は hub を呼ばない stub のみ。
+- **fuzz-long の週次 run**（本次は `znn-codec` の**lib test と
+  `encode_animation` の duration マッピング**のみ変更。`decode_still` が
+  駆動する `webp_decode` ターゲットの到達面は不変。`encode_animation` は
+  fuzz ターゲットではない）。
+- main マージ後の `web-bundle.yml` 初回実走（§8.8 から継承）。本次は
+  `pyproject.toml`・`src/`・`vite.config.ts` 無変更なのでトリガーしない。
+- code-scanning #188/#189 の main 再スキャンでのクローズ（§10.4 から継承）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
+- **zenwebp 0.5.0** の dependabot PR（宣言 `^0.4.4` の外なので範囲変更が
+  必要 = マージはユーザー判断・§16.2/§18.6/§21.6 の既記録どおり）。
+  **本次の 24 bit クランプは zenwebp の版に依存しない**（上限値は WebP
+  仕様側の ANMF フィールド幅で、0.4.6 がそれを強制している）。
+- **§22.4 に記録した範囲外の盲目点**（`py/upload.py` の同名宛先 rename・
+  avatar proxy の 304 コンマ列・zenwebp の 10,000 フレーム decode 上限と
+  encode 側の非対称）は、担当段階を分けて次ラウンド以降で扱う判断。
