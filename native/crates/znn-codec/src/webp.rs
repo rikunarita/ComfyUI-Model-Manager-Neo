@@ -524,6 +524,22 @@ mod tests {
         );
         assert!(matches!(guard_canvas(0, 1), Err(WebpError::Canvas(_))));
         assert!(matches!(guard_canvas(1, 0), Err(WebpError::Canvas(_))));
+        // ...and the dimension ceiling VALUE is the WebP format maximum, pinned
+        // LITERALLY: measured, `MAX_DIMENSION` 16384 -> 16383 survived the suite
+        // because every assertion above spells the constant symbolically, so a
+        // narrowed ceiling would silently reject legitimate 16384-wide previews.
+        assert!(
+            guard_canvas(16384, 1).is_ok(),
+            "16384 is the WebP format max"
+        );
+        assert!(
+            guard_canvas(1, 16384).is_ok(),
+            "and it applies to both axes"
+        );
+        assert!(
+            matches!(guard_canvas(16385, 1), Err(WebpError::Canvas(_))),
+            "one pixel past the format max is refused"
+        );
         // pixel ceiling: 8192 x 8192 is EXACTLY MAX_PIXELS and stays legal
         assert!(
             guard_canvas(8192, 8192).is_ok(),
@@ -923,6 +939,90 @@ mod tests {
         );
 
         match decode_still(&patched) {
+            Err(WebpError::Canvas(_)) => {}
+            other => panic!("an overstated VP8X canvas must be refused as Canvas, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn animation_canvas_guard_rejects_empty_and_oversized() {
+        // `canvas_guards_reject_empty_and_oversized` pins the same guard on the
+        // STILL encoder. Measured: deleting `encode_animation`'s `guard_canvas`
+        // call survived the whole Rust suite, so the animation entry point was
+        // the one place the module doc's "every entry point guards the canvas
+        // dimensions and the pixel count BEFORE allocating" promise was
+        // unpinned — and the animation leg is the one that multiplies the
+        // canvas by a frame count.
+        //
+        // The frame list is deliberately EMPTY: with the guard in place the
+        // canvas is refused before the buffer length is ever looked at, so the
+        // test separates `Canvas` from `BufferMismatch` without allocating the
+        // 256 MB a real over-ceiling frame would need. Drop the guard and every
+        // case below turns into `BufferMismatch` — or `Encode`, for the zero
+        // canvas, from zenwebp's own dimension check — instead of `Canvas`.
+        let opts = WebpEncodeOpts::default();
+        for (w, h) in [
+            (0, 1),
+            (1, 0),
+            (MAX_DIMENSION + 1, 1),
+            (1, MAX_DIMENSION + 1),
+            (8193, 8192),
+            (MAX_DIMENSION, MAX_DIMENSION),
+        ] {
+            let err = encode_animation(&[Vec::new()], w, h, &[100], 0, &[], &opts).unwrap_err();
+            assert!(matches!(err, WebpError::Canvas(_)), "{w}x{h} -> {err}");
+        }
+    }
+
+    #[test]
+    fn decode_animation_refuses_an_overstated_vp8x_canvas_before_decoding() {
+        // Mirror of `decode_still_refuses_an_overstated_vp8x_canvas_before_decoding`
+        // for the animation leg. Measured: deleting BOTH canvas guards of
+        // `decode_animation` — the header probe on `ImageInfo::from_webp` and
+        // the one on `AnimationDecoder::info()`'s canvas — survived the whole
+        // Rust suite, because every other animation fixture's header agrees
+        // with its bitstream and each guard then looks redundant in isolation.
+        // The pair is what the module doc promises, and without it a hostile
+        // VP8X canvas is paid for: `decode_all` materialises every frame at the
+        // CLAIMED geometry, up to zenwebp's own 1 GiB retained-memory budget.
+        let webp = encode_animation(
+            &[
+                solid(8, 8, [10, 20, 30, 255]),
+                solid(8, 8, [30, 20, 10, 255]),
+            ],
+            8,
+            8,
+            &[100, 100],
+            0,
+            b"fake-icc",
+            &WebpEncodeOpts::default(),
+        )
+        .expect("encode anim");
+        let idx = webp
+            .windows(4)
+            .position(|w| w == b"VP8X")
+            .expect("an animation carries a VP8X chunk (ANIM requires it)");
+        let mut patched = webp.clone();
+        // VP8X payload: flags(1) + reserved(3), then canvas width-1 and
+        // height-1 as 3-byte LE integers. 9000x9000 = 81 Mpx sits ABOVE this
+        // module's 64 Mpx ceiling and still BELOW zenwebp's own 100 Mpx
+        // `Limits::max_total_pixels`, so the refusal is ours, not the codec's.
+        patched[idx + 12..idx + 15].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+        patched[idx + 15..idx + 18].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+
+        let info = ImageInfo::from_webp(&patched).expect("the patched header is still readable");
+        assert_eq!(
+            (info.width, info.height),
+            (9000, 9000),
+            "fixture precondition"
+        );
+        let claimed = u64::from(info.width) * u64::from(info.height);
+        assert!(
+            claimed > MAX_PIXELS,
+            "the fixture must sit above the ceiling it trips ({claimed} px)"
+        );
+
+        match decode_animation(&patched) {
             Err(WebpError::Canvas(_)) => {}
             other => panic!("an overstated VP8X canvas must be refused as Canvas, got {other:?}"),
         }
