@@ -3500,3 +3500,352 @@ fast-forward で push した。push は token をリモート URL インライ�
 - **§22.4 に記録した範囲外の盲目点**（`py/upload.py` の同名宛先 rename・
   avatar proxy の 304 コンマ列・zenwebp の 10,000 フレーム decode 上限と
   encode 側の非対称）は、担当段階を分けて次ラウンド以降で扱う判断。
+
+## 23. ツールチェーン系統 第 10 厳密精査と第 6 並行セッション統合（2026-12-15・dev tip `d3589ef` 起点）
+
+旧計画書の「ツールチェーン現代化・設定統合」段階（アップロード preflight ハッシュの
+native 化／Node 26 化／Ruff ピンの更新／uv 導入（開発・CI 層限定）／mypy 設定の
+pyproject 統合＋prettier・stylelint 設定の package.json 統合／設定ファイル全面見直し／
+zenwebp によるプレビュー WebP 刷新／`py/utils.py` の残り requests 2 箇所の aiohttp 化
+——の 8 項目）を、§11–§21 の全セッションが修正済みである起点 `d3589ef` に対して
+再精査した。
+
+**並行セッションの検知と統合**: 5 コミットをコミットし終えた後の `git fetch` で
+remote dev の前進を **1 度**検知した。相手は**同一起点 `d3589ef`**・**同じ
+「第 9 厳密精査」**を名乗り、しかも **`fix(native,preview): アニメ WebP の
+24 bit ANMF 上限`** を **本次が見つけた実装修正 1 件目と同一欠陥**として先に
+着地させていた（§22.1-1）。§10/§13.10/§14.1/§18.4/§20.4/§21.0 の手順どおり
+**`origin/dev`（`cbfffc7`）へリセットして独自分だけを選び直して再適用**し、
+**節番号は相手の着地分を尊重して本節を §23 / verification §21 へ繰り下げ**た。
+
+**放棄した重複実装は 4 件**（すべて相手の版を全面採用・§23.4）:
+
+| 本次の版（放棄）                                                                                             | 相手の版（採用）                                                                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `py/utils.py` の `_MAX_FRAME_DURATION_MS` + 両脚 `min(...)`（Python 側の 24 bit クランプ）+ pytest 回帰 1 本 | `native/crates/znn-codec/src/webp.rs` の `frame_duration_ms()` + `MAX/MIN/DEFAULT_FRAME_DURATION_MS`（累積タイムスタンプ段と `finalize` 段の**両方**から通す）+ Rust 回帰 1 本 |
+| `test_avatar_content_type_sniffing_covers_every_documented_magic`                                            | `test_sniff_image_content_type_recognises_every_documented_magic`（**truncated RIFF・64 byte 窓の KNOWN LIMITATION・SVG 2 形まで網羅しており本次版より強い**）                 |
+| `test_avatar_proxy_url_only_proxies_https_hub_urls`                                                          | `test_avatar_proxy_url_requires_https_and_wraps_the_url_safely`（scheme 4 形 + host 全 domain + 符号化の往復）                                                                 |
+| `test_decode_json_replaces_undecodable_bytes_like_requests_text_does`                                        | `test_decode_json_survives_invalid_utf8_the_way_requests_does`（**LookupError 再試行脚の `replace` まで固定済み**）                                                            |
+
+相手の版が本次版を**すべての点で包含**していたこと、および 24 bit クランプを
+Python 側へ置くと **dev の `ci.yml verify` はコミット済み成果物で走る**ため
+回帰テストが赤くなる（= 相手がコミットメッセージに明記した判断）ことを実測で
+確認のうえ、**本次の Python 側クランプとその pytest テストは撤回**した。
+
+**本次の結論は「実装修正 1 件・テスト網の穴 12 件の充填（Python 8 + Rust 3 +
+恒久設定 1）・恒久設定の穴 1 件の充填・『修正しない』判断 24 項目の記録」**。
+変異実測は **185 件**（Python 139・Rust 46）を 1 件ずつ適用し、初回ラウンド
+（150 件）は **CAUGHT 91 / SURVIVED 52 / 無効 anchor 7**（無効 7 件は anchor を
+一意化して再実測、**7 件すべて CAUGHT** = 網の穴ではなく anchor の書き間違い）。
+生存 52 件と読書で得た 1 件を合わせて**実穴 16 件**（Python 12・Rust 3・
+恒久設定 1）を特定し、**相手の重複 4 件を引いた本次の独自 12 件**を充填した。
+**統合後の再実測は Python 15/15・Rust 4/4 = 19/19 CAUGHT**（§23.3）。
+
+変更は `py/utils.py`・`native/crates/znn-codec/src/webp.rs`（Rust テストのみ）・
+`tests/`×4・`tests/pytest.ini`・`Agent/*`。**`web/` バンドル・`src/` 前端ソース・
+出荷バイナリ 10 本・CI ワークフロー 7 本・依存定義・README 4 言語・`docs/` は
+無変更**（`pnpm exec vite build` の再生成差分は `web/version.yaml` の `build_time`
+1 行のみ、`web/manager.js` は md5 `82a3a4f25e51f5384bf26ff0ebb12cba` が前后で同一
+を実測 → 規程どおり復元）。
+
+### 23.1 実装修正（機能バグ 1 件）
+
+**単一フレーム（still）入力に canvas 事前ガードが無く、315 KB の PNG が
+1 572 MB のピーク RSS を起こしていた** ——
+`py/utils.py::_encode_preview_webp_native` の still 脚。
+
+歩行脚は `_guard_animation_budget` で**物化する前に**上限拒否する（§16.1）のに、
+still 脚は `image.convert("RGBA")` + `tobytes()` で**全量を物化してから**
+`encode_still` の `guard_canvas` が拒否していた。PIL の decompression-bomb 検査は
+代替にならない: **89 478 485 px で warning、その 2 倍の 178 956 970 px で初めて
+error**で、これは本 module の 64 Mpx 上限の**4 倍**にあたる。A/B 実測
+（10 000 × 10 000 px の単色 PNG、**実ファイル 315 709 B**、`ru_maxrss` を
+同一プロセス内で encode 呼び出しの前後から読む）:
+
+| 状態                 | encode 前 | encode 後    | 結果                               |
+| -------------------- | --------- | ------------ | ---------------------------------- |
+| 修正前（ガード無し） | 42 MB     | **1 572 MB** | 拒否（`webp canvas out of range`） |
+| 修正後（ガード有り） | 42 MB     | **45 MB**    | 拒否（`codec ceiling`）            |
+
+すなわち **約 4 850 倍のメモリ増幅**で、しかも**どちらみち拒否される**画像に
+対して支払っていた。ソースは size 上限の無いプレビュー取得（§20.6 が記録する
+「pipeline の唯一の無制限メモリ点」）経由なので、外部 CDN の小さな body 1 本で
+ComfyUI プロセスを 1.5 GB 押しにできた。修正は `image.size`（ヘッダから来る）
+による 1 行の事前ガードで、`n_frames=1` は docstring どおり「canvas 上限検査その
+もの」（64 Mpx × 4 B = 256 MB < 1 GiB なので総量分岐は発火しない）。
+**外側の恒久文言は不変**（"Unsupported or corrupt preview image"）、内側の文言
+だけが変わり、既存テストのどちらも内側文言を pin していないことを grep で確認
+のうえ変更した。
+
+**rename しなかった判断**: `_guard_animation_budget` を still にも使うため名前が
+合わくなるが、該当シンボル（`_guard_animation_budget` /
+`_MAX_ANIMATION_FRAME_PIXELS` / `_MAX_ANIMATION_RGBA_BYTES`）は **52 箇所**
+（`Agent/MEMO.md`・`Agent/verification.md` の**過去記録を含む**）にあり、歴史記録
+は書き換えない規程のため rename は行わない。代わりに docstring へ
+「単一フレーム呼び出しは canvas 上限検査そのもの」「接頭辞の `_animation_` は
+読む定数名が歩行脚の予算ミラーであること由来で、実体はプレビュー符号化全体の
+RGBA 展開予算」を明記した。
+
+### 23.2 テスト網の穴（実測 SURVIVED → 充填）
+
+Python（`tests/test_http.py` 2・`tests/test_model_info_route.py` 5・
+`tests/test_webp.py` 1・`tests/test_distribution.py` 1）:
+
+| 変異（実測 SURVIVED）                                                                                                                          | 充填と実害                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `_fetch_avatar_bytes` の `headers=_UA` → `headers=None` / `max_bytes` 4 倍化                                                                   | `test_fetch_avatar_bytes_passes_the_user_agent_and_the_cap` —— §20.3 の `test_every_fetcher_passes_its_params_and_headers_to_the_hub` は **4 つの fetcher が引数を aiohttp へ渡すこと**を固定するもので、**呼び出し側が渡していること**は固定しない。同一呼び出し箇所の timeout は AST ゲートが既に固定済みなのに、隣の header が無検査だった。hub CDN は UA 依存で、欠落は「avatar が黙って消える」403 になる                                                                                                                                          |
+| search sweep の `if pending:` キャンセル＋settle gather 除去                                                                                   | `test_search_sweep_cancels_providers_that_exceeded_the_budget` —— §20.6 は「観測差はレイテンシのみ」と記録して追ピンしなかったが、**client disconnect 側は既に固定済みで、timeout 側（＝通常系）が無検査**だった点が本次で分かった。部分結果は同一でも、サーバ側には**結果を読む者がいないまま接続を保持し続ける coroutine**が残る（テストプロセスでは pending のまま破棄される task）。§20.6 の判断を**部分的に訂正**                                                                                                                                  |
+| `get_image_preview_data` の妥当性検査 `hit[0] == mtime_ns and hit[1] == size` → `hit is not None`（および mtime 側のみ・size 側のみの 3 変異） | `test_preview_encode_cache_invalidates_on_a_changed_file` —— **cache が無効化されることを証明するテストが 1 本も無かった**。route の ETag は**ファイルから**計算されるので、再符号化されたプレビューは新しい ETag で答えながら、その裏の cache は**古い WebP バイト**を渡す = 新しい tag の下の stale 200 で、client 側の `no-cache` では直らない。**本サンドボックスの overlayfs では連続 5 回の書き込みが全て同一 `st_mtime_ns`**（実測）なので、壁時計に頼ったテストは size 側しか調べず mtime 側が腐っても緑になる——`os.utime` で両側の値を固定した |
+| `_PREVIEW_ENCODE_CACHE` の退避ループ除去                                                                                                       | `test_preview_encode_cache_is_bounded` —— `_AVATAR_CACHE` / `_AVATAR_PROXY_CACHE` / `HF_UPLOAD_TASKS` は既に固定済み（§20.3）で、**preview 符号化 cache だけが無検査**。1 エントリが符号化済み WebP 1 枚ぶん                                                                                                                                                                                                                                                                                                                                            |
+| preview 符号化の `utils.cpu_executor()` → `io_executor()`                                                                                      | `test_preview_encode_runs_on_the_cpu_pool` —— §16.5/§18.6/§20.6 が「範囲外」と記録し、§21.6 が**次ラウンド以降の残件**としていた穴。io プールはダウンロード・hub 呼び・hygiene walk が共有する 8 スロットで、1000 模型的な grid 更新がダウンロードの進捗報告スレッドを枯渇させる（2 つのプールが存在する理由そのもの）                                                                                                                                                                                                                                  |
+| preview ETag の `f'"{mtime_ns:x}-{size:x}"'` から size 側（および mtime 側）を消す                                                             | `test_preview_etag_carries_the_size_as_well_as_the_mtime` —— ETag は `private, no-cache` を機能させる本体で、一致すれば 304 で**client の古いバイトが残る**。mtime を保持したまま中身だけ替える工具（`shutil.copy2`・`rsync -t`・多くの editor の atomic save）が**同一 ETag で異なるバイト**に返し、`PREVIEW_CACHE_CONTROL` の注記が記録する「primary swap が revert した」現象そのものになる                                                                                                                                                          |
+| `_not_modified` の逗号区切りリスト解釈（`.strip()` 付き）除去                                                                                  | `test_not_modified_accepts_a_conditional_etag_list` —— RFC 9110 §13.1.2 は `If-None-Match` に**複数 tag** を許す。既存リクエストは全部単一 tag だったため全緑で生存。落ちても 304 ではなく 200 全本文（帯域退化）なので**正確性ではなく観測されにくさ**が理由で誰も気づかなかった                                                                                                                                                                                                                                                                       |
+| still 脚の canvas 事前ガード除去（§23.1 の修正）                                                                                               | `test_a_still_source_is_refused_before_pil_materialises_it` —— 上限を monkeypatch で縮め、**native API レコーダで「符号化器に一切到達しないこと」**を固定（`test_a_still_webp_input_is_decoded_by_the_native_codec` と同じ junction idiom）。正確に MAX_PIXELS は合法（排他的上限）も同時に固定                                                                                                                                                                                                                                                         |
+
+Rust（`native/crates/znn-codec/src/webp.rs`、新規 2 テスト + 既存 1 本への literal 検証追加）:
+
+| 変異（実測 SURVIVED）                                                                                                                     | 充填と実害                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `decode_animation` の **canvas guard 2 箇所を同時に**除去（`ImageInfo::from_webp` の header 探査と `AnimationDecoder::info()` の canvas） | `decode_animation_refuses_an_overstated_vp8x_canvas_before_decoding` —— §21.2 が still 側で作った fixture の animation 版。VP8X の canvas だけを書き換えた 9000×9000 = 81 Mpx（**本 module の 64 Mpx 上限より上・zenwebp 自身の 100 Mpx `Limits::max_total_pixels` より下**なので拒否は我もの）で、`decode_all` が**主張された geometry で全フレームを物化する**前に拒否されることを固定。**どちらか片方だけ消す 2 変異は相互に冗長なので生存し続ける**（＝等価）、両方消した変異が CAUGHT へ転じた |
+| `encode_animation` の `guard_canvas(w, h)` 除去                                                                                           | `animation_canvas_guard_rejects_empty_and_oversized` —— still 符号化器の同名 guard は `canvas_guards_reject_empty_and_oversized` が固定済みで、**animation 入口だけが無検査**だった。animation は canvas にフレーム数を掛ける側。frame を**空**で渡して `Canvas` と `BufferMismatch` を区別する作り（本物の上限超過 frame = 256 MB を確保せずに済む）。除去すると 0 canvas は zenwebp の `Encode(InvalidDimensions)` に、他は `BufferMismatch` へ化ける                                             |
+| `MAX_DIMENSION` 16384 → 16383                                                                                                             | `canvas_guards_are_exclusive_at_both_ceilings` へ **literal 16384 / 16385 の 3 検証を追加** —— 既存の全検証が `MAX_DIMENSION` を**記号的**に書いていたため、値そのものを動かすと全緑だった（`MAX_PIXELS` は §21.2 の Python 側 mirror が値を固定済み、dimension は無検査）。16384 は WebP の format 上限なので、狭めると**合法な 16384 幅のプレビューを拒否**する                                                                                                                                   |
+
+恒久設定（`tests/pytest.ini`）:
+
+- **`asyncio_default_fixture_loop_scope` が未設定**で、CI の全走査（両 job・
+  integration の 3 OS）が `PytestDeprecationWarning` を出していた。日志が汚れる
+  ことより**値が暗黙のままで、pytest-asyncio の更新が async fixture の event loop
+  スコープを黙って変える**ほうが問題。インストール済み plugin 1.5.0 の
+  `_pytest_asyncio_fixture` を一次実査:
+
+  ```python
+  default_loop_scope = config.getini("asyncio_default_fixture_loop_scope")
+  if default_loop_scope == "fixture-scope":
+      default_loop_scope = fixturedef.scope
+  loop_scope = func._loop_scope or default_loop_scope or fixturedef.scope
+  ```
+
+  未設定の ini は `""`（falsy）なので `loop_scope` は `fixturedef.scope` へ落ちる
+  —— つまり **`fixture-scope` が「今日の挙動を正確に固定する」つづり**で、plugin が
+  予告する将来既定は `"function"`。本 suite の async fixture は全て function
+  スコープなので当面 2 つは一致するが、**class/module/session スコープの async
+  fixture が現れた日に diverge する**。`function` を書いても警告は消えるがそれは
+  **将来既定を書いている**ことになるため、`fixture-scope` を採用し、
+  `test_the_pytest_config_pins_the_asyncio_fixture_loop_scope`
+  （tests/test_distribution.py）が**値そのもの**を固定（未設定化・`function` 化の
+  両変異で赤くなることを実測）。`asyncio_default_test_loop_scope` は plugin 既定が
+  既に `"function"` で警告も無いので**追記しない**。`asyncio_mode` は "strict" の
+  まま（全 async テストが明示 `@pytest.mark.asyncio` を持つ）。
+
+### 23.3 充填後・統合後の再実測
+
+`PYTHONDONTWRITEBYTECODE=1` + pre-flight 前と全変異後の `__pycache__` 削除 +
+**無変異 pre-flight 必須**（§18.2/§21.1 の教訓）を守った台本で再実測した。
+
+- **統合前**: Python 23 + 4 + 4 = 31 件 → 適用直後の判定は CAUGHT 28 /
+  SURVIVED 2 / 無効 anchor 1。無効 anchor（`x.decode_replace2`）は anchor を直して
+  CAUGHT。**唯一の生存 `x.proxy_quote` は充填テストが甘かった**——署名の無い URL
+  しか渡していなかったので `quote(url, safe="")` 除去を判別できず、署名付き URL の
+  往復検査を同一テストへ足して CAUGHT へ転じた（**该テストは §23.4 のとおり相手の
+  版へ譲ったが、教訓は残す**）。`fix1_clamp_native_leg`（native 脚の `min` 除去）は
+  構造的 no-op の等価変異として記録（**该クランプ自体は相手版へ譲って撤回済み**）。
+- **統合後（`origin/dev` = `cbfffc7` 上に独自分を再適用）**: Python **15/15 CAUGHT**
+  （still 脚ガード・avatar UA/cap・sweep timeout cancel・cache 妥当性 3 変異・
+  cache 退避・cpu プール・ETag 2 変異・`_not_modified` 2 変異・pytest.ini 2 変異）、
+  Rust **4/4 CAUGHT**（`decode_anim_both_guards` / `encode_anim_canvas_guard` /
+  `max_dimension_value` / `max_pixels_value_rs`）。pre-flight は **786 passed**。
+- **教訓**: 充填テスト自体も変異で再実測しないと、上の `x.proxy_quote` のように
+  **穴を塞いだつもりで塞がっていない**（fixture が標的の変異を判別できる input を
+  持たない）失敗を自己証明できない。§18.2 の「CAUGHT はテストが走っている証拠で
+  はない」に対応する本変種の怖さは**逆方向**で、**「新規テストが緑であることは、
+  そのテストが標的の変異を捕まえる証拠ではない」**。充填後は必ず**その変異を
+  再適用して CAUGHT を確認**すること。
+- **本次も台本の欠陥を 1 件自己検出**（§22.2 が記録した相手と同じ系譜の**別変種**）:
+  復元検証を `git diff --quiet` で書いていたため、**意図的に変更したファイル**
+  （`py/utils.py`・`native/.../webp.rs`）が存在するだけで全変異が
+  `FATAL: tree not restored` になり、Rust 側はその復旧パス自体が
+  `shutil.copy2(path, path)` の `SameFileError` で落ちた。**復元検証は「git との
+  差分」ではなく「メモリ上の原文との一致」で書く**のが正。
+
+### 23.4 精査して「修正しない」「譲る」と判断した箇所（誤修正防止の記録）
+
+**並行セッションへ譲った 4 件**（§23 冒頭の表。相手の版が本次版をすべての点で
+包含していたため、**本次の版は撤回**した。24 bit クランプの Python 側実装を
+残すと、dev の `ci.yml verify` がコミット済み成果物で走る関係上
+**回帰テストを pytest 側に置けない**＝クランプが効いていることを dev で機械固定
+できなくなる、という相手の判断も正しい）:
+
+1. 24 bit ANMF のフレーム遅延クランプ（Rust 側 `frame_duration_ms()` を採用）
+2. `_sniff_image_content_type` の網羅
+3. `avatar_proxy_url` の scheme / host / `quote` ゲート
+4. `decode_json` の `errors="replace"`（requests parity）
+
+**等価・到達不能と実測した変異（追ピンしない）**
+
+- `client_timeout` の `float(timeout)` 除去 —— 全呼び出し側が float か tuple で、
+  float の float() は恒等。
+- `TCPConnector(limit=24)` / `ttl_dns_cache=300` —— **調整定数**（§13.6 の
+  H4/H10 と同一判断。値を固定するテストは将来の正当な調整を縛る）。
+- `decode_json` の `(charset or "").strip()` から `.strip()` 除去 —— §20.6 既記録。
+- `fetch_preview` の `or ""` 除去 / read と raise の順序入れ替え —— §20.6 /
+  §13.6 H2 / §14.6 既記録。
+- `close_session` の `or session.closed` 除去 —— aiohttp の `close()` 自身が
+  冪等なので結果同一（docstring の "Idempotent" は aiohttp の保証の再述）。
+- `install_cleanup_hook` の `not hasattr(app, "on_cleanup")` 除去 —— AttributeError
+  が同じ外側 `except Exception` で握られ、**debug 日志の文言以外**の観測差が無い。
+- `_resolve_local_preview` の `int(parts[3])` → `abs(int(parts[3]))` —— 負 index は
+  **route の `folders[index]` と同じ意味論**で、実体は realpath ガードの内側の型
+  ルート内。抜けない。`abs()` の方が**挙動を変える**（単一フォルダの型で `-1` が
+  拒否になる）ので、現行が mirror として正しい。
+- `_guard_animation_budget` の `int(w) * int(h)` キャスト除去 —— §18.6/§20.6 既記録。
+- `save_model_preview` の `url == "undefined"` / `not url` / `headers or {}` の 3 変異
+  —— 前 2 つは §20.6/§18.6 既記録（後の門へ落ちて**同一文言**、または warning 1 件
+  増えるだけで挙動ではなく日志の差）、3 つ目は aiohttp が None と `{}` を区別しない。
+- `resolve_preview_sources` の `url == "undefined"` skip 除去 —— §20.6/§18.6 既記録。
+- `resolve_file_content_type` の cache 書き込み除去 —— §21.4 既記録。
+- `fetch_hub_readme` の `MAX_README_BYTES` 2 倍化と `if not raw` → `if raw is None`
+  —— §20.6 既記録。
+- `_sha256_of_file` の `core_if_enabled()` → `core()` / `report_progress` の 0.4 s
+  閾値 → 0.0 —— §19.4 / §20.6 既記録。
+- `_write_preview_content` の **kind 判定を magic 優先へ入れ替え** —— 本次の新知見。
+  生存するが**等価変異ではなく挙動変更**で、しかも現行順序が文書化された意図
+  （`_sniff_kind` の docstring: 「MIME ラベルを信頼できないとき」の代替）。
+  MIME `image/*` + 実際は video の body は現行で RuntimeError（宽容 skip）、
+  magic 優先で video として保存され、どちらにもセキュリティ差が無い。**順序は
+  設計判断**なので今回は触らない（将来変えるなら §12.5 の「AVI/WMV/FLV の magic は
+  拡張しない」と一緒に直す話）。
+- Rust: `guard_canvas` の `u64::from(w) * u64::from(h)` を unchecked に —— 直前の
+  dimension 検査で w, h ≤ 16384 なので積は 2^28 未満、**overflow 経路が存在しない**。
+- Rust: `decode_animation` の canvas guard を**片方だけ**除去（2 変異）—— 互いに
+  冗長で同じ `Canvas` を返す。**両方除去が CAUGHT**（§23.2）。
+- Rust: `decode_still` の decode 後 guard / length 検査、`decode_animation` の
+  `is_empty() → NoFrames`、`rgb_to_rgba` の `with_capacity`、
+  `encoder_config` の quality/method clamp —— **すべて §21.4 既記録**を本次も独立に
+  同一結論で確認（zenwebp 0.4.6 の registry ソースで再実測: `with_quality` は
+  `quality.clamp(0.0, 100.0)`、`with_method` は `method.min(6)`）。
+- Rust: `encode_still` の `if !icc.is_empty()` 除去（空 profile を常に渡す）——
+  観測差が無い（ICCP chunk は増えず、`decode_still` は `unwrap_or_default()` で
+  空を返す）。等価。
+- Rust: `encode_animation` の `saturating_add` → `wrapping_add` —— 飽和には
+  **累計 4 294 967 295 ms（49.7 日）**の animation が必要で、到達経路が無い。
+  **§22.1-1 が KNOWN LIMITATION として同一実測を記録済み**（300 フレーム ×
+  16 777 000 ms で末尾 42 フレームが 0 ms）で、本次の独立実測も同じ結論。
+
+**本次も触らない判断（Other）**
+
+- **`decode_json` の既定 charset** —— `requests` は `encoding is None` のとき
+  `apparent_encoding`（charset_normalizer）で推測するが、Neo は utf-8 に落とす。
+  docstring が「RFC 8259 が JSON に課し、ここで扱う全 hub が配る値」と明記する
+  **文書化された意図的 diverge**。
+- **`_sniff_image_content_type` / `_sniff_kind` の BMP 判定が 2 バイト magic**
+  （`BM` で始まる何でも image/bmp）—— upstream 同型の既定。**本次も最初は
+  「`BM` + 非 BMP は octet-stream」と期待してテストが失敗し、実装のほうが正しい
+  ことを実測で確認して期待側を直した**（§22.3 も同一実測を記録）。厳密化は挙動
+  変更なので行わない。
+- **`_AVATAR_PROXY_CACHE` の worst case**（`_AVATAR_PROXY_LIMIT` 96 ×
+  `_AVATAR_PROXY_MAX_BYTES` 5 MiB = 480 MiB）—— 両方とも §20.6/§20.3 が
+  「退避ループの存在は固定、数値は固定しない」と記録した調整定数。単一 object の
+  上限は **streaming 中**に効く（§19.2）ので 1 エントリが上限を超えることは無い。
+- **preview 符号化 cache と ETag の (mtime_ns, size) 鍵** —— 同一 tick 内に
+  **同一 size で別内容**へ差し替えられた場合に見分けられない（本サンドボックスの
+  overlayfs は連続書き込みで mtime が動かなくても実測済み）。スキャン側と同じ
+  stat ベース鍵の**既知の限界**で、content hashing は §5 が大容量モデルで採用しない
+  と記録済みの判断。本次は「鍵が効いていること」を固定し、鍵の設計は変えない。
+- **`.prettierignore` の孤児コメント**（「Vendored third-party code & prebuilt
+  binaries (ZipNN)」の見出しの下にエントリが無い——`third_party` は撤去済み）——
+  挙動への影響ゼロの cosmetic で、§11.5 が fallow の informational notes について
+  「設定削除は将来の glob 変更時の保険を外すため行わない」と記録したのと同判断。
+- **`aiohttp.TCPConnector(enable_cleanup_closed=True)`** —— Python 3.13.5 では
+  `DeprecationWarning: enable_cleanup_closed ignored because
+python/cpython#118960 is fixed`（本次の実測、CI の 3.12 では出ない）。引数を消すと
+  **3.12 系での socket 後片付けを弱める**ので削除しない。警告は production では
+  表示されず、`-W error` も使っていない。
+
+### 23.5 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7/§11.6/§12.6/§13.8/§14.7/§16.6/§17.5/
+§18.7/§19.5/§20.7/§21.5/§22.6 の結論を本次も維持）。本次の変更は `py/utils.py`・
+Rust の test module・`tests/`×4・`tests/pytest.ini`・`Agent/*` のみで、
+**ワークフロー 7 本・dependabot 5 エントリ・トリガー・permissions は 1 行も動かして
+いない**。dev push は既存の `push: branches: [main, dev]` で CI / native / Security を
+自動受信する（`web-bundle` は main 限定、`fuzz-long` は schedule のため不出発）。
+
+- **zizmor 1.31.1（CI ピン）`--offline --config .github/zizmor.yml .github` 実走** →
+  **`No findings to report. Good job! (16 ignored, 52 suppressed)`** = §18.7 の
+  baseline と**完全一致**（ワークフロー無変更なので +0 が正しい）。
+- **actionlint 1.7.12 実走** → 既知の `windows-11-vs2026-arm` ラベル未収録のみ
+  （native.yml 107 / 737 / 941 / 1160 / 1167）で**新規 0**。
+- **`uv lock --check`** → `UV_INDEX_URL` / `PIP_INDEX_URL` を外して **rc=0**
+  （`Resolved 61 packages`、`git status uv.lock` は無変更）。§16.5/§20.1 の
+  ミラー環境誤報を本次も独立に確認。
+- **`scripts/check_yanked_crates.py` 実走** → `scanned 170 pinned crates across
+2 lockfile(s)` / `PASSED — no yanked pins` / **exit 0**、`problems` も空
+  （§19.6 の実測を本次も再現）。
+- **zenwebp の crates.io sparse index を一次再確認** → 14 records、`0.4.5` のみ
+  yanked、max = **0.5.0**。`native/NOTICE` の「resolved 0.4.6 / 宣言 floor 0.4.4 /
+  0.4.5 yanked / max_stable 0.5.0」と `native/Cargo.toml` の範囲主張が**すべて
+  現実に一致**していることを実測（§11.2-5 / §21 の記録がまだ正しい）。
+- **残るユーザー専任**: `delete_branch_on_merge = true`（§8.7 —— dev→main を UI
+  マージするたびに `dev` が自動削除される。off を推奨。本次も変更しない）。
+
+**環境の注意（次回セッション向け・本次の実測）**:
+
+(a) **husky の pre-commit は `ruff` を PATH から解決する**（lint-staged の
+`ruff check --fix --force-exclude`）。本サンドボックスの既定 PATH には
+**システム ruff 0.11.2** が入っており、pin 済みの **0.17.5**（`.venv/bin/ruff`）
+と別物だった。0.11.2 は **UP038**（`isinstance(x, (A, B))` → `A | B`）を
+still 推奨するため、**`.venv/bin/python -m ruff check tests` では 0 件**の
+`tests/test_http.py` 2 箇所が hook だけで 2 件赤くなり、commit が
+`Reverting to original state` された（UP038 は 0.17 系で deprecated 扱い）。
+**リポジトリ側の欠陥ではない** —— README の規程どおり `uv sync --frozen` した
+venv を activate すれば PATH は 0.17.5 に解決され、CI と一致する。
+対策は **`.venv/bin` を PATH 先頭へ置いてから commit する**こと。§21.3 の
+Ruff ピン 3 箇所等値ゲートは pyproject / ci.yml / README badge を見るので
+**hook の PATH 解決は見ていない**が、それは hook の仕様（PATH 実行）で設定で
+直る類ではない。本次はドキュメント記録のみにとどめる。
+(b) Node は既定 v20.19.2 のため **nodejs.org 公式 tarball で v26.10.0**
+（CI と同一版）を取得して実走（§10.1/§18.7/§21.5(a) と同一手順）。
+(c) Rust は **rustup で stable 1.100.1**（CI の native-test と同一版）+
+rustfmt / clippy を新規導入。`rustup-init` の component 指定は
+`-c rustfmt -c clippy`（`--component rustfmt clippy` は引数エラーで失敗する
+——本次の実測）。
+(d) 本サンドボックスのメモリは **253 GB / 64 vCPU**（`Agent/environment-report.md`
+の 1 GiB / 2 vCPU は 2026-09-14 時点の古い記録）。§23.1 の peak RSS 実測は
+この大きい環境だからこそ出来た（1 GiB では OOM で死ぬ）。
+(e) `tests/pytest.ini` の `asyncio_default_fixture_loop_scope` 追記で
+**PytestDeprecationWarning は 0 件**へ。残る warnings の内訳は aiohttp の
+`enable_cleanup_closed` DeprecationWarning 40 件（§23.4 の Other 参照）と他で、
+**リポジトリ側の欠陥ではない**。
+
+### 23.6 残件（次ターンの実走確認対象）
+
+- 本次 push での `ci.yml`（`verify` + **`verify-no-native`**）/ `native.yml` /
+  `security.yml` の緑。特に:
+  - `verify-no-native` は本次の実測 **610 passed / 176 skipped**で、
+    **合計 786 = 成果物ありの 786 passed と整合**（`--collect-only` も 786 を
+    実測）。本次の独自 9 テストのうち **8 が native 非依存**で passed 側へ、
+    **1（still 脚の `test_a_still_source_is_refused_before_pil_materialises_it`）
+    が `_require_native()` で skip** 側へ増える（相手の tip は 602/175 = 777）。
+  - **Windows integration 3 セル** —— 本次の新規テストはパス文字列の等値比較を
+    しない（`os.path.realpath` 経由の key、`tmp_path` 配下、コンテナバイト、
+    `os.utime`）。
+  - `native-test` —— Rust は test module のみ変更で **214 + 4 passed**
+    （znn-codec lib / extended_band）、mm-core **5 passed**、
+    `cargo fmt --check` / `clippy -D warnings` 指摘 0。
+  - macOS 2 セル（§21.4 のインフラ cancelled）—— 同じ形なら
+    `gh run rerun <id> --failed` で再走、コード起因として掘らない。
+- **`native/bin` 10 本と Rust source の関係** —— 本次の Rust 変更は test module
+  だけなので**出荷バイナリの意味論は不変**。§22.1-1 の `frame_duration_ms()` は
+  **Rust 側の実装修正**なので、dev の `native/bin` はそれより古いまま
+  （`publish-bin` は main 限定 = §22.1-1 のコミットメッセージどおり）で、
+  main への次回ビルドで 10 本へ届く。
+- main マージ後の `web-bundle.yml` 初回実走（§8.8 から継承）。本次は
+  `pyproject.toml`・`src/`・`vite.config.ts` 無変更なのでトリガーしない。
+- code-scanning #188/#189 の main 再スキャンでのクローズ（§10.4 から継承）。
+- `delete_branch_on_merge` の扱い（§8.7・ユーザー決定）。
+- **zenwebp 0.5.0** の dependabot PR（宣言 `^0.4.4` の外なので範囲変更が
+  必要 = マージはユーザー判断・§16.2/§18.6/§21.6/§22.7 の既記録どおり）。
+- **§23.4 に記録した範囲内の盲目点**（`_write_preview_content` の kind 判定順序・
+  avatar cache の worst case 数値・(mtime_ns, size) 鍵の限界・
+  `enable_cleanup_closed` の 3.13.5 DeprecationWarning）は、担当を分けて
+  次ラウンド以降で扱う判断。
