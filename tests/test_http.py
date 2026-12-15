@@ -2556,3 +2556,160 @@ async def test_get_session_rebuilds_the_session_when_the_loop_changed():
     finally:
         await http_client.close_session()
         other.close()
+
+
+# ---------------------------------------------------------------------------
+# the avatar proxy's two remaining halves
+#
+# Measured 2026-12-15: `avatar_proxy_url` had no test at all, and two of the
+# six branches of `_sniff_image_content_type` (WebP and SVG) survived the whole
+# suite — the route test always feeds a PNG body back from its injected fetcher.
+# ---------------------------------------------------------------------------
+def test_sniff_image_content_type_recognises_every_documented_magic():
+    """The proxy's WHOLE reason to exist is the content type.
+
+    `py/search.py`'s module comment records it: ModelScope's CDN serves avatar
+    objects as `application/octet-stream`, "which browsers may refuse to paint
+    inside `<img>`", so the extension re-serves them with a sniffed type. The
+    route test injects a fetcher that always returns a PNG body, so the JPEG,
+    WebP and SVG branches were never exercised — measured: deleting the WebP
+    branch and the SVG branch each survived all 730 tests, and either one
+    silently returns `application/octet-stream` for those avatars, i.e. the
+    exact failure the proxy was built to remove.
+
+    Mirrors `test_sniff_kind_recognises_every_documented_magic` (the preview
+    pipeline's sibling sniffer) so both tables are pinned the same way.
+    """
+    search = import_ext("search")
+    sniff = search._sniff_image_content_type
+
+    jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    gif87 = b"GIF87a" + b"\x00" * 16
+    gif89 = b"GIF89a" + b"\x00" * 16
+    webp = b"RIFF\x00\x00\x00\x00WEBPVP8 "
+    bmp = b"BM" + b"\x00" * 16
+    svg = b'<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>'
+    svg_bare = b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"
+
+    assert sniff(jpeg) == "image/jpeg"
+    assert sniff(png) == "image/png"
+    assert sniff(gif87) == "image/gif"
+    assert sniff(gif89) == "image/gif"
+    assert sniff(webp) == "image/webp"
+    assert sniff(bmp) == "image/bmp"
+    assert sniff(svg) == "image/svg+xml"
+    assert sniff(svg_bare) == "image/svg+xml"
+    # anything unrecognised stays octet-stream: the proxy must not claim a type
+    # it cannot prove (a wrong type is what breaks the <img> in the first place)
+    assert sniff(b"") == "application/octet-stream"
+    assert sniff(b"not an image at all") == "application/octet-stream"
+    assert sniff(b"RIFF\x00\x00\x00\x00AVI ") == "application/octet-stream"
+    # a truncated RIFF must not be called WebP
+    assert sniff(b"RIFF") == "application/octet-stream"
+
+    # KNOWN LIMITATION, measured: the SVG probe only looks at the first 64
+    # bytes, so an SVG whose XML prolog / comment pushes `<svg` past byte 64 is
+    # reported as octet-stream. Recorded rather than "fixed" because widening
+    # the window is a behaviour change on a path that has never been observed
+    # (hub avatars are PNG/JPEG), and the failure mode is the pre-proxy one,
+    # not a wrong type.
+    late_svg = b"<!--" + b"x" * 80 + b"--><svg/>"
+    assert sniff(late_svg) == "application/octet-stream"
+
+
+def test_avatar_proxy_url_requires_https_and_wraps_the_url_safely():
+    """The URL builder in front of the proxy — measured to have no test.
+
+    `avatar_proxy_url` is what puts a hub avatar URL into the page, and it
+    applies the same two gates the route does (https + the host allowlist). The
+    route re-checks them, so dropping the builder's scheme gate does not open
+    the SSRF relay — but it does emit a proxy URL that the route then answers
+    with a 404, i.e. a permanently broken avatar for every http-only hub
+    response. Both halves are pinned so the two gates cannot drift apart.
+
+    The `quote(url, safe="")` encoding is pinned too: without it an avatar URL
+    carrying `&` or `#` would inject extra query parameters into the proxy
+    request (or truncate it at the fragment).
+    """
+    from urllib.parse import parse_qs, quote, urlparse
+
+    search = import_ext("search")
+    build = search.avatar_proxy_url
+
+    # nothing to route
+    assert build(None) is None
+    assert build("") is None
+
+    # the scheme gate: only https is proxied
+    assert build("http://resources.modelscope.ai/a.png") is None
+    assert build("ftp://modelscope.ai/a.png") is None
+    assert build("resources.modelscope.ai/a.png") is None
+    assert build("//resources.modelscope.ai/a.png") is None
+
+    # the host gate: exact host or a true subdomain
+    for domain in search._AVATAR_PROXY_HOSTS:
+        got = build(f"https://{domain}/a.png")
+        assert got is not None and got.startswith("/model-manager/avatar?url="), (domain, got)
+        assert build(f"https://resources.{domain}/a.png") is not None, domain
+    assert build("https://evil-modelscope.ai/a.png") is None
+    assert build("https://modelscope.ai.evil.test/a.png") is None
+
+    # a legitimate URL round-trips through the query parameter unchanged
+    original = "https://resources.modelscope.ai/a.png"
+    parsed = urlparse(build(original))
+    assert parsed.path == "/model-manager/avatar"
+    assert parse_qs(parsed.query)["url"] == [original]
+
+    # and a URL with reserved characters stays ONE parameter
+    tricky = "https://cdn.huggingface.co/a.png?x=1&y=2#frag"
+    parsed = urlparse(build(tricky))
+    assert parse_qs(parsed.query)["url"] == [tricky], parse_qs(parsed.query)
+    assert build(tricky) == f"/model-manager/avatar?url={quote(tricky, safe='')}"
+
+
+@pytest.mark.asyncio
+async def test_decode_json_survives_invalid_utf8_the_way_requests_does(hub_factory):
+    """`decode_json` decodes with `errors="replace"`, and that is the `requests`
+    parity contract — measured to be unpinned.
+
+    `py/http_client.py`'s module docstring promises parity with the `requests`
+    call sites it replaced, and `requests` reads `.json()` through `.text`,
+    which decodes with `errors="replace"`. Dropping the `"replace"` argument
+    survived all 730 tests: a hub body carrying one invalid byte (a truncated
+    multi-byte character in a model description — routine on a large
+    CodeQL-scanned corpus of hub metadata) then raises `UnicodeDecodeError`,
+    which `decode_json` turns into `HttpJsonError`, i.e. a hub lookup that used
+    to succeed starts failing with "response body is not valid JSON".
+
+    Asserted through `fetch_json` against the local mock hub, so the whole leg
+    (read → status → charset → decode) is pinned, not just the helper.
+    """
+    # a RAW 0xFF byte: invalid UTF-8 (a str literal would encode to the valid
+    # two-byte \xc3\xbf and prove nothing)
+    body = b'{"name": "a truncated utf-8 byte: \xff end", "n": 1}'
+    assert b"\xff" in body
+    http_client = import_ext("http_client")
+    hub = await hub_factory({"GET /bad-utf8": (200, body, {"Content-Type": "application/json"})})
+
+    payload = await http_client.fetch_json(f"{hub.base}/bad-utf8")
+    assert payload["n"] == 1
+    assert "\ufffd" in payload["name"], "the invalid byte becomes U+FFFD, exactly like requests' .text"
+
+    # a declared charset is honoured, and an unknown one degrades to UTF-8
+    latin = '{"name": "caf\xe9"}'.encode("latin-1")
+    hub2 = await hub_factory(
+        {
+            "GET /latin": (200, latin, {"Content-Type": "application/json; charset=latin-1"}),
+            "GET /unknown": (200, latin, {"Content-Type": "application/json; charset=bogus-codec"}),
+        }
+    )
+    assert (await http_client.fetch_json(f"{hub2.base}/latin"))["name"] == "caf\u00e9"
+    assert (await http_client.fetch_json(f"{hub2.base}/unknown"))["name"] == "caf\ufffd", (
+        "an unknown codec degrades to UTF-8 with replacement, not a LookupError"
+    )
+
+    # a body that is not JSON at all still raises the ValueError-shaped error
+    hub3 = await hub_factory({"GET /nope": (200, b"<html>nope</html>", {"Content-Type": "text/html"})})
+    with pytest.raises(http_client.HttpJsonError):
+        await http_client.fetch_json(f"{hub3.base}/nope")

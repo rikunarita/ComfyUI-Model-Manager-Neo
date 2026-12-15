@@ -1513,3 +1513,199 @@ async def test_a_multifile_batch_carries_its_byte_bookkeeping_across_files(tmp_p
     )
     assert complete[0]["skipped"] is False and complete[0]["deduplicated"] is False
     assert complete[0]["url"] == "https://huggingface.co/a.safetensors", "the first file's link wins"
+
+
+class _HfRepoStub:
+    """``huggingface_hub.HfApi`` stand-in for the repository-creation half.
+
+    ``HfBackend.ensure_repo`` calls both methods with KEYWORD arguments and no
+    ``repo_type`` (the hub's default is "model"), which is a different call
+    shape from ``MsBackend.ensure_repo`` — so the ModelScope stub above cannot
+    be reused.
+    """
+
+    def __init__(self, exists: bool):
+        self._exists = exists
+        self.created: list[dict] = []
+        self.existed: list[dict] = []
+
+    def repo_exists(self, **kw):
+        self.existed.append(kw)
+        return self._exists
+
+    def create_repo(self, **kw):
+        self.created.append(kw)
+        return object()
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_hf_backend_creates_a_private_repo_only_when_asked(private):
+    """The Hugging Face twin of ``test_ms_backend_creates_a_private_repo_only_when_asked``.
+
+    ``test_ms_backend_creates_a_private_repo_only_when_asked`` documents itself
+    as "the only test that calls the real ``ensure_repo``" — true for
+    ModelScope, and the reason the Hugging Face half was entirely unpinned.
+    Measured 2026-12-15: replacing
+
+        if not api.repo_exists(repo_id=repo_id):
+            api.create_repo(repo_id=repo_id, private=private, exist_ok=True)
+            created = True
+
+    with an unconditional ``create_repo`` + ``created = True`` survived all 730
+    tests. Two user-visible defects hide behind that:
+
+    * ``private`` never reaching ``create_repo`` means a user who ticked
+      "private" gets a PUBLIC repository — the same irreversible disclosure the
+      ModelScope pin records, on the other hub;
+    * ``created`` is the completion event's ``created`` flag, so an existing
+      repository is reported to the UI as one this run created.
+    """
+    upload_hf = import_ext("upload_hf")
+    backend = upload_hf.HfBackend("tok", "owner/repo")
+
+    missing = _HfRepoStub(exists=False)
+    assert backend.ensure_repo(missing, "owner/repo", private) is True, "a created repo must be reported"
+    assert missing.existed == [{"repo_id": "owner/repo"}], missing.existed
+    assert len(missing.created) == 1, missing.created
+    assert missing.created[0] == {"repo_id": "owner/repo", "private": private, "exist_ok": True}, (
+        f"private={private} must reach the hub: {missing.created[0]}"
+    )
+
+    # an existing repository is never re-created, and that is reported as such
+    present = _HfRepoStub(exists=True)
+    assert backend.ensure_repo(present, "owner/repo", private) is False
+    assert present.created == [], "an existing repo must not be re-created"
+
+
+# ---------------------------------------------------------------------------
+# parse_upload_payload — the two sidecar switches
+#
+# Measured 2026-12-15: this function had no test at all, and narrowing
+# `if include_assets or rename_notes:` (the descriptions gate) to
+# `if include_assets:` survived the whole suite.
+# ---------------------------------------------------------------------------
+def _payload_model(model_lib) -> str:
+    """One model with a preview and a Markdown note next to it."""
+    checkpoints = model_lib / "checkpoints"
+    checkpoints.mkdir(parents=True, exist_ok=True)
+    model = checkpoints / "m.safetensors"
+    model.write_bytes(b"x")
+    (checkpoints / "m.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+    (checkpoints / "m.preview.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+    (checkpoints / "m.md").write_text("# note", encoding="utf-8")
+    return "m.safetensors"
+
+
+@pytest.mark.parametrize(
+    ("include_assets", "rename_notes", "expected"),
+    [
+        # neither switch: the model alone
+        (False, False, ["m.safetensors"]),
+        # assets only: every `<name>.*` sidecar keeps its own name
+        (True, False, ["m.safetensors", "m.webp", "m.preview.webp", "m.md"]),
+        # notes only: THE case the narrowing mutation killed — the note is
+        # uploaded, renamed to the hub's conventional readme name, and the
+        # previews stay behind
+        (False, True, ["m.safetensors", "README.md"]),
+        # both: previews plus the renamed note
+        (True, True, ["m.safetensors", "m.webp", "m.preview.webp", "README.md"]),
+    ],
+)
+def test_the_related_asset_switches_select_the_sidecars_independently(
+    model_lib, include_assets: bool, rename_notes: bool, expected: list[str]
+):
+    """The upload dialog offers **two independent checkboxes**
+    (``src/components/DialogHfUpload.vue``: `rename-notes-readme` and
+    `include-related-assets`), so the backend has to honour each alone.
+
+    Measured: narrowing the descriptions gate from
+    `if include_assets or rename_notes:` to `if include_assets:` survived all
+    730 tests. Its user-visible effect is that ticking only "upload the model's
+    notes as README.md" uploads NOTHING but the model — the feature the
+    checkbox names silently does nothing, with no error.
+
+    Also pinned here: the notes are at most ONE file (`get_model_all_descriptions`
+    returns only `<basename>.md`), which is why `readme_done` and the
+    `path_in_repo` duplicate check are each other's redundancy and both stay.
+    """
+    upload_hf = import_ext("upload_hf")
+    fullname = _payload_model(model_lib)
+
+    files, repo_id, path_in_repo, private = upload_hf.parse_upload_payload(
+        {
+            "type": "checkpoints",
+            "pathIndex": 0,
+            "fullname": fullname,
+            "repoId": "owner/repo",
+            "pathInRepo": "models/m.safetensors",
+            "includeAssets": include_assets,
+            "renameNotesToReadme": rename_notes,
+        }
+    )
+    assert (repo_id, path_in_repo, private) == ("owner/repo", "models/m.safetensors", False)
+    assert [entry["path_in_repo"] for entry in files] == [f"models/{name}" for name in expected], (
+        [entry["path_in_repo"] for entry in files],
+        expected,
+    )
+    # every queued source file really exists — a queued ghost would fail the
+    # transfer stage instead of the payload stage
+    for entry in files:
+        assert os.path.isfile(entry["local_path"]), entry
+
+
+def test_a_batch_payload_preserves_subfolders_and_the_private_flag(model_lib):
+    """The folder-batch form: each entry keeps its folder-relative name (so
+    sub-folders survive inside the repository), the private flag is coerced,
+    and the validation refusals are the ones the dialog surfaces."""
+    upload_hf = import_ext("upload_hf")
+    checkpoints = model_lib / "checkpoints"
+    (checkpoints / "sub").mkdir(parents=True, exist_ok=True)
+    (checkpoints / "sub" / "a.safetensors").write_bytes(b"x")
+    (checkpoints / "b.safetensors").write_bytes(b"x")
+
+    files, repo_id, path_in_repo, private = upload_hf.parse_upload_payload(
+        {
+            "files": [
+                {"type": "checkpoints", "pathIndex": 0, "fullname": "sub/a.safetensors"},
+                {"type": "checkpoints", "pathIndex": 0, "fullname": "b.safetensors"},
+            ],
+            "repoId": " owner/repo ",
+            "pathInRepo": "models/",
+            "private": True,
+        }
+    )
+    assert private is True
+    assert repo_id == "owner/repo", "the repo id is stripped of surrounding whitespace"
+    assert path_in_repo == "models/", "the destination path is stripped but not otherwise rewritten"
+    assert [entry["path_in_repo"] for entry in files] == ["models/sub/a.safetensors", "models/b.safetensors"]
+
+    for bad, message in (
+        ({"repoId": "", "pathInRepo": "x"}, "Repository id is required"),
+        ({"repoId": "o/r", "pathInRepo": ""}, "Destination path in repository is required"),
+        ({"repoId": "o/r", "pathInRepo": "x", "files": "not json"}, "Invalid files payload"),
+        ({"repoId": "o/r", "pathInRepo": "x", "files": "[]"}, "files must be a non-empty list"),
+        (
+            {"repoId": "o/r", "pathInRepo": "x", "files": [{"type": "checkpoints"}]},
+            "every file needs type and fullname",
+        ),
+        (
+            {"repoId": "o/r", "pathInRepo": "x", "files": [{"type": "checkpoints", "fullname": "ghost.safetensors"}]},
+            "Model file not found: ghost.safetensors",
+        ),
+        # the single-file form is only reached once repoId/pathInRepo validate
+        ({"repoId": "o/r", "pathInRepo": "x", "type": "checkpoints"}, "type and fullname are required"),
+        ({"repoId": "o/r", "pathInRepo": "x", "fullname": "a.safetensors"}, "type and fullname are required"),
+        (
+            {
+                "type": "checkpoints",
+                "pathIndex": 0,
+                "fullname": "ghost.safetensors",
+                "repoId": "o/r",
+                "pathInRepo": "x",
+            },
+            "Model file not found: ghost.safetensors",
+        ),
+    ):
+        with pytest.raises(RuntimeError) as excinfo:
+            upload_hf.parse_upload_payload(bad)
+        assert message in str(excinfo.value), f"{bad}: {excinfo.value}"

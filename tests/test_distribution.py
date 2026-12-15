@@ -829,3 +829,271 @@ def test_the_requirement_checker_records_its_pre_release_limitation():
         "the pre-release limitation changed — update _spec_satisfied's docstring "
         "and this pin together (PEP 440 itself says False)"
     )
+
+
+# ---------------------------------------------------------------------------
+# the startup dependency bootstrap: name / version parsing and range enforcement
+#
+# Measured 2026-12-15 by mutation: `_spec_satisfied` is the only part of this
+# path the suite pinned. Everything AROUND it — `_requirement_name`,
+# `_version_tuple`, `requirement_satisfied`, `is_installed` and the
+# RANGE ENFORCEMENT return — survived all 730 tests, i.e. the half of the
+# bootstrap that decides whether ComfyUI re-runs pip at all was unproven.
+# ---------------------------------------------------------------------------
+def _utils():
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    import stubs
+
+    stubs.install()
+    from harness import import_ext
+
+    return import_ext("utils")
+
+
+def test_requirement_name_strips_every_separator_form():
+    """`_requirement_name` has to cut a PEP 508 requirement down to the bare
+    distribution name, because `is_installed` probes importlib with it and
+    `requirement_satisfied` slices the specifier off with `[len(name):]`.
+
+    The separator scan is order-dependent and every separator is load-bearing:
+    measured, dropping `"["` and dropping `"@"` each survived the whole suite.
+    A name that keeps its extras or its direct-reference URL makes
+    `importlib.metadata.version()` raise `PackageNotFoundError`, so
+    `is_installed` answers False and `pip install "pkg[extra]>=1.0"` re-runs on
+    EVERY ComfyUI startup — the exact regression the BUG FIX note in
+    `is_installed` records, reintroduced through the other half of the parse.
+    """
+    utils = _utils()
+    name = utils._requirement_name
+    assert name("markdownify>=0.14.0") == "markdownify"
+    assert name("hf_xet>=1.5.2,<2.0.0") == "hf_xet", "the first separator cuts, not the last"
+    assert name("pkg[extra]>=1.0") == "pkg", "extras are cut even though '>' comes first"
+    assert name("pkg[extra]") == "pkg"
+    assert name("pkg @ https://example.com/pkg.whl") == "pkg", "a direct reference is cut"
+    assert name("pkg>=1.0 ; python_version<'3.13'") == "pkg", "an environment marker is cut"
+    assert name("pkg!=1.2") == "pkg"
+    assert name("pkg~=1.4") == "pkg"
+    assert name("pkg<=2") == "pkg"
+    assert name("  pkg  ") == "pkg", "surrounding whitespace is stripped"
+    assert name("zope.interface") == "zope.interface", "a dotted name has no separator"
+    assert name("") == "", "an empty requirement has no name (see the bootstrap pin)"
+
+
+def test_version_tuple_reduces_a_version_to_its_numeric_segments():
+    """`_version_tuple` is what makes the comparison numeric rather than
+    lexical, and both of its truncations are load-bearing:
+
+    * `[:4]` — measured, `[:3]` survived the suite. A four-segment installed
+      version (`1.2.3.4`) is then compared against a three-segment spec as
+      `1.2.3.4` vs `1.2.3.0`, so `==1.2.3` still matches but `>1.2.3.1` is
+      answered with a truncated tuple.
+    * `split("+")[0].split("-")[0]` — the local version and any legacy `-rN`
+      suffix are not release segments. Measured, dropping both survived:
+      `1.5.2+cpu` would then contribute the `2` of `cpu`… it does not, but
+      `1.5.2-1` would contribute a `1` and order ABOVE `1.5.2`, which is how a
+      local build starts looking newer than the floor it was built from.
+    """
+    utils = _utils()
+    version = utils._version_tuple
+    assert version("1.5.2") == (1, 5, 2)
+    assert version("1.5") == (1, 5), "a shorter spec is a prefix, not a different release"
+    assert version("1.2.3.4") == (1, 2, 3, 4), "four segments are kept"
+    assert version("1.2.3.4.5") == (1, 2, 3, 4), "and only four"
+    assert version("1.5.2+cpu") == (1, 5, 2), "a local version is not a release segment"
+    assert version("1.5.2-1") == (1, 5, 2), "a legacy separator suffix is not either"
+    assert version("1.5.2rc1") == (1, 5, 2, 1), "the documented pre-release reduction"
+    assert version("abc") == (0,), "no digits at all still yields a comparable tuple"
+
+
+def test_requirement_satisfied_needs_every_specifier_of_the_list():
+    """A requirement may carry several comma-separated specifiers and ALL of
+    them must hold. Measured: `all(...)` -> `any(...)` survived the whole suite.
+
+    `hf_xet>=1.5.2,<2.0.0` is the live example in requirements.txt: with `any`,
+    an installed 3.1 satisfies `>=1.5.2` and counts as installed, so the `<2.0.0`
+    ceiling is nominal and pip never corrects it — the same "pin is nominal"
+    failure mode `_spec_satisfied`'s docstring records for `~=`.
+    """
+    utils = _utils()
+    import importlib.metadata
+
+    real_version = importlib.metadata.version
+
+    def fake_version(name: str) -> str:
+        if name == "hf_xet":
+            return "3.1.0"
+        return real_version(name)
+
+    importlib.metadata.version = fake_version  # type: ignore[assignment]
+    try:
+        assert utils.requirement_satisfied("hf_xet>=1.5.2,<2.0.0") is False, (
+            "a version above the ceiling must not count as satisfied"
+        )
+        assert utils.requirement_satisfied("hf_xet>=1.5.2") is True, "the floor alone is met"
+        assert utils.requirement_satisfied("hf_xet<2.0.0") is False
+    finally:
+        importlib.metadata.version = real_version  # type: ignore[assignment]
+
+    # a missing distribution is False regardless of the specifiers
+    assert utils.requirement_satisfied("definitely-not-installed-pkg>=1.0") is False
+    # no specifier at all is satisfied by any install
+    assert utils.requirement_satisfied("pytest") is True
+    # `,` is NOT one of the name separators (a specifier always opens with an
+    # operator, so it never needs to be): a malformed trailing comma keeps the
+    # comma in the probed name, the distribution is not found and the answer is
+    # False. requirements.txt cannot carry one — the equality gate above pins it
+    # to pyproject's dependency list — so this is recorded, not "fixed".
+    assert utils.requirement_satisfied("pytest,") is False
+
+
+def test_is_installed_enforces_the_version_range_not_just_the_name():
+    """The RANGE ENFORCEMENT return of `is_installed`.
+
+    `is_installed` is the gate in `__init__.py`: a distribution that IS present
+    but out of range must count as MISSING, so `pip_install` corrects it at
+    startup instead of the pin in requirements.txt being nominal. Measured:
+    replacing the final `return requirement_satisfied(package_name)` with
+    `return True` survived all 730 tests, i.e. nothing proved the enforcement
+    runs at all — the whole reason the BUG FIX / RANGE ENFORCEMENT notes exist.
+
+    Also pinned: the bare-name probe (the BUG FIX half — probing importlib with
+    the full specifier made every requirement look missing and re-ran pip on
+    every startup), the importlib-fallback for import-only names, and the empty
+    name answering False.
+    """
+    utils = _utils()
+    import importlib.metadata
+    import importlib.util
+
+    real_distribution = importlib.metadata.distribution
+    real_version = importlib.metadata.version
+    real_find_spec = importlib.util.find_spec
+
+    class _Dist:
+        pass
+
+    def fake_distribution(name: str):
+        if name == "hf_xet":
+            return _Dist()
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    def fake_version(name: str) -> str:
+        if name == "hf_xet":
+            return "3.1.0"
+        return real_version(name)
+
+    def fake_find_spec(name: str, package=None):
+        if name == "aiohttp":
+            return object()
+        return real_find_spec(name, package)
+
+    importlib.metadata.distribution = fake_distribution  # type: ignore[assignment]
+    importlib.metadata.version = fake_version  # type: ignore[assignment]
+    importlib.util.find_spec = fake_find_spec  # type: ignore[assignment]
+    try:
+        # present but above the ceiling -> MISSING, so pip corrects it
+        assert utils.is_installed("hf_xet>=1.5.2,<2.0.0") is False, (
+            "an out-of-range install must count as missing (RANGE ENFORCEMENT)"
+        )
+        # present and in range -> installed, with the specifier in the argument
+        assert utils.is_installed("hf_xet>=1.5.2") is True
+        # the BUG FIX half: the specifier never reaches the importlib probe
+        assert utils.is_installed("hf_xet>=0.0.1") is True
+        # an import-only name (no dist metadata) is found through find_spec
+        assert utils.is_installed("aiohttp") is True
+        # a name nothing knows about
+        assert utils.is_installed("definitely-not-installed-pkg") is False
+        assert utils.is_installed("definitely-not-installed-pkg>=1.0") is False
+    finally:
+        importlib.metadata.distribution = real_distribution  # type: ignore[assignment]
+        importlib.metadata.version = real_version  # type: ignore[assignment]
+        importlib.util.find_spec = real_find_spec  # type: ignore[assignment]
+
+    assert utils.is_installed("") is False, "an empty requirement has no name to probe"
+    assert utils.is_installed("   ") is False
+
+
+def test_pip_install_receives_the_full_specifier_as_one_argv_element():
+    """`pip_install` gets the requirement VERBATIM (so the version constraint
+    survives into the install) and passes it as a single argv element with no
+    shell — the S603 triage note in `py/utils.py` claims exactly that, and
+    nothing pinned it. `check=True` is what turns a failing pip into a raised
+    CalledProcessError instead of a silently half-installed extension.
+    """
+    utils = _utils()
+    import subprocess
+
+    calls: list[tuple] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0)
+
+    real = subprocess.run
+    subprocess.run = fake_run  # type: ignore[assignment]
+    try:
+        utils.pip_install("hf_xet>=1.5.2,<2.0.0")
+    finally:
+        subprocess.run = real  # type: ignore[assignment]
+
+    assert len(calls) == 1, calls
+    argv, kwargs = calls[0]
+    assert argv == [__import__("sys").executable, "-m", "pip", "install", "hf_xet>=1.5.2,<2.0.0"], argv
+    assert kwargs.get("check") is True, "a failing pip must raise, not pass silently"
+
+
+def test_the_bootstrap_never_hands_pip_an_empty_requirement():
+    """`__init__.py` filters requirements.txt down to what `is_installed` /
+    `pip_install` see, and a blank line must be dropped THERE.
+
+    `is_installed("")` answers False (honestly: nothing named `""` is
+    installed), so an empty entry falls into `uninstalled_package` and reaches
+    `pip_install("")` — `pip install ""` exits non-zero, `check=True` raises,
+    and the whole extension import dies, i.e. ComfyUI would not load this node
+    at all. requirements.txt carries no blank line today, which is the only
+    reason this never fired, and a blank line is a NATURAL edit (grouping the
+    list with a comment) that `test_requirements_matches_pyproject_dependencies`
+    does not see — it filters blanks out of its own comparison.
+    """
+    entry = (REPO_ROOT / "__init__.py").read_text(encoding="utf-8")
+    assert 'if x and not x.startswith("#")' in entry, (
+        "__init__.py must drop blank requirements lines as well as comments — "
+        "an empty entry reaches pip_install and aborts the extension import"
+    )
+
+    # and the runtime list is still exactly the declared dependency list
+    utils = _utils()
+    lines = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    parsed = [x.strip() for x in lines]
+    parsed = [x for x in parsed if x and not x.startswith("#")]
+    assert parsed == _pyproject()["project"]["dependencies"]
+    assert all(x for x in parsed), "no empty entry may reach is_installed"
+    assert all(utils._requirement_name(x) for x in parsed), "every entry has a name to probe"
+
+
+def test_the_linter_pin_covers_every_readme_language():
+    """The four READMEs are one documented surface (the permanent regulation
+    requires all four languages to stay in sync), and `README.md` is only one of
+    them. Measured: bumping the badge in README.ja.md / README.zh-CN.md /
+    README.zh-TW.md alone left every gate green, because
+    `test_the_linter_pin_is_the_same_everywhere_it_is_declared` reads README.md
+    only — a reader of the Japanese README is then told a ruff version the
+    repository does not pin.
+
+    The same scan also proves the pin has no FIFTH home: the degraded-job test
+    used to spell `ruff==0.17.5` out literally, which made a ruff bump fail a
+    test whose message blames the workflow instead of the stale literal.
+    """
+    pin = next(req.split("==")[1] for req in _pyproject()["dependency-groups"]["dev"] if req.startswith("ruff=="))
+    for name in ("README.md", "README.ja.md", "README.zh-CN.md", "README.zh-TW.md"):
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        badges = set(re.findall(r"badge/Ruff-([\w.]+)-", text))
+        assert badges == {pin}, f"{name} advertises {sorted(badges)} but the pin is {pin}"
+
+    for name in ("tests/test_native_workflow_contract.py", "tests/test_distribution.py"):
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        stray = set(re.findall(r"\bruff==([\w.]+)", text))
+        assert stray <= {pin}, f"{name} hardcodes {sorted(stray)} — derive the pin instead of spelling it out"

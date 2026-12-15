@@ -165,3 +165,78 @@ async def test_preview_route_containment_is_a_separator_boundary_not_a_prefix(pr
     assert await status("../private.png") == 404, "the parent escape stays refused"
     assert await status("ghost.png") == 404, "a missing preview is a 404, never a 500"
     assert os.path.isfile(model_lib / "checkpoints" / "ok.png")
+
+
+# ---------------------------------------------------------------------------
+# GET /model-manager/preview/download/{filename}
+#
+# Measured 2026-12-15: this route had NO test at all, and deleting its
+# basename guard survived all 730 tests.
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_download_preview_route_refuses_a_separator_smuggled_through_encoding(
+    prompt_server, tmp_path, monkeypatch
+):
+    """The basename check is the ONLY thing keeping this route inside the
+    downloads directory, and aiohttp's single-segment matcher does not do it
+    for us.
+
+    Measured against aiohttp 3.14.1 (`/home/user/probe/router_encoding.py`):
+    `..%2Fsecret.txt`, `%2e%2e%2fsecret.txt` and `..%2f..%2fetc%2fpasswd` all
+    reach `match_info["filename"]` already DECODED to `../secret.txt` /
+    `../../etc/passwd` — the `{filename}` pattern's "one segment" is a property
+    of the encoded path, not of the value the handler gets. The route then does
+    `utils.join_path(get_download_path(), filename)` and answers
+    `web.FileResponse(...)`, so without the guard any file the ComfyUI process
+    may open is served to anyone who can reach the server. The sibling route
+    (`/model-manager/preview/{type}/{index}/{filename:.*}`) has a realpath
+    containment guard precisely because its filename is untrusted URL input;
+    this one relies on the basename check alone, which makes the check
+    load-bearing rather than decorative.
+    """
+    from aiohttp import web
+
+    config = import_ext("config")
+    information = import_ext("information")
+
+    monkeypatch.setattr(config, "extension_uri", str(tmp_path))
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    (downloads / "task-1.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+    (tmp_path / "secret.txt").write_text("private", encoding="utf-8")
+
+    information.Information().add_routes(prompt_server.routes)
+    handler = prompt_server.routes.handlers[("GET", "/model-manager/preview/download/{filename}")]
+
+    served: list[str] = []
+    real_file_response = information.web.FileResponse
+
+    def recording_response(path, **kwargs):
+        served.append(str(path))
+        return real_file_response(path, **kwargs)
+
+    monkeypatch.setattr(information.web, "FileResponse", recording_response)
+
+    async def status(filename: str):
+        request = FakeRequest(match_info={"filename": filename})
+        try:
+            return (await handler(request)).status
+        except web.HTTPException as exc:  # raised directly when the handler is called
+            return exc.status_code
+
+    assert await status("task-1.webp") == 200, "a legitimate task preview still serves"
+    assert served == [str(downloads / "task-1.webp")], served
+
+    for evil in (
+        "../secret.txt",  # what aiohttp hands the handler for `..%2Fsecret.txt`
+        "../../etc/passwd",  # `..%2f..%2fetc%2fpasswd`
+        "sub/task-1.webp",  # `sub%2Ftask-1.webp`
+        "..\\secret.txt",  # the Windows spelling of the same escape
+        "",  # an empty segment
+    ):
+        served.clear()
+        assert await status(evil) == 404, f"{evil!r} must be refused, never served"
+        assert served == [], f"{evil!r} must never reach FileResponse: {served}"
+
+    assert await status("ghost.webp") == 404, "a missing preview is a 404, never a 500"
+    assert not (tmp_path / "secret.txt").is_symlink()

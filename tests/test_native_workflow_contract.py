@@ -993,6 +993,19 @@ def _ci_jobs() -> dict:
     return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
 
 
+def _dev_ruff_pin() -> str:
+    """The ruff pin from pyproject's `[dependency-groups].dev` — the single
+    source `test_the_linter_pin_is_the_same_everywhere_it_is_declared` compares
+    every other declaration against. Derived here so this file is not a fourth
+    home for the version string.
+    """
+    with open(REPO_ROOT / "pyproject.toml", "rb") as f:
+        group = tomllib.load(f)["dependency-groups"]["dev"]
+    pins = [req.split("==")[1] for req in group if req.startswith("ruff==")]
+    assert len(pins) == 1, f"pyproject's dev group must pin ruff exactly once: {group}"
+    return pins[0]
+
+
 def test_ci_runs_the_suite_with_the_prebuilt_core_removed():
     """The degraded-platform mode is a DOCUMENTED user-facing configuration
     ("on a platform without a binary … the extension still installs" — the
@@ -1040,7 +1053,17 @@ def test_ci_runs_the_suite_with_the_prebuilt_core_removed():
         None,
     )
     assert verify is not None
-    assert install.strip() == verify.replace(" mypy", "").replace(" ruff==0.17.5", "").strip(), (
+    # The two lint tools are removed BY NAME, with the ruff pin DERIVED from
+    # pyproject. Spelling `ruff==0.17.5` out here made it a fourth home for the
+    # pin that `test_the_linter_pin_is_the_same_everywhere_it_is_declared` does
+    # not scan: a bump then left the `.replace()` a no-op and this assertion
+    # failed with a message blaming the workflow instead of the stale literal.
+    # tests/test_distribution.py now asserts no test file hardcodes a ruff pin.
+    lint_tools = (" mypy", f" ruff=={_dev_ruff_pin()}")
+    expected = verify.strip()
+    for token in lint_tools:
+        expected = expected.replace(token, "")
+    assert install.strip() == expected.strip(), (
         "the degraded job must install exactly what verify installs minus the lint tools "
         f"\n  verify: {verify}\n  degraded: {install}"
     )
