@@ -633,7 +633,8 @@ _WEBP_METHOD = 4
 #: (doc/webp-container-spec.txt, 'ANMF' Chunk / Frame Duration) — and the
 #: browser/GIF convention that convention names is 100 ms. Passing the 0
 #: through instead lands on the encoder's own 1 ms floor
-#: (`znn-codec/src/webp.rs`: `durations_ms…max(1)`), i.e. a ~1000 fps runaway.
+#: (`znn-codec/src/webp.rs`: `MIN_FRAME_DURATION_MS`, applied by
+#: `frame_duration_ms`), i.e. a ~1000 fps runaway.
 #:
 #: Both animation legs share this ONE value: the PIL-walked leg (GIF / APNG)
 #: already mapped a falsy duration to it, and the native leg (animated WebP)

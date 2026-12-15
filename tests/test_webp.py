@@ -593,7 +593,8 @@ def test_apng_loop_count_beyond_u16_is_clamped_not_fatal(tmp_path):
 
 def test_gif_frame_duration_zero_becomes_the_documented_100ms(tmp_path):
     """A GIF frame delay of 0 means "as fast as possible", which in a WebP
-    container becomes a 1 ms frame (the encoder's ``.max(1)`` floor) - a
+    container becomes a 1 ms frame (the encoder's ``MIN_FRAME_DURATION_MS``
+    floor) - a
     runaway. ``_encode_preview_webp_native`` therefore maps a falsy duration to
     the 100 ms browser convention (the same value PIL's own GIF writer uses as
     its default, and zenwebp clamps a second time). Dropping the ``or 100``
@@ -949,7 +950,8 @@ def test_animated_webp_zero_duration_frames_use_the_documented_100ms(tmp_path):
 
 def test_native_encoder_floor_is_1ms_which_is_why_the_mapping_exists(tmp_path):
     """The Rust muxer floors a 0 duration at 1 ms (`znn-codec/src/webp.rs`:
-    `durations_ms…max(1)`), so the Python layer's mapping is load-bearing:
+    `MIN_FRAME_DURATION_MS`, applied by `frame_duration_ms`), so the Python
+    layer's mapping is load-bearing:
     dropping it silently produces 1 ms frames instead of failing loudly. This
     pins the native half of that junction through the prebuilt core."""
     native = _require_native()

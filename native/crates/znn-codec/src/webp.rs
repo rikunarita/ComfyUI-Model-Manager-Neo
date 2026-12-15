@@ -34,6 +34,46 @@ const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 /// RGBA bytes per pixel (the only layout this module crosses the boundary in).
 const BPP: usize = 4;
 
+/// Longest display time one animation frame can express.
+///
+/// The WebP `ANMF` chunk stores `Duration` as **24 bits** (1 ms units), so
+/// `0x00FF_FFFF` ms is the ceiling. zenwebp enforces it by *rejecting* the
+/// frame outright (`mux::assemble::push_frame` ->
+/// `MuxError::FrameDurationTooLarge`), and one rejected frame fails the whole
+/// `AnimationEncoder` — i.e. the entire preview is lost and `py/utils.py`
+/// reports it as "Unsupported or corrupt preview image".
+///
+/// That is reachable with perfectly legal input: an APNG `fcTL` delay is
+/// `delay_num / delay_den * 1000` with **two u16 fields**, so Pillow 13 reports
+/// up to `65535 / 1 * 1000 = 65,535,000 ms` (measured: an APNG written with a
+/// 16,778,000 ms per-frame delay — `delay_num=16778, delay_den=1` — already
+/// failed the encode). Clamping onto the largest expressible value is the same
+/// honest mapping [`encode_animation`] applies to `loop_count` (an APNG
+/// `num_plays` above the WebP `ANIM` chunk's u16 is clamped to 65535 rather
+/// than losing the preview): the preview survives, and an already-in-range
+/// duration passes through bit-for-bit, so no input that works today changes.
+const MAX_FRAME_DURATION_MS: u32 = 0x00FF_FFFF;
+
+/// Presentational floor of one frame: a 0 ms duration would be a ~1000 fps
+/// runaway, so the encoder's own floor is 1 ms.
+///
+/// `py/utils.py` maps a zero source duration onto its documented 100 ms
+/// browser convention before calling in (`_DEFAULT_FRAME_DURATION_MS`); this
+/// floor is the last line of defence for any other caller.
+const MIN_FRAME_DURATION_MS: u32 = 1;
+
+/// Duration used when the caller supplied fewer entries than there are frames.
+const DEFAULT_FRAME_DURATION_MS: u32 = 100;
+
+/// Map one requested frame duration onto the WebP container's domain.
+///
+/// See [`MAX_FRAME_DURATION_MS`] — this is the single place the 24-bit `ANMF`
+/// ceiling is applied, so both the cumulative timestamp walk and `finalize`'s
+/// last-frame duration obey it.
+fn frame_duration_ms(requested: u32) -> u32 {
+    requested.clamp(MIN_FRAME_DURATION_MS, MAX_FRAME_DURATION_MS)
+}
+
 /// Encoder knobs. The defaults mirror PIL's `Image.save(..., "WEBP")` closely
 /// enough that the pre/post-preview WebP preview sizes land in the same band (the pytest
 /// parity gate is "same dimensions, decodable, size within a tolerance", not
@@ -297,6 +337,17 @@ pub fn encode_still(
 /// presented by cumulative timestamp; zenwebp derives each frame's duration
 /// from the gap to the next (and `finalize` sets the last one).
 ///
+/// Every duration is mapped through [`frame_duration_ms`] first, so the 24-bit
+/// `ANMF` ceiling can never fail the assembly (see [`MAX_FRAME_DURATION_MS`]).
+///
+/// KNOWN LIMITATION, measured: the cumulative timestamp is a `u32` of
+/// milliseconds, so an animation whose TOTAL presentation time exceeds
+/// 4,294,967,295 ms (49.7 days) saturates and every frame past that point is
+/// stored with a 0 ms duration. No container encoding exists for a longer
+/// animation in u32 ms, so this degrades gracefully (the preview still plays
+/// and still holds every frame) instead of failing. Reaching it needs e.g. 300
+/// frames of 16,777,000 ms each — measured 42 trailing 0 ms frames.
+///
 /// # Errors
 /// [`WebpError::NoFrames`] on an empty frame list, [`WebpError::Canvas`] /
 /// [`WebpError::BufferMismatch`] on a bad geometry, [`WebpError::Encode`] if
@@ -343,14 +394,20 @@ pub fn encode_animation(
             .add_frame(frame, PixelLayout::Rgba8, timestamp_ms, &enc_config)
             .map_err(|e| WebpError::Encode(e.to_string()))?;
         // Presentation time of the NEXT frame = this frame's duration away.
-        let duration = durations_ms.get(index).copied().unwrap_or(100).max(1);
+        let duration = frame_duration_ms(
+            durations_ms
+                .get(index)
+                .copied()
+                .unwrap_or(DEFAULT_FRAME_DURATION_MS),
+        );
         timestamp_ms = timestamp_ms.saturating_add(duration);
     }
-    let last_duration = durations_ms
-        .get(frames.len() - 1)
-        .copied()
-        .unwrap_or(100)
-        .max(1);
+    let last_duration = frame_duration_ms(
+        durations_ms
+            .get(frames.len() - 1)
+            .copied()
+            .unwrap_or(DEFAULT_FRAME_DURATION_MS),
+    );
     encoder
         .finalize(last_duration)
         .map_err(|e| WebpError::Encode(e.to_string()))
@@ -591,15 +648,16 @@ mod tests {
         // Two duration rules of the muxer loop, both reachable from the Python
         // preview pipeline and neither pinned before:
         //
-        // * `.max(1)` — a 0 duration becomes 1 ms. `py/utils.py` maps a zero
-        //   source duration onto its own 100 ms convention BEFORE calling in
-        //   (a 1 ms frame is a ~1000 fps runaway), so this floor is the
-        //   LAST resort for a caller that did not; `tests/test_webp.py` pins
+        // * `frame_duration_ms`' floor — a 0 duration becomes 1 ms. `py/utils.py`
+        //   maps a zero source duration onto its own 100 ms convention BEFORE
+        //   calling in (a 1 ms frame is a ~1000 fps runaway), so this floor is
+        //   the LAST resort for a caller that did not; `tests/test_webp.py` pins
         //   both halves of that junction.
-        // * `unwrap_or(100)` — a SHORT durations list (fewer entries than
-        //   frames) defaults the missing ones to 100 ms instead of silently
-        //   making every remaining frame a 0/1 ms flash. `webp_encode_animation`
-        //   documents exactly this ("a missing entry defaults to 100 ms").
+        // * `unwrap_or(DEFAULT_FRAME_DURATION_MS)` — a SHORT durations list
+        //   (fewer entries than frames) defaults the missing ones to 100 ms
+        //   instead of silently making every remaining frame a 0/1 ms flash.
+        //   `webp_encode_animation` documents exactly this ("a missing entry
+        //   defaults to 100 ms").
         let opts = WebpEncodeOpts::default();
         let frames = vec![
             solid(10, 8, [255, 0, 0, 255]),
@@ -630,6 +688,69 @@ mod tests {
 
         let empty = encode_animation(&frames, 10, 8, &[], 0, &[], &opts).expect("encode");
         assert_eq!(durations_of(&empty), vec![100, 100, 100]);
+    }
+
+    #[test]
+    fn encode_animation_clamps_a_duration_beyond_the_24_bit_anmf_field() {
+        // THE BUG: the WebP ANMF `Duration` field is 24 bits and zenwebp
+        // REJECTS a larger value (`MuxError::FrameDurationTooLarge`), so ONE
+        // inexpressible frame failed the whole assembly. py/utils.py turned that
+        // into "Unsupported or corrupt preview image" and the preview was lost.
+        //
+        // Legal input reaches it: an APNG fcTL delay is `delay_num / delay_den
+        // * 1000` over two u16 fields, so Pillow reports up to 65,535,000 ms.
+        // Measured before the fix, through the production preview path:
+        //   16,778,000 ms -> RuntimeError: webp encode failed: Frame duration
+        //       16778000 ms exceeds the 24-bit ANMF field (max 16777215)
+        //   65,535,000 ms -> same failure
+        // The same failure class the loop_count clamp on the Python side exists
+        // for; 0xFFFFFF is the longest frame a WebP can express, so clamping is
+        // the honest mapping (the sibling test below proves an in-range
+        // duration is untouched, i.e. no input that worked before changes).
+        let opts = WebpEncodeOpts::default();
+        let frames = vec![
+            solid(10, 8, [255, 0, 0, 255]),
+            solid(10, 8, [0, 255, 0, 255]),
+            solid(10, 8, [0, 0, 255, 255]),
+        ];
+
+        // A middle frame too long: the derived gap must clamp, not fail.
+        let middle = encode_animation(&frames, 10, 8, &[100, 65_535_000, 100], 0, &[], &opts)
+            .expect("an inexpressible duration must clamp, not lose the preview");
+        assert_eq!(
+            durations_of(&middle),
+            vec![100, MAX_FRAME_DURATION_MS, 100],
+            "the over-long frame clamps onto the ANMF ceiling"
+        );
+
+        // THE LAST FRAME goes through `finalize`, a separate call site of the
+        // same ceiling — pinning only the loop above would leave it open.
+        let last = encode_animation(&frames, 10, 8, &[100, 100, 65_535_000], 0, &[], &opts)
+            .expect("finalize must clamp too");
+        assert_eq!(
+            durations_of(&last),
+            vec![100, 100, MAX_FRAME_DURATION_MS],
+            "the final frame's duration clamps on the finalize path"
+        );
+
+        // u32::MAX — the widest the PyO3 boundary can hand us.
+        let widest = encode_animation(&frames, 10, 8, &[u32::MAX; 3], 0, &[], &opts)
+            .expect("u32::MAX must clamp, not fail");
+        assert_eq!(
+            durations_of(&widest),
+            vec![MAX_FRAME_DURATION_MS; 3],
+            "every frame clamps onto the ceiling"
+        );
+
+        // NO FALSE FIX: the exact ceiling and everything below it are stored
+        // verbatim, so no animation that encoded before this clamp changes.
+        let exact = encode_animation(&frames, 10, 8, &[0xFFFFFF, 0xFFFFFE, 1], 0, &[], &opts)
+            .expect("encode");
+        assert_eq!(
+            durations_of(&exact),
+            vec![0xFFFFFF, 0xFFFFFE, 1],
+            "an expressible duration passes through bit-for-bit"
+        );
     }
 
     /// Solid RGB (3 B/px) pixels — the input shape of [`mux_rgb_animation`].
