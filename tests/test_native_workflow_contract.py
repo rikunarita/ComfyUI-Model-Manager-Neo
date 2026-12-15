@@ -1128,3 +1128,64 @@ def test_ci_degraded_job_pins_the_same_toolchain_as_verify():
         assert degraded_pins[action] == verify_pins[action], (
             f"{action} is pinned to {verify_pins[action]!r} in verify but {degraded_pins[action]!r} in verify-no-native"
         )
+
+
+# ---------------------------------------------------------------------------
+# a pipeline must never mask the step's exit code
+# ---------------------------------------------------------------------------
+def _all_workflows() -> dict[str, dict]:
+    return {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+    }
+
+
+@pytest.mark.parametrize("workflow_name", sorted(_all_workflows()))
+def test_no_step_pipes_into_tee_without_pipefail(workflow_name: str):
+    """``… | tee <log>`` must not become a fail-open on the producer's exit code.
+
+    GitHub's runner invokes a step-level built-in ``bash`` (and the default
+    Linux shell) as ``bash -e {0}`` — ``ScriptHandler.cs`` gives ``shell: bash``
+    on a step the argument format of ``sh``
+    (``GetScriptArgumentsFormat("sh")``), and the
+    ``--noprofile --norc -e -o pipefail`` entry in ``_defaultArguments`` is only
+    reached for a CUSTOM shell string. ``set -e`` therefore looks at the LAST
+    command of a pipeline: ``tee`` always succeeds, so a failing producer passes
+    the step. Measured locally (``bash -e`` + ``(exit 3) | tee f`` → the script
+    continues, exit 0).
+
+    This is not theoretical here: ``native-build-linux``'s "Build linux-x86_64
+    (glibc 2.28 floor, PGO)" step was exactly that until this round. A failed
+    ``build-native.sh`` left the checkout's COMMITTED
+    ``native/bin/linux-x86_64/mm_core.abi3.so`` in place, every later step of the
+    job read that stale file (profile-check finds no missing-function warning in
+    a failure log), the artifact uploaded was the previous release's bytes, and
+    ``publish-bin`` then had "nothing to commit" — a silent release of stale
+    binaries with the whole workflow green.
+
+    The rule is deliberately narrow (pipelines whose right side is ``tee``, i.e.
+    logging pipes) so the harmless ones — ``readelf | grep | sort | tail`` inside
+    a command substitution, ``curl | tar`` (tar exits 2 on a truncated archive,
+    measured), ``find | wc`` — stay out of scope. A ``set … pipefail`` anywhere
+    in the step body satisfies it, which is what every other ``tee`` step in
+    these workflows already does.
+    """
+    workflow = _all_workflows()[workflow_name]
+    offenders: list[str] = []
+    for job_name, job in (workflow.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            run = step.get("run")
+            if not run:
+                continue
+            body = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+            if not re.search(r"\|\s*tee\b", body):
+                continue
+            if re.search(r"^\s*set\s+-[a-z]*o\s+pipefail|\bset\s+-[a-z]*e[a-z]*\b.*pipefail", body, re.MULTILINE):
+                continue
+            if "pipefail" in body:
+                continue
+            offenders.append(f"{job_name} :: {step.get('name') or '(unnamed step)'}")
+    assert not offenders, (
+        "these steps pipe into `tee` without `set -o pipefail`, so tee's exit "
+        f"status masks the producer's (see the docstring): {offenders}"
+    )

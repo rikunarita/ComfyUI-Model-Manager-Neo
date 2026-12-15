@@ -29,6 +29,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import struct
+import subprocess
 import sys
 
 import pytest
@@ -693,6 +694,25 @@ class TestElfAbi3Promises:
     negatives are what makes the rules mutation-detectable.
     """
 
+    def test_the_section_and_dynamic_tags_are_the_gabi_values(self):
+        """The four ELF constants are SPEC values, not the module's own opinion.
+
+        Every synthetic fixture in this module builds its sections with
+        ``_verify.SHT_DYNAMIC`` / ``_verify.SHT_GNU_VERNEED`` / ``_verify.DT_NEEDED``
+        / ``_verify.DT_NULL`` — so changing a constant moves the fixture AND the
+        parser together and no behavioural test can see it (measured:
+        ``SHT_DYNAMIC = 6 -> 0`` and ``DT_NEEDED = 1 -> 2`` both survived the
+        whole suite). On a REAL artifact the effect is a silent fail-open: the
+        walk finds no ``.dynamic``, ``needed`` stays empty, the libpython ban has
+        nothing to ban, and the abi3 single-binary promise stops being checked
+        while every gate stays green. The companion test below closes the same
+        hole from the artifact side.
+        """
+        assert _verify.SHT_DYNAMIC == 6, "SHT_DYNAMIC is ELF gABI 6"
+        assert _verify.SHT_GNU_VERNEED == 0x6FFFFFFE, "SHT_GNU_VERNEED is the GNU extension 0x6FFFFFFE"
+        assert _verify.DT_NEEDED == 1, "DT_NEEDED is ELF gABI 1"
+        assert _verify.DT_NULL == 0, "DT_NULL is ELF gABI 0"
+
     def test_plain_libc_dependencies_pass_and_are_reported(self):
         data = _elf64_dynamic(_verify.EM_X86_64, ["libc.so.6", "ld-linux-x86-64.so.2"], [])
         ok, report = _verify.check_elf(data, "linux-x86_64", "2.28")
@@ -881,6 +901,43 @@ class TestRealArtifacts:
         # abi3t binaries import python3t.dll, which `python3\d*\.dll` missed.
         assert report["python_dll_imports"] == [expected], report["python_dll_imports"]
         assert report["allowed_forwarder"] == expected
+
+    @pytest.mark.parametrize(
+        ("tag", "relative"),
+        [
+            ("linux-x86_64", "linux-x86_64/mm_core.abi3.so"),
+            ("linux-aarch64", "linux-aarch64/mm_core.abi3.so"),
+            ("linux-x86_64t", "linux-x86_64t/mm_core.abi3t.so"),
+            ("linux-aarch64t", "linux-aarch64t/mm_core.abi3t.so"),
+        ],
+    )
+    def test_shipped_linux_artifacts_exercise_both_elf_walks(self, tag, relative):
+        """On the SHIPPED bytes, both ELF walks must actually run.
+
+        ``test_shipped_artifact_passes_its_own_tag`` only asks for exit 0, and a
+        parser that silently reads nothing also returns exit 0 — the "the rule
+        exists but cannot fire" family this module keeps hitting. The synthetic
+        fixtures cannot cover it either (they build their sections with the
+        module's OWN constants, so a wrong constant moves fixture and parser
+        together — see ``test_the_section_and_dynamic_tags_are_the_gabi_values``).
+        The shipped binaries are the only input whose section table the module
+        does not write, so they are where the two constants get verified.
+
+        ``max_glibc == GLIBC_2.28`` is the second half of the pin: the floor is
+        exactly what the artifacts need, so the glibc rule is BINDING (a floor
+        raised above the real requirement, or a walk that finds no symbol
+        version at all, would both leave the rule vacuous).
+        """
+        path = REPO_ROOT / "native" / "bin" / relative
+        if not path.exists():
+            pytest.skip(f"{relative} is not committed on this branch")
+        ok, report = _verify.check_elf(path.read_bytes(), tag, "2.28")
+        assert ok is True, report
+        assert report["needed"], "the DT_NEEDED walk read nothing — the libpython ban is vacuous"
+        assert "libc.so.6" in report["needed"], report["needed"]
+        assert not [n for n in report["needed"] if n.startswith("libpython")], report["needed"]
+        assert report["symbol_versions"], "the verneed walk read nothing — the glibc floor is vacuous"
+        assert report["max_glibc"] == "GLIBC_2.28", report
 
     def test_shipped_windows_artifact_fails_under_the_other_architecture(self):
         path = REPO_ROOT / "native" / "bin" / "windows-x86_64" / "mm_core.pyd"
@@ -1111,6 +1168,52 @@ class TestFatSliceRangeGuards:
         assert ok is False
         assert "out of range" in report["error"], report
 
+    @pytest.mark.parametrize("wide", [False, True], ids=["FAT_MAGIC", "FAT_MAGIC_64"])
+    def test_a_fat_table_reaching_into_the_last_8_bytes_reports(self, wide):
+        """The table guard's bound is ``8 + nfat * stride``, to the byte.
+
+        Dropping the 8 (mutation-measured SURVIVED) leaves a window in which a
+        truncated copy whose arch table lost its last few bytes passes the guard
+        and then dies in the entry read — and ``check_macho`` has no
+        ``except struct.error`` (it is not a ``ValueError``, §17.1's MRO
+        measurement), so the escape is a bare traceback instead of the JSON
+        report. ``test_fat_table_beyond_the_file_reports`` truncates by more
+        than 8 bytes and cannot see the difference.
+        """
+        stride = 32 if wide else 20
+        full = self._raw_fat([(CPU_X86_64, 8 + stride, 64)], wide=wide)
+        assert len(full) == 8 + stride
+        data = full[:-4]  # the table's last 4 bytes are gone, the header is not
+        ok, report = _verify.check_macho(data, "macos-universal2")
+        assert ok is False
+        # The TABLE guard's own diagnostic, not the per-slice range check's:
+        # with the 8 dropped, the entry read still lands inside the file
+        # (layout is 24/16 bytes, the guard window is 8) and the verdict is
+        # still False via "fat slice 0 out of range" — same exit code, but the
+        # job log then blames the slice instead of the truncated table. The two
+        # causes are different faults and the report has to tell them apart.
+        assert "fat arch table out of range" in report["error"], report
+
+    @pytest.mark.parametrize("wide", [False, True], ids=["FAT_MAGIC", "FAT_MAGIC_64"])
+    def test_the_floor_is_the_whole_table_including_its_own_header(self, wide):
+        """The floor is ``8 + nfat * stride``, not ``nfat * stride``.
+
+        ``table_end`` starts at 8 because the fat MAGIC + nfat words precede the
+        arch entries; dropping that 8 (mutation-measured SURVIVED) leaves an
+        8-byte window in which a slice may alias the last entry of the table it
+        is declared in. The offset-8 fixture above cannot see the difference —
+        both formulas reject it — so the discriminating offset is the last byte
+        of the true table, where the two formulas disagree and the real slice
+        header read would answer "does not match the declared architecture"
+        instead of the range verdict this guard owns.
+        """
+        stride = 32 if wide else 20
+        table_end = 8 + stride  # 8-byte header + one arch entry
+        data = self._raw_fat([(CPU_X86_64, table_end - 4, 64)], wide=wide).ljust(table_end + 64, b"\x00")
+        ok, report = _verify.check_macho(data, "macos-universal2")
+        assert ok is False
+        assert "out of range" in report["error"], report
+
 
 class TestDelayImportDescriptorAttributes:
     def test_an_offset_based_delay_descriptor_is_refused(self):
@@ -1321,3 +1424,82 @@ class TestOptionalHeaderShapeGuards:
         ok, report = _verify.check_pe(bytes(data), "windows-arm64")
         assert ok is False, report
         assert "unterminated DLL name" in report.get("error", ""), report
+
+
+class TestDirectoryCountBoundsTheSlots:
+    """``NumberOfRvaAndSizes`` decides which directory slots EXIST.
+
+    The scan walks slots 1 (import table) and 13 (delay imports), and skips a
+    slot whose index is not below ``NumberOfRvaAndSizes``. Mutation-measured:
+    relaxing that to ``index > directory_count`` survived the whole suite. It is
+    a fail-open, not a diagnostic slip — the byte string one slot past the
+    declared table is still inside the optional header, so it resolves as a
+    directory, gets walked, and can hand the scan a Python DLL name the file
+    never declared. A PE that declares only slot 0 then passes a gate whose
+    entire subject is slot 1.
+    """
+
+    def test_a_slot_beyond_the_declared_directory_count_is_not_walked(self):
+        data = bytearray(_pe(ARM64, [b"python3.dll"]))
+        # Declare ONE directory (slot 0 = exports). Slot 1 still carries the
+        # real descriptor RVA/size in the header bytes, which is exactly what
+        # the relaxed comparison would walk.
+        struct.pack_into("<I", data, 0x80 + 24 + 108, 1)  # NumberOfRvaAndSizes
+        ok, report = _verify.check_pe(bytes(data), "windows-arm64")
+        assert ok is False, report
+        assert "missing stable-ABI Python DLL import" in report["error_libpython"], report
+        assert report["python_dll_imports"] == [], report
+
+    def test_declaring_the_slot_is_what_makes_the_same_bytes_visible(self):
+        """The control: the identical file with 16 directories passes.
+
+        Without this the test above could only be failing for an unrelated
+        reason — the single changed word is ``NumberOfRvaAndSizes``.
+        """
+        data = bytearray(_pe(ARM64, [b"python3.dll"]))
+        ok, report = _verify.check_pe(bytes(data), "windows-arm64")
+        assert ok is True, report
+        assert report["python_dll_imports"] == ["python3.dll"], report
+
+
+class TestCommandLineEntryPoint:
+    """CI runs the verifier as a PROCESS — that tail is the gate itself.
+
+    Every other test in this module imports the script and calls ``main()``
+    with a monkeypatched ``sys.argv`` (fast, and enough for the parsers). The
+    cost is that ``if __name__ == "__main__": sys.exit(main())`` is executed by
+    nothing: measured, ``if __name__ == ""`` survived the entire suite, and it
+    turns ALL SIX ``verify_native_binary.py`` steps of native.yml — the whole
+    ten-artifact container gate, on every platform — into silent exit-0 no-ops
+    while the suite stays green. Same family as the "rule exists but cannot
+    fire" holes this module already pins.
+    """
+
+    @staticmethod
+    def _run(argv: list[str]) -> tuple[int, str]:
+        proc = subprocess.run([sys.executable, str(_SCRIPT), *argv], capture_output=True, text=True, timeout=120)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def test_a_valid_artifact_exits_zero_and_prints_the_report(self, tmp_path):
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(_minimal_elf64(_verify.EM_X86_64))
+        code, output = self._run(["linux-x86_64", str(path)])
+        assert code == 0, output
+        report = json.loads(output)
+        assert report["ok"] is True
+        assert report["tag"] == "linux-x86_64"
+        assert report["size_bytes"] == path.stat().st_size
+
+    def test_an_invalid_artifact_exits_nonzero_through_the_process(self, tmp_path):
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(_minimal_elf64(_verify.EM_AARCH64))  # wrong e_machine
+        code, output = self._run(["linux-x86_64", str(path)])
+        assert code == 1, output
+        assert json.loads(output)["ok"] is False
+
+    def test_a_usage_error_exits_two_through_the_process(self, tmp_path):
+        path = tmp_path / "mm_core.abi3.so"
+        path.write_bytes(_minimal_elf64(_verify.EM_X86_64))
+        code, output = self._run(["linux-x86_64", str(path), "--glibc-floor"])
+        assert code == 2, output
+        assert "Usage" in output

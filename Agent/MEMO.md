@@ -3849,3 +3849,467 @@ rustfmt / clippy を新規導入。`rustup-init` の component 指定は
   avatar cache の worst case 数値・(mtime_ns, size) 鍵の限界・
   `enable_cleanup_closed` の 3.13.5 DeprecationWarning）は、担当を分けて
   次ラウンド以降で扱う判断。
+
+## 24. 配布系統 第 9 厳密精査（2026-12-15・dev tip `d3589ef` 起点）
+
+対象は **配布用プリビルド コアのパイプライン全体**（`py/native.py` ローダー／
+`scripts/build-native.sh`／`scripts/verify_native_binary.py`／
+`scripts/pgo/profile_check.py`／`scripts/bench/front/cross_check.py`／
+`.github/workflows/native.yml` と、それらを固定する 6 つの契約テスト台本）。
+git 履歴上の旧段階名での 10 成果物配布系統であり、§17（Windows ARM64 配布）
+の直接の後任に当たる。段階名・項目番号の引用は §13.3 の恒久ガードが弾くため
+自己完結表現で書く。
+
+**本次の結論は「実装修正 1 件（配布経路の fail-open）・テスト網の穴 5 系統の充填
+（新規 58 テスト）・恒久ゲート新設 1 件・記述の訂正 1 件」**。`py/` の実装コード・`scripts/` の実装コード・依存定義・`src/`・
+出荷バイナリ 10 本・`web/` バンドルは**1 行も動かしていない**。変更は
+**`.github/workflows/native.yml`（§24.1 の 1 ステップのみ）**・
+**`.github/zizmor.yml`（同一修正で行番号が動いた 13 件の再導出）**・
+`tests/`×6（新規 1 ファイル）・`Agent/*`。
+
+**並行セッションの検知と統合（push 準備時・1 回）**: `git fetch` で remote `dev`
+の前進を **10 コミット**（`04204b5`〜`a4b521e`）検知し、§10/§13.10/§14.1/§18.4/
+§20.4/§21 の手順どおり **rebase して統合**した。相手は**ツールチェーン系統の
+第 9 / 第 10 厳密精査**（`e1b43fe` requirements.txt の空行が `pip_install("")`
+まで届いていた／`04204b5` アニメ WebP の 24 bit ANMF 上限／`b2d7fde` 単一
+フレーム入力の canvas 事前ガード／テスト網の穴 12+8+3 群／Rust 側 3 本）で、
+**本次（配布系統）とは完全に直交**している:
+
+| 相手（origin/dev・採用）                                                                                                                                                       | 本次                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 実装修正 3 件（`__init__.py`・`py/utils.py`・`native/crates/znn-codec/src/webp.rs`）                                                                                           | 実装修正 1 件（`.github/workflows/native.yml` の 1 ステップ）                                                                                                                                       |
+| `tests/`×7（test_webp / test_http / test_upload / test_model_info_route / test_znn_folder_rule 新設 / test_distribution / test_native_workflow_contract の **ruff ピン導出**） | `tests/`×6（test_profile_check 新設 / test_tensor_tree / test_verify_native_binary / test_build_native_recipe / test_native_loader / test_native_workflow_contract の **`tee` + pipefail ゲート**） |
+| `tests/pytest.ini` へ `asyncio_default_fixture_loop_scope = fixture-scope`                                                                                                     | 無変更                                                                                                                                                                                              |
+| MEMO §22・§23 / verification §20・§21                                                                                                                                          | **MEMO §24 / verification §22 へ繰り下げ**                                                                                                                                                          |
+
+**実装した内容の重複は 1 件も無かった**（相手の 10 コミットを全面保全）。
+衝突は 3 ファイルだけで、**`Agent/MEMO.md`・`Agent/verification.md` は節番号の
+衝突**（相手が先に §22 / §20 を着地させていたため**本次を §24 / §22 へ繰り下げ**、
+§21.1/§22.2 の先例どおり相手に節番号を譲った。§24.0 の変異系譜も相手が「第 6」を
+取っていたため**本次の 2 件は第 7・第 8**）、**`tests/test_native_workflow_contract.py`
+は末尾 append と中段編集で自動マージ**（相手の `_dev_ruff_pin()` は
+`test_ci_runs_the_suite_with_the_prebuilt_core_removed` の周辺、本次の
+`test_no_step_pipes_into_tee_without_pipefail` はファイル末尾）。
+`.github/workflows/native.yml`・`.github/zizmor.yml`・`native/`・`py/`・
+`scripts/`・`__init__.py` は相手が触れておらず**本次の修正と接合しない**
+（よって zizmor の行スコープ ignore 再導出は本次のままで有効 = 統合後に
+zizmor 1.31.1 で **No findings** を再実測済み、§24.6）。
+
+### 24.0 プローブ台本の準備（§21.1 の恒久修正の適用）
+
+本次の新規台本は §21.1 が要求する 3 条件を**両方**（Python 変異台本と bash
+変異台本）に実装して走らせた: ①各 pytest 子プロセスへ
+`PYTHONDONTWRITEBYTECODE=1`、②各走査前の `__pycache__` 削除（venv 除外）、
+③pre-flight（全ゲート緑の確認）。
+
+**同時に、自作台本の欠陥を 2 件自己検出した**（§18.2 系譜の**第 7・第 8 変種**。
+並行セッションが先に §22.2 で「復元検証のスコープが質問より広い」を**第 6**として
+着地させていたため、本次の 2 件は譲って 7 / 8 とする — §11.3 → §14.5 → §18.2 →
+§20 → §21.1 → §22.2 → **本节**）:
+
+| 欠陥                                                           | 症状と実測                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| トークン終端列の **off-by-one**（`orig[ec-1:]`）               | `end` は排他終端なので `orig[ec:]` が正しい。`"F32"` → `""` の変異が `"""`（構文エラー）になり、**import 失敗 = 全テスト赤**を「CAUGHT」と誤計上した。初回の 3 ファイル（verify 379 / loader 97 / cross_check 132 = **全部 CAUGHT**）はこのため**全て無効** |
+| pytest へ **不正な旗**（`--timeout=0`、pytest-timeout 未導入） | 全走査が usage error で **rc=4** を返し、**355 件すべてが偽 CAUGHT** になった。`compile()` による構文事前チェックと制御実験（`"F32": 33` を手で入れて全緑を確認）で確定                                                                                     |
+
+**教訓**: 偽 CAUGHT は偽 SURVIVED より危険な方向にある — SURVIVED の誤りは
+「穴が無いのに埋める」で止まるが、CAUGHT の誤りは**「穴を埋めた」と記録させて
+次に進ませる**。変異台本は必ず (a) 変異後の `compile()` 成功、(b) 無変異時の
+緑、(c) **既知の穴 1 件の制御実験**（本次は dtype 表の 1 バイト変異）の 3 点を
+毎回確認してから数を使ってよい。
+
+### 24.0b 変異実測の集計（5 対象・954 件）
+
+すべて §24.0 の衛生条件付き。**「起点」は本次変更を適用前のテストで実測**した
+もの（`tests/` を `git checkout` して再測定し、復元後に再測定して整合を確認）。
+
+| 対象                                 | 実測した変異 | 起点 CAUGHT / SURVIVED                 | 充填後 CAUGHT / SURVIVED     |
+| ------------------------------------ | ------------ | -------------------------------------- | ---------------------------- |
+| `scripts/pgo/profile_check.py`       | 31           | **0 / 31**（テスト台本が不在）         | **29 / 2**                   |
+| `scripts/bench/front/cross_check.py` | 124          | **24 / 100**（`_platform_tag()` のみ） | **118 / 6**                  |
+| `scripts/verify_native_binary.py`    | 355          | **285 / 67**（timeout 3 件は別枠）     | **292 / 60**（timeout 3 件） |
+| `py/native.py`                       | 95           | **82 / 13**                            | **89 / 6**                   |
+| `scripts/build-native.sh`            | 352          | **306 / 46**                           | **312 / 40**                 |
+| **合計**                             | **954**      | **697 / 257**                          | **840 / 114**                |
+
+生存 114 件の内訳は **文言・表示のみが約 100 件**（error / log / help / JSON
+レポートの非検査フィールド・`json.dumps(indent=)`・argparse の `description`）、
+**実測で証明した等価変異が残り**（§24.5 の表）。**意味のある生存は 0 件**
+（= 判定・経路・契約を変える生存変異は本次の充填で全て消えた）。
+
+**timeout 3 件**（`verify_native_binary.py`）は **全て無限ループを作る側の変異**
+で、現行コードの停止条件が実際に効いていることの裏返し:
+
+| 変異                                      | 現行コードの停止条件                                     |
+| ----------------------------------------- | -------------------------------------------------------- |
+| `if vn_next == 0: break` → `== 1`         | Elf64_Verneed 歩行。`pos += vn_next` が 0 進になり無限化 |
+| `if vn_next != 0` 系の反転（`==` → `!=`） | 同上                                                     |
+| `i += 1` → `i += 0`（argv パーサ）        | `while i < len(argv)` が前進しない                       |
+
+3 件とも**現行コードでは到達不能**（`vn_next`/`vna_next` は 0 で break、argv
+ループは毎回前進）ことを確認済み。verdict 方向も不変（現行は全経路で JSON
+レポートか正常終了）。
+
+### 24.1 実装修正（機能バグ・1 件）: PGO ビルドの失敗が `tee` に隠れて無音で通過していた
+
+**`.github/workflows/native.yml` の `native-build-linux` → 「Build linux-x86_64
+(glibc 2.28 floor, PGO)」ステップ**が、出荷経路の fail-open だった。
+
+```yaml
+- name: Build linux-x86_64 (glibc 2.28 floor, PGO)
+  shell: bash
+  run: ./scripts/build-native.sh … --pgo … 2>&1 | tee "$RUNNER_TEMP/pgo-build.log"
+```
+
+**根拠（一次実測）**:
+
+1. **runner の実呼び出しは `bash -e {0}` で pipefail が無い。**
+   actions/runner の `src/Runner.Worker/Handlers/ScriptHandler.cs`（main 分支を
+   取得して実読）が `if (!IsActionStep && systemShells.Contains(shell))` 節で
+   **`shell == "bash"` のときだけ `GetScriptArgumentsFormat("sh")`**（= `-e {0}`）
+   を渡す。`ScriptHandlerHelpers.cs` の `_defaultArguments["bash"] =
+"--noprofile --norc -e -o pipefail {0}"` は **カスタム shell 文字列**の経路で
+   しか使われない。デフォルト（`shell:` 無し）も `shellCommand = "sh"` →
+   同じく `-e {0}`。**つまり step の `shell: bash` に pipefail は無い**
+   （`tests/test_integration_staging.py::_run` と `tests/test_size_budget.py::_run`
+   の注释が以前から同じ事実を記録しており、本次は runner 側で裏を取った）。
+2. **`set -e` はパイプラインの「最後の」コマンドの終了状態しか見ない**ので、
+   `tee` が常に成功すると producer の失敗が隠れる。本地実測:
+   `bash --norc -e` で `(exit 3) | tee f` → **rc 0・後続行が実行される**。
+   同一スクリプトに `set -euo pipefail` を足すと **rc 1**（＝修正後の挙動）。
+3. **失敗したとき下流が全部「前のリリースの成果物」で緑になる**（dev / main の
+   checkout には `native/bin/` の 10 本がコミット済み）。
+   - profile-applied check: ビルドが失敗したログには
+     `no profile data available for function` が **1 行も無い** → `missing = 0`
+     → ratio 0 % → **合格**（`show.txt` / `allfuncs.txt` は训练ステップの成功
+     生成物なので、他の 3 ゲートも素通り）。
+   - glibc 床: `readelf -V` が**コミット済み**ファイルを読み GLIBC_2.28 → 合格。
+   - import smoke / loader 回帰 / container verify / upload: 全て**コミット済み**
+     ファイルに対して合格。
+   - 結果: **この run は PGO ビルドが一度も成功していないのに、前回リリースの
+     バイトを upload し、main では `publish-bin` が「byte-identical to HEAD -
+     nothing to commit」と報告して終了**。workflow は全緑。
+
+**修正**: そのステップだけ `run: |` のブロック化 + `set -euo pipefail`
+（理由の注释付き）。**同一 workflow の他の `| tee` ステップ 4 本
+（`pgo-measure` の 3 本と訓練ステップの `llvm-profdata show | tee`）は既に
+`set -euo pipefail` を持っており、この 1 本だけが例外だった**（ci.yml の
+`verify-no-native` も `set -o pipefail` を持つ = §21.6 の記録どおり）。
+
+**恒久ゲート（新設）**: `tests/test_native_workflow_contract.py::
+test_no_step_pipes_into_tee_without_pipefail` — **7 本の workflow 全部**の全
+`run:` ステップを走査し、**右辺が `tee` のパイプラインを持つステップに
+`set … pipefail` が無ければ赤**。規則をあえて「`| tee`」に絞ったのは、無害な
+パイプ（コマンド置換内の `readelf | grep | sort | tail`、`find | wc`、
+**`curl | tar`** = tar は切断アーカイブで rc 2 を返すことを実測済み）を巻き込ま
+ないため。修正前の native.yml を一時的に戻して**発火を実測**（1 failed /
+6 passed）のち復元、修正後は全緑。
+
+**副作用の処理**: ステップが 16 行増えたため `.github/zizmor.yml` の
+**行スコープ cache-poisoning ignore 13 件のうち 10 件**（373 行目より下流）が
+漂移 → 機械ピン `tests/test_distribution.py::
+test_zizmor_line_scoped_ignores_point_at_the_live_cache_steps` が要求するとおり
+再導出（149/298/312 は不変、523→540・536→553・648→665・661→678・751→768・
+765→782・1212→1229・1453→1470・1547→1564・1559→1576）し、**CI ピンの
+zizmor 1.31.1 `--offline .github` で `No findings to report. Good job!
+(16 ignored, 52 suppressed)`** を再実測（§18.7/§19.5/§21.5 baseline と完全一致）。
+**actionlint 1.7.12 も既知の `windows-11-vs2026-arm` ラベル 5 件のみで新規 0**。
+
+### 24.2 実装の精査結果（修正しなかった主要箇所と、その根拠）
+
+いずれも「疑って一次根拠で確認したら問題なかった」記録。
+
+- **`check_macho` の endian 判定**（`order = ">" if magic == MH_MAGIC_64 else "<"`）:
+  `magic` は先頭 4 バイトを**ビッグエンディアンで**読んだ値なので、
+  リトルエンディアンの Mach-O 64（ディスク上のバイト列 `CF FA ED FE`）は
+  `MH_CIGAM_64`（0xCFFAEDFE）に、ビッグエンディアンのそれは `MH_MAGIC_64`
+  （0xFEEDFACF）になる。よって `MH_MAGIC_64 → ">"` / `MH_CIGAM_64 → "<"` は
+  **正しい**（直感と逆に見えて正しい。変更しない）。
+- **fat arch table の全 struct 読みが範囲内**: ガード `8 + nfat * stride <=
+len(data)` から、最後の entry の読み終端は `8 + (nfat-1)*stride + 24 =
+8 + nfat*stride - 8 <= len - 8`（FAT_MAGIC_64）・`… + 16 = 8 + nfat*stride - 4`
+  （FAT_MAGIC）で、どちらも EOF の内側。slice ヘッダ読みも `size >=
+_MACHO64_HEADER_SIZE(32)` と `offset + size <= len` から `offset + 8 <= len`。
+  **`struct.error` の脱出経路は無い**（§17.1 の MRO 実測の前提を満足）。
+- **`_pe_imported_dlls` の 8 箇所の `unpack_from` を 1 つずつ範囲証明**:
+  `optional <= len` → `optional_size >= 112` → `table_end <= len` の 3 ガードが
+  連鎖して COFF/optional/directory/section/descriptor/name の全読みを optional
+  header の実長とセクション表の内側に閉じこめる。descriptor 歩行の最大読み終端
+  は slot 1 で `start + size - 4`、slot 13 で `start + size - 24`。
+- **`check_elf` の VERNEED 歩行の停止条件**: `vn_next == 0` / `vna_next == 0` が
+  唯一の無限ループ防止。変異 `vn_next == 1` を実測して **900 s ハング**（＝現行の
+  停止条件が実際に効いている）ことを確認。現行コードは `pos += vn_next`
+  （非 0 なら必ず前進）＋ `pos < sh_offset + sh_size` で有反復。
+- **ローダー `load()` の origin ガード × `preexisting` の 4 組み合わせ**:
+  「他人が既に import した同名モジュール」は origin ガードで**追い出さず**に
+  拒否（所有権は相手にある）、「自分が import して handshake で弾いた
+  モジュール」は**必ず追い出す**（後続の素の `import mm_core` が静かに拾う
+  ことを防ぐ）。handshake 節の無条件 `sys.modules.pop` は origin ガードを
+  通過した＝自分の bin_dir 出身のモジュールにしか到達しないので
+  **矛盾しない**（docstring の記述と実装が一致していることを経路ごとに確認）。
+- **`publish-bin` の `needs` に `native-test` / `fuzz-smoke` が無い**:
+  `test_the_publisher_waits_for_the_artifact_gates_on_main_pushes_only` が
+  `needs` の**集合等値**を固定しており、これは pin 済みの設計判断
+  （「成果物の検証を通ってから main へ書く」。Rust の静的検査と ASan ファズは
+  成果物の正しさとは直交し、fuzz の不安定性がリリース経路を塞ぐのを避ける）。
+  **変更しない**。
+- **`native/bin/README.md` と `native.yml` のサイズ実測値**: dev tip で
+  `git ls-tree -r -l -- native/bin` を再実測 → 10 成果物の合計
+  **43,777,608 B**（README.md 8,802 B を除く）・超過 **1,834,568 B
+  （1.75 MiB・4.39 %）**・macOS fat 2 本 **6,763,312 / 6,763,536 B**・
+  ARM64 2 本 **6,933,504 B** で、**両文書の主張と完全一致**（陳腐化なし）。
+  native.yml の `size-budget` コメントがうたう `~4.37 %` は端数丸め差
+  （実測 4.3949 %）で、**数値自体は現 tip でも正しい**。
+- **`native.yml` の 10 タグ表 7 綴り・job 依存・upload/download 名・両 import
+  行列・GIL/abi3t スモークの `PYTHONPATH`**: 既存の
+  `tests/test_native_workflow_contract.py`（40 テスト）が機械照合しており、
+  **本次の起点で drift 0** を再実測。
+
+### 24.3 テスト網の穴（実測 SURVIVED → CAUGHT、新規 58 テスト）
+
+#### 1. `scripts/pgo/profile_check.py` — **テスト台本自体が存在しなかった（本命）**
+
+`scripts/pgo/profile_check.py` は `native.yml` の **2 ジョブ**
+（`native-build-linux` の出荷 PGO ビルド直後、`pgo-measure`）が exit code で
+Gates する **hard gate** で、「profile が実際には適用されなかった（無音の
+no-op）」を検知するのが唯一の仕事。PGO プロファイルの no-op は**他の症状が
+一切ない**（artifact は建ち、size gate を通り、import も通る。最適化されて
+いないだけ）ため、この gate が壊れると配布物全体が静かに最適化を失う。
+
+**`tests/` のどこからも参照されていない**ことを `grep` で確認し、変異 34 件を
+1 件ずつ実測して **CAUGHT 0 / SURVIVED 31**（＝実質無カバレッジ）を確定した。
+生存変異のうち機能を変えるものは全て致命級だった:
+
+| 変異                                                                    | 実害                                                                                             |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| 失敗パスの `return 1` → `return 0`                                      | **gate 全体が成功を報告**。2 ジョブBoth で no-op profile が出荷経路を通過                        |
+| `if total_count == 0` → `!=`                                            | 「計数ゼロ」gate が**反転** — 正常 profile を全て落とし、捕まえるべき空 profile を通す           |
+| `ratio >= max_missing_ratio` → `>`                                      | 較正済みの 50 % no-op 分離境界が失敗でなくなる                                                   |
+| `total_functions < min_functions` → `<=` / `codec_funcs < …` → `<=`     | 2 つの floor が自分の値で拘束しなくなる                                                          |
+| `ratio = missing / max(total_functions, 1)` → `max(…, 0)` / `max(…, 2)` | 空 profile（`Total functions: 0`）で **ZeroDivisionError** の traceback 脱出、または分母がずれる |
+| `_read` の `errors="replace"` → `errors=""`                             | バイナリ混入ログで **LookupError** 脱出（verdict 行が job summary に出ない）                     |
+| `if __name__ == "__main__"` → `""`                                      | **CI が呼ぶ行そのもの**が死ぬ = 2 つの gate step が無音の exit 0 成功になる                      |
+
+→ **`tests/test_profile_check.py` 新設（26 テスト）**。run #106 の実測値
+（7,618 関数・Total count 1.21e9・missing 1,052 = 13.81 %）を健全 fixture に
+使い、4 つの hard-fail 条件それぞれについて「発火」と**境界**（floor は自分の
+値で発火、ratio は 50 % ちょうどで発火）と**パラメータ化**（3 つの閾値が
+オプションで動くこと）を固定。加えて ①`--all-functions-txt` 省略時に codec
+count を 0 と誤らないこと、②ratio の分母が **profile 側**（log 側ではない）
+であること（>100 % が成立する入力で確認）、③`znn_codec` count が**集合**の
+大きさであること（同一記号 500 行で 1 と数える）、④失敗が**全部まとめて**
+報告されること、⑤CLI エントリを実プロセスで実走（exit 0 / 1 / 非 0）を固定。
+
+#### 2. `scripts/bench/front/cross_check.py::main()` — 実行系が 1 度も走っていなかった
+
+`native.yml` の恒久ゲート「Tensor-tree wire cross-check (Rust == TypeScript)」
+は ubuntu integration セルで `render-bench.mjs --cross-check` を走らせ、それが
+この helper を subprocess で呼ぶ（実 safetensors fixture を書いて Rust 折り
+畳みツリーを JSON で返し、JS エンコーダと同文か比べる）。
+`tests/test_native_loader.py` は `_platform_tag()` **だけ**をテストし、
+`tests/test_native_workflow_contract.py` は **workflow step を fake node で**
+実行して silent skip に fail-closed することを検証する — つまり **helper 本体
+の `main()` は誰からも実行されていなかった**。変異実測
+**CAUGHT 24 / SURVIVED 100**（生存 100 件は全て `main()` 内 = dtype ビット表・
+fixture 書き出し・JSON 契約・CLI エントリ）。
+
+実害の方向が最悪: helper が非 0 終了でも例外でも、render-bench は
+`ran: false`（**skip**）を返し、skip は設計上失敗ではない。赤くなるのは
+workflow 側がレポートを読み直す 1 本だけで、**helper の意味的破綻**（fixture が
+黙って別物になる等）は両ゲートを緑のまま素通りする。
+
+→ **`tests/test_tensor_tree.py` へ 6 テスト追加**（既存の `reference_tree`
+＝独立 Python 実装を判定基準に再利用）:
+
+- **全 22 dtype × 8 要素**の names を渡して出力を `reference_tree` と逐語照合。
+  8 要素にした根拠: **1〜4 要素では ±1 bit の誤りがバイト数に反映されない**
+  （`4 × 33 // 8 == 4 × 32 // 8 == 16`）＝ render-bench 自身の微小 shape では
+  原理的に表を固定できない。8 要素は sub-byte の byte 境界規則（F4: 32 bit・
+  F6_*: 48 bit）も満たす。
+- **BOOL の scalar**（1 要素 × 8 bit = ちょうど 1 バイト）を追加 — `nbytes` の
+  `max(1, …)` floor を観測可能にする唯一の shape（`max(2, …)` は 2 バイト以上
+  の全 payload で生存した）。
+- fixture が**正規の safetensors コンテナ**であること
+  （`harness.write_safetensors` は**自分の** dtype 表で payload 長を assert する
+  ので、helper の表と harness の表の 1 bit まで一致していることが強制的に
+  担保される）・`__metadata__ == {"format": "pt"}`・name/dtype/shape の順と値。
+- **skip 契約 4 分岐**（binary 無し／import 失敗／tensor tree 無し／harness
+  無し）を `{"skipped": …}` + **exit 0** で固定。後述 3 分岐は
+  `native/bin/<tag>/mm_core.py` に stub を置いて到達させた。`"skipped"` キーを
+  空文字にされる変異は全て生存しており、それは render-bench の
+  `if (rust.skipped) return {ran: false, …}` を素通りさせて
+  **`rustJsTreeIdentical: false`（＝CI 赤）**に変えるため、skip の意味ごと固定した。
+
+#### 3. `scripts/verify_native_binary.py` — ELF 定数・CLI エントリ・3 ガード
+
+- **ELF gABI 定数が fixture の自己参照に隠れて無ピン（fail-open・本次の本命）**:
+  `tests/test_verify_native_binary.py` の全 fixture はセクション種別と dynamic
+  タグを **`_verify.SHT_DYNAMIC` / `_verify.SHT_GNU_VERNEED` /
+  `_verify.DT_NEEDED` / `_verify.DT_NULL` の 4 定数で組み立てている**。よって
+  定数を書き換えると **fixture と parser が同時に動く**ので、挙動テストは
+  原理的に判別できない（実測: `SHT_DYNAMIC = 6 -> 0`・`6 -> 7`・
+  `DT_NEEDED = 1 -> 2` が全て全緑で生存）。**実 artifact に対する実害は
+  silent fail-open** で、`.dynamic` を見つけられなくなる → `needed` が空 →
+  libpython 禁止則が**禁止する対象を失う** → abi3 単一バイナリ約束の検査が
+  緑のまま消える（glibc 床も同じ）。既存の
+  `test_shipped_artifact_passes_its_own_tag` は **exit 0 しか見ていない**ので
+  「何も読まない parser」でも緑。
+  → ①**4 定数を gABI の値そのもので固定**、②**出荷 4 本の実バイトで両歩行が
+  実際に走っていること**を固定（`needed` に `libc.so.6`、`symbol_versions` 非空、
+  `max_glibc == "GLIBC_2.28"`）。後者は同時に「**床が実際に拘束している**」
+  （= 要求より上の床に上げて空真化していない）ことの固定にもなる。
+- **`if __name__ == "__main__": sys.exit(main())` が実行されていなかった**。
+  このモジュールの全テストは `importlib` で読み込んで `sys.argv` を
+  monkeypatch し `main()` を**in-process で**呼ぶ。よって CLI 行は何も実行せず、
+  `if __name__ == ""` への変異は**全緑で生存**した。実害は
+  **native.yml の verify step 6 箇所（10 成果物すべての container ゲート）が
+  無音の exit 0 no-op になる**ことで、suite は緑のまま。§17.2 系譜の
+  「rule exists but cannot fire」と同一級。
+  → **実 subprocess で 3 テスト**（valid = exit 0 + JSON レポート、invalid =
+  exit 1、usage error = exit 2）。
+- **fat arch table ガード自身の 8 バイト窓**（`8 + nfat * stride` の `8 +` を
+  消す変異が生存）。落としても**判定は False のまま**（entry 読みは layout が
+  24/16 バイトでガード窓が 8 バイトなので EOF 内におさまり、slice 側の範囲
+  検査が拾う）＝ **job log が「テーブル切断」ではなく「slice 不正」と誤って
+  報告する**同一終了コードの取り違え。`table_end` 側も同様で、既存の
+  `test_a_slice_overlapping_the_fat_table_reports` は offset 8 を使うため
+  **両式が同じ判定**になる。
+  → ①真の table 末尾の 4 バイト前（`table_end - 4`）を offset にした判別
+  fixture で **「out of range」ではなく「fat arch table out of range」**を要求、
+  ②slice 側は**「slice header 不一致」ではなく「out of range」**を要求して固定。
+- **`if index >= directory_count`**（`>` への変異が生存 = **fail-open**）。
+  `NumberOfRvaAndSizes` を 1 へ絞った PE は slot 1 を「持たない」が、宣言表の
+  直後の bytes は optional header 内に残っているので、緩和すると slot 1 が
+  歩かれて**そのファイルが宣言していない Python DLL 名**を拾い得る。同一
+  バイト列で `NumberOfRvaAndSizes` だけ 16 の**対照実験**と組にして固定。
+
+#### 4. `scripts/build-native.sh` — レシピ 6 箇所
+
+`tests/test_build_native_recipe.py` は fake toolchain でレシピを実走するが、
+**argv の「余計な要素」**と**実行場所**と**macOS の PGO 旗**を見ていなかった。
+
+| 変異（実測 SURVIVED → 充填後 CAUGHT）              | 実害と充填                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build_and_extract_wheel` の `shift 3` → `shift 2` | **成果物の宛先パスが maturin の argv に混入**する（subshell 関数は 3 つの位置引数を `shift` して残りだけを `maturin build … "$@"` へ渡す）。既存断言は全てフラグを index で見るため**余計な位置引数が見えない** → maturin argv を** tuple 全体で**固定                                                                                                                                                                                                                                                                                                              |
+| `cd "$NATIVE_DIR"` → `cd ""`                       | cargo の `target/<triple>/release` と maturin の `pyproject.toml`（`manifest-path = crates/mm-core/Cargo.toml`）は**起動ディレクトリ依存**。argv は同一なので既存テストは全緑 → fake toolchain の記録へ **`cwd` を追加**し、`os.path.samefile(cwd, native/)` を両 recipe で固定                                                                                                                                                                                                                                                                                     |
+| macOS の `${pgo_flag[@]+…}` 除去                   | `--pgo-train` は引数ゲートが **受理**し（`test_build_native_script.py` が受理側を固定）、Windows 側には twin テストがあるのに **macOS 側だけ未実行**。旗が消えても exit 0 で artifact が出る → `test_macos_pgo_train_hands_pgo_to_maturin` を新設し argv 全体を固定                                                                                                                                                                                                                                                                                                 |
+| `finish … $((SIZE_BUDGET * 2))` → `* 3`            | **fat ファイルの 10 MB 予算**（README 4 言語が公称する `≤ 5 MB per architecture slice` / `10 MB per fat file` の後者）が実測不能。6 MiB fixture は両方の係数で通る → 印刷される予算値を**数値で**assert（`size gate: OK (<= 10485760 bytes)`）＋ 10 MB + 1 B が **fat gate 自身で**落ちる ceiling テスト（fake lipo へ `MM_FAKE_ARM64_SLICE_SIZE` を追加し、両 slice を 5 MB 内に抑えて fat だけ超過させる — per-slice gate では**構造的に到達できない**分岐）                                                                                                      |
+| slice 側の `-gt` → `-ge`                           | ちょうど 5 MiB の slice が**合法的なのに失敗**する。全 slice fixture が 3/6 MiB で境界未実行 → 10 MB / 5 MiB+5 MiB の**境界両側**テストで固定                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| wheel 集合ガードの `exit 1` → `exit 0`             | `build_and_extract_wheel` が「この build の wheel が 1 つに定まらない」を拒否できなくなる。**dev の新規 worktree では次の guard（`finish` の artifact missing）が救う**ので既存テストは緑 — しかし **main / PR checkout では `native/bin/<tag>/` に前回リリースのバイナリがある**ため `finish` が素通りし、**この run が build していない古い成果物**に「size gate: OK」を印刷して upload / publish まで進む（integration staging が `rm -f` で固定している「fresh artifact が勝つ」と同一系統） → committed artifact を置いた sandbox で拒否を実測するテストを新設 |
+
+#### 5. `py/native.py` — フリースレッド受理枝と diagnostics のキー集合
+
+- **`tag_rejection_reason()` の「free-threaded 3.15 は受理」枝が未実行**。
+  `test_free_threaded_detection_and_t_tags` は ft 3.15 で
+  `platform_tag() == "<tag>t"` までを見ており、`tag_rejection_reason()` は
+  **GIL 3.15 の行でしか None を assert していなかった**。よって `<` → `<=` と
+  `[:2]` → `[:0]` が生存し、**abi3t がある唯一の ft 版**に「no stable-ABI
+  artifact」という**逆の理由**を返す変異が素通りした。`load()` は
+  `platform_tag()` が None のときしか呼ばないので実運用では到達しないが、
+  docstring が **「None here does NOT mean supported」**と家族の分割を約束する
+  **public surface**（§24.2）。→ ft 6 プラットフォーム × 2 検出信号の**全ケース**
+  で `is None` を assert。
+- **拒否理由の「実際に走っている版数」の index**（`version_info[0]`/`[1]`/`[2]`
+  の入れ替え 3 変異が生存）。`"running on 3.11"` はバグレポートに出る唯一の
+  「どの解釈系が落ちたか」で、`11.11` や `3.9` を出す変異が素通りしていた。
+  → GIL 床・ft 床の**両方**で `running on <major>.<minor>` /
+  `free-threaded CPython <major>.<minor>` を逐語 assert。
+- **`diagnostics()` のキー集合が閉じていなかった**（`"reason"` /
+  `"coreVersion"` のキー名空白化が生存）。バグレポート面は**閉じたキー集合**
+  でなければならず、1 つのリネームは**全レポートからその欄を静かに消す**。
+  → 6 キーの集合等値を固定。
+
+### 24.4 記述の訂正（実コード不変のところ）
+
+- **MEMO §8.6 の `extract_from_wheel` 変異名**: `"-" in n` と書かれていたが
+  コードの実体は **`"/" in n`**（「ディレクトリ内の成員だけ拾う」規則）。
+  同節の結論（maturin の wheel layout では実質等価・規則は防御として保持）は
+  本次の再実測でも変わらず、**訂正は表記のみ**。
+
+### 24.5 精査して「修正しない」と判断した箇所（誤修正防止の記録）
+
+**等価・到達不能と実測した変異（追ピンしない）**:
+
+| 変異                                                                                                                | 判定の根拠                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `build-native.sh` の `MM_CORE_COMMIT` `--short=9` → 7/10                                                            | §8.6 の既記録どおり。**刻印桁数に機能的意味は無く**、`native/bin` の core_version 比較は文字列一致のみ。ピン留めは将来の正当な変更を縛る                                                                                                                                                                  |
+| `extract_from_wheel` の `"/" in n` 除去                                                                             | §8.6 の既記録どおり。maturin の wheel layout（`mm_core/mm_core.<suffix>`）に**ルート直下の拡張モジュール形式が存在しない**ため実質等価                                                                                                                                                                    |
+| `check_pe` の `optional > len(data)` → `>=`                                                                         | `optional == len` のときは `optional_size >= 112` と `table_end <= len` のどちらかが**必ず** ValueError で弾く（`table_end = len + optional_size + count*40 > len`）＝**到達不能な差**                                                                                                                    |
+| `check_macho` の `order = ">" if … else "<"` → `else ""`                                                            | struct の native mode は x86_64/arm64 ではリトルエンディアン・`"i"` のアパッチは offset 4 で自然に揃うため **little-endian ホストでは等価**。big-endian ホストは CI に存在しない                                                                                                                          |
+| `check_elf` の `cstr` の `decode("ascii", "replace")` → `errors=""`                                                 | 現行の `"replace"` は**非 ASCII strtab でも例外を出さない**（＝JSON 報告契約は現行で満たされている）。変異方向は LookupError 脱出で、実 artifact・実 fixture のいずれも非 ASCII strtab を持たない。**テストで埋めても現行実装を強くしない**（handler 名を誤った場合のみ発火する自己言及）ため追ピンしない |
+| `cross_check.py` の `nbytes = max(1, …)` → `max(0, …)`                                                              | `elements * bits // 8 == 0` は sub-byte dtype で elements が 1 以下のときだけだが、その場合は **harness の byte 境界 assert（`nelem * bits % 8 == 0`）が先に落ちる**＝到達不能                                                                                                                            |
+| `cross_check.py` の `sys.path.insert(0, …)` → `insert(1, …)`                                                        | bin_dir と tests/ の両方が先頭付近にあり、**解決されるモジュールは同一**（mm_core は bin_dir にしか無い、harness は tests/ にしか無い）                                                                                                                                                                   |
+| `build-native.sh` の `PYTHON="$(command -v python3 \|\| command -v python \|\| true)"` の `\|\|` → `&&`             | python3 が存在する限り同一。**python3 無く python だけ**のホストで初めて差が出ますが、fake toolchain sandbox から python3 を消せない（台本自身が必要）ため実走不能。現行の `\|\|` 列が正                                                                                                                  |
+| `build-native.sh` の `rustup target add … \|\| true` → `&& true`                                                    | 変異方向は **fail-closed**（rustup の失敗で build が落ちる）。宽容化ではないので欠陥ではない                                                                                                                                                                                                              |
+| `rm -f "$slice"` → `rm -d "$slice"`                                                                                 | GNU rm では**通常ファイルでも exit 0**（実測）。BSD rm は `-d` を持たないが、その場合も `set -e` で build が落ちる **fail-closed 方向**                                                                                                                                                                   |
+| `verify_native_binary.py` の `_MACHO_MAGIC_SIZE = 8` → `9`                                                          | 8 バイトちょうどの fat ヘッダが「小さすぎる」報告になるだけで**判定は False のまま**（その後のtable ガードが同じ verdict を返す）。verdict・報告契約とも不変                                                                                                                                              |
+| `check_macho` の fat table ガード `8 + nfat * stride` → `9 + …` / `>` → `>=`                                        | **1 バイト厳しいだけ**。table が EOF ちょうどで終わるファイルは slice 用の領域が 0 なので**どちらでも** slice 範囲検査で落ちる＝verdict・文言とも同一                                                                                                                                                     |
+| `check_elf` の `(e_shnum - 1) * e_shentsize` → `(e_shnum - 2) * …`                                                  | `e_shnum == 1` でガードが 64 バイト甘くなるだけ。その場合も section 読みが`struct.error` → **既存の `except` が拾って JSON レポート**（verdict 不変）                                                                                                                                                     |
+| `check_elf` の `if vna_next == 0: break` → `== 1`                                                                   | `for _ in range(vn_cnt)` が反復上限なので**無限化しない**。同一 aptr を vn_cnt 回読んで重複 append するが、`max(glibc_only)` と `sorted(set(…))` が重複を畳むため **verdict・報告とも同一**                                                                                                               |
+| 各種ログ・error 文言・argparse の `help=`・`json.dumps(indent=)`                                                    | 文言のみ。契約テストは部分文字列で発火条件を固定しており、**数字や verdict の文言は既に assert 済み**（§24.3）                                                                                                                                                                                            |
+| `verify_native_binary.py` の `report["format"]` / `expected_machine` / error 文言のキーと値                         | JSON レポートの**検査対象フィールドではない**（gate は `ok` と exit code）。現行の全 error path が `ok=false` を返すことは `test_*_fails_closed` 群が既に固定                                                                                                                                             |
+| `py/native.py` の `tag_rejection_reason()` の version 文字列・`diagnostics()` のキー名・`load()` の print_info 文言 | 表示のみ。`diagnostics()` の**キー集合**と `reason()` の**部分文字列契約**（`abi3t requires 3.15+` 等）は `tests/test_native_loader.py` / `tests/test_distribution.py` が固定済み                                                                                                                         |
+
+### 24.6 GitHub Actions のセッティング
+
+**新規の Actions 設定追加は不要**（§8.7/§11.6/§12.6/§13.8/§14.7/§16.6/§17.5/
+§19.5/§20.7/§21.5 と同一結論）。**job / step の追加・削除、trigger、permissions、
+env、依存定義、action ピンは全て無変更**で、ワークフロー側の変更は
+**§24.1 の 1 ステップの `run:` 本文（`set -euo pipefail` とその注释）だけ**。
+よって:
+
+- **zizmor**: 行スコープ ignore が 10 件漂移したので再導出し、**CI ピンの
+  1.31.1**（`security.yml` の `version: "1.31.1"` と同一）をリリースページから
+  取得して `--offline .github` → **`No findings to report. Good job!
+(16 ignored, 52 suppressed)`** = §18.7/§19.5/§21.5 の baseline と完全一致。
+- **actionlint 1.7.12**（`download-actionlint.bash` で取得）→ **既知の
+  `windows-11-vs2026-arm` ラベル 5 件のみ・新規 0**（§21.5 と同一）。
+- **runner ラベル・runner 種別・runner 台数・ Secrets・branch 保護・
+  dependabot・concurrency・timeout はいずれも本次の主題外で無変更。**
+  §21.4 の macOS runner cancelled は infra 側（ユーザー判断）のまま。
+
+実行結果の確認はユーザー指示どおり**次ターン**。
+
+### 24.7 残件（次ターンの実走確認対象）
+
+**統合後の全ゲート再実測**（相手の 10 コミットを rebase した上で本次
+サンドボックスで実測）: pytest 成果物あり **842 passed / 2 skipped**
+（= 相手 tip の 784 + 本次の **+58**）・成果物なし **661 passed / 183 skipped**
+（**合計 844 で成果物ありの 844 と整合**）・ruff **0.17.5** check/format **0 件・
+62 ファイル**（相手 +1 = `tests/test_znn_folder_rule.py`）・mypy **18 files 0 件**・
+`pnpm exec prettier --check .` 全ファイル準拠・**zizmor 1.31.1 `--offline .github`
+→ No findings (16 ignored / 52 suppressed)**・**actionlint 1.7.12 → 既知 5 件のみ**・
+vue-tsc / ESLint / Stylelint **0 件**（Node **26.10.0**）・dependency-cruiser
+**0 violations（141 modules / 431 dependencies）**・fallow:dead **No issues**。
+対象モジュールの単独実行も全緑（test_distribution は相手の追加で **47 → 56**、
+test_native_workflow_contract は本次の追加で **40 → 47**）。
+
+- 本次 push での `ci.yml`（`verify` / `verify-no-native`）と `native.yml` の緑。
+  特に:
+  - **`native-build-linux` の PGO 段（本次の実装修正の当確証）**: 「Build
+    linux-x86_64 (glibc 2.28 floor, PGO)」が**従来どおり成功**すること
+    （= `set -euo pipefail` が追加されても正常系は不変）、直後の
+    「profile-applied check」が従来どおり通ること。ここが赤くなった場合は
+    **§24.1 の fail-open が実際に発火していた**（= 従来は黙っていたビルド失敗が
+    可視化された）ということで、ログの `pgo-build.log` を最初に読む。
+  - `verify-no-native`: 本次サンドボックス実測 **599 passed / 182 skipped**
+    （合計 781 = 成果物ありの **779 passed / 2 skipped** と整合。起点 §21.6 の
+    555/175 = 合計 730 に対し **+51**）。新規 51 テストのうち **45 は成果物なし
+    でも走る**（profile_check 26・cross_check の skip 契約 4・verify の CLI 3・
+    ELF 定数ピン 1・build recipe 5・fat / table_end / directory_count 6）ため、
+    劣化モードの passed が大きく増えるのが预期。
+  - `native-test` / `integration` の 6 セル: **Rust・`py/`・`scripts/` 実装
+    無変更**なので本次の差分は pytest の件数と native.yml の 1 ステップのみ。
+  - **`publish-bin`**: dev push では発火しない（`refs/heads/main` 限定）。
+    main マージ後の初回 run で「bin is byte-identical to HEAD - nothing to
+    commit」が出るか（= 本次が成果物バイトを一切変えていないことの最終確認）。
+  - integration の ubuntu GIL セル「Tensor-tree wire cross-check」: helper 本体を
+    本次の pytest が固定したが、**CI 側の実走（real render-bench）は引き続き
+    唯一の端到端証跡**。`gates.rustJsTreeIdentical: true` を確認する。
+- **`native/bin/` の再ビルドは本次のトリガーにならない**（`scripts/` の実装
+  コード無変更・`publish-bin` は main push 限定）。
+- 前回からの継承: macOS 2 セルの infra cancelled（§21.4）、fuzz-long の
+  `webp_decode`（本次はコーパス・ターゲット無変更）、main マージ後の
+  `web-bundle.yml` 初回実走（§8.8）、code-scanning #188/#189 のクローズ
+  （§10.4）、`delete_branch_on_merge` の扱い（§8.7・ユーザー決定）、
+  zenwebp 0.5.0 の dependabot PR（§16.2/§18.6）。

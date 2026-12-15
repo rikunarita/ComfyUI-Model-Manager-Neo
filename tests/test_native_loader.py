@@ -642,10 +642,20 @@ def test_free_threaded_detection_and_t_tags(monkeypatch):
         _force_interpreter(monkeypatch, version=(3, 15, 0), free_threaded=True, abiflags="")
         assert native.is_free_threaded() is True, system
         assert native.platform_tag() == expected, system
+        # ... and the rejection probe must stay silent for it. `load()` only
+        # calls tag_rejection_reason() when platform_tag() is None, so a
+        # free-threaded 3.15 never reaches it in production — but it is a
+        # PUBLIC surface whose docstring promises exactly this split ("None here
+        # does NOT mean supported"), and mutation-measured, `<` -> `<=` and
+        # `[:2]` -> `[:0]` both survived: the function would have started
+        # reporting "has no stable-ABI artifact" for the one free-threaded
+        # version that DOES have one.
+        assert native.tag_rejection_reason() is None, system
         # Signal path 2: sys.abiflags "t" with Py_GIL_DISABLED reporting 0.
         _force_interpreter(monkeypatch, version=(3, 15, 0), free_threaded=False, abiflags="t")
         assert native.is_free_threaded() is True, system
         assert native.platform_tag() == expected, system
+        assert native.tag_rejection_reason() is None, system
     # The GIL build of 3.15 keeps the abi3 family.
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
@@ -669,11 +679,17 @@ def test_free_threaded_below_315_degrades_with_reason(monkeypatch, tmp_path):
         _force_interpreter(monkeypatch, version=version, free_threaded=True)
         assert native.platform_tag() is None, version
         assert "abi3t requires 3.15+" in (native.tag_rejection_reason() or "")
+        # the interpreter the message NAMES is the one actually running (the
+        # f-string's version_info indices were mutation-survivors: an index swap
+        # reports "free-threaded CPython 13.13" in a bug report)
+        named = f"free-threaded CPython {version[0]}.{version[1]} has no stable-ABI artifact"
+        assert named in (native.tag_rejection_reason() or "")
         _point_extension_at(tmp_path)
         assert native.load() is False
         reason = native.reason() or ""
         assert "abi3t requires 3.15+" in reason, reason
         assert "free-threaded" in reason, reason
+        assert named in reason, reason
         assert native.available() is False and native.core() is None
 
 
@@ -690,10 +706,15 @@ def test_gil_floor_guard_degrades_with_reason(monkeypatch, tmp_path):
     _force_interpreter(monkeypatch, version=(3, 11, 9))
     assert native.platform_tag() is None
     assert "abi3-py312 floor" in (native.tag_rejection_reason() or "")
+    assert "running on 3.11" in (native.tag_rejection_reason() or "")
     _point_extension_at(tmp_path)
     assert native.load() is False
     reason = native.reason() or ""
     assert "3.12+" in reason and "abi3-py312" in reason, reason
+    # ... and it names the RUNNING version, not the floor (mutation-measured:
+    # `version_info[0]`/`[1]`/`[2]` index swaps in that f-string survived —
+    # "running on 11.11" is what a bug report would have carried).
+    assert "running on 3.11" in reason, reason
 
     # The floor version itself is supported (boundary: 3.12.0).
     native = _fresh_native()
@@ -724,6 +745,12 @@ def test_diagnostics_reports_free_threaded(monkeypatch):
     diag = native.diagnostics()
     assert diag["freeThreaded"] is False
     assert diag["platformTag"] == "linux-x86_64"
+    # The bug-report surface is a CLOSED key set. `reason` / `coreVersion` /
+    # `apiVersion` are the three fields a report actually needs, and renaming
+    # one drops it from every report silently — mutation-measured, blanking the
+    # `"reason"` or `"coreVersion"` key name survived the whole suite (only
+    # `"mode"`-must-be-absent and the two keys above were ever asserted).
+    assert set(diag) == {"platformTag", "freeThreaded", "available", "reason", "apiVersion", "coreVersion"}
 
 
 def _stage_fake_core(root, tag, *, api_version=6, marker="staged"):
