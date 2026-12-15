@@ -3452,6 +3452,19 @@ stylelint 18.2.0 が Node 22+ の `Set.prototype.union` を要求して落ちる
 
 ### 22.7 残件（次ターンの実走確認対象）
 
+**push 実測（2026-12-15・dev tip `29d546d`）**: `d3589ef..29d546d` の
+**5 コミット**を push し、GitHub API で **`CI #649` / `native #565` /
+`Security #340` が `in_progress` で自動起動したことを確認**
+（`web-bundle` は main 限定・`fuzz-long` は schedule のため不出発 = 設計どおり）。
+push 前に `git fetch` で remote dev の tip が起点 `d3589ef` のまま
+（**並行セッションの前進なし・local 5 / remote 0**）を実測してから
+fast-forward で push した。push は token をリモート URL インラインで渡し、
+`.git/config` に残していないことを実測（`grep -c` = 0）。
+直前 3 tip の `native` は `failure`（#564）・`cancelled`（#563 / #562）で、
+§21.4 の **macOS ランナー容量起因のインフラ**と同型か否かは次ターンで
+判定する（`runner_id = 0`・`steps = []`・約 902 秒ならコード起因ではない）。
+結果の照会は次ターン（ユーザー指示どおり）。
+
 - 本次 push での `ci.yml`（`verify` と **`verify-no-native`**）/ `native.yml` /
   `security.yml` の緑。特に:
   - `verify-no-native`: 実測 **602 passed / 175 skipped**（起点 §21.6 の
