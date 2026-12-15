@@ -661,6 +661,13 @@ _DEFAULT_FRAME_DURATION_MS = 100
 # is not required to keep one canvas (a multi-page TIFF stores its own
 # ImageWidth/ImageLength per IFD), so the header estimate alone under-counts
 # every sibling larger than frame 0.
+#
+# The SINGLE-FRAME (still) leg is guarded by the same canvas ceiling: PIL's own
+# decompression-bomb check only ERRORS above 2 * MAX_IMAGE_PIXELS (179 Mpx),
+# four times this module's 64 Mpx codec ceiling, so without the pre-flight a
+# small single-frame source was fully materialised as RGBA and only then
+# refused by encode_still (measured: a 315 709 B / 100 Mpx PNG -> 1 572 MB peak
+# RSS from a 42 MB baseline). Same cap, same refusal, one guard function.
 # ---------------------------------------------------------------------------
 #: Per-frame canvas ceiling — the value of webp.rs `MAX_PIXELS` (64 Mpx).
 _MAX_ANIMATION_FRAME_PIXELS = 64 * 1024 * 1024
@@ -670,19 +677,26 @@ _MAX_ANIMATION_RGBA_BYTES = 1024 * 1024 * 1024
 
 
 def _guard_animation_budget(w: int, h: int, n_frames: int) -> None:
-    """Refuse an animation whose RGBA expansion exceeds the pipeline budget.
+    """Refuse an image whose RGBA expansion exceeds the pipeline budget.
 
-    Raises BEFORE the frame walk materialises anything; the caller wraps the
-    failure in the historical "Unsupported or corrupt preview image"
-    RuntimeError, so the tolerant download-completion path warns and skips
-    the preview while the editor path surfaces it — the same contract every
-    other undecodable input follows.
+    Raises BEFORE the frame walk (or the still image's `convert`) materialises
+    anything; the caller wraps the failure in the historical "Unsupported or
+    corrupt preview image" RuntimeError, so the tolerant download-completion
+    path warns and skips the preview while the editor path surfaces it — the
+    same contract every other undecodable input follows.
 
-    Called with the whole animation (header canvas x frame count) and again
-    per frame (`n_frames=1`) inside the walk, where `w`/`h` are that frame's
-    own geometry. With a single frame the retained-total branch cannot fire
-    while the per-frame branch passed (64 Mpx x 4 B = 256 MB < 1 GiB), so the
-    per-frame call is exactly the canvas-ceiling check.
+    Called with the whole animation (header canvas x frame count), again per
+    frame (`n_frames=1`) inside the walk where `w`/`h` are that frame's own
+    geometry, and once for a SINGLE-FRAME (still) source before PIL converts it
+    — the ceiling is the codec's (`webp.rs MAX_PIXELS`), not an animation-only
+    rule, and the still leg is the one place a small body can still ask for a
+    gigabyte of RGBA. With a single frame the retained-total branch cannot fire
+    while the per-frame branch passed (64 Mpx x 4 B = 256 MB < 1 GiB), so every
+    `n_frames=1` call is exactly the canvas-ceiling check.
+
+    The name keeps its `_animation_` prefix because the constants it reads are
+    the animation budget mirrors; they are the shared RGBA-expansion budget of
+    the whole preview encoder.
     """
     pixels = int(w) * int(h)
     if pixels > _MAX_ANIMATION_FRAME_PIXELS:
@@ -718,7 +732,9 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
     and the PIL leg re-checks every frame it walks, because a multi-frame
     source is not required to keep one canvas. Both legs also map a zero
     source frame duration onto [_DEFAULT_FRAME_DURATION_MS] (the browser/GIF
-    convention — the encoder's own floor would be a 1 ms runaway).
+    convention — the encoder's own floor would be a 1 ms runaway). The still
+    leg is refused on the header canvas BEFORE PIL materialises it, for the
+    same reason the animation legs are.
     Raises on any failure — the caller wraps it in the historical
     "Unsupported or corrupt preview image" RuntimeError (the prebuilt
     distribution: the PIL re-encode fallback is gone with MM_NATIVE).
@@ -801,6 +817,21 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
             if is_webp:
                 rgba, w, h, icc = mm.webp_decode(content)
             else:
+                # BUG FIX (still-leg budget): the animation branch above refuses
+                # an over-ceiling canvas BEFORE materialising it, but the still
+                # branch had no equivalent — `convert("RGBA")` + `tobytes()`
+                # materialised the whole image and `encode_still`'s own canvas
+                # guard only fired afterwards. PIL's decompression-bomb check is
+                # no substitute: it WARNS above 89 478 485 px and only ERRORS
+                # above twice that, so a single-frame PNG of 10 000 x 10 000 px
+                # (measured: 315 709 B on disk, 100 Mpx) drove this process to a
+                # 1 572 MB peak RSS (from a 42 MB baseline) and was then refused
+                # anyway — a ~4850x amplification from a body the uncapped preview
+                # fetch happily accepts. `image.size` comes from the header, so
+                # the refusal now happens before a single pixel is decoded.
+                # n_frames=1 makes this exactly the canvas-ceiling branch (the
+                # retained-total branch cannot fire: 64 Mpx x 4 B = 256 MB < 1 GiB).
+                _guard_animation_budget(image.size[0], image.size[1], 1)
                 rgba_img = image.convert("RGBA")
                 w, h = rgba_img.size
                 rgba = rgba_img.tobytes()

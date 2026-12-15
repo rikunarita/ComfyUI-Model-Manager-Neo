@@ -1281,3 +1281,47 @@ def test_an_animation_without_loop_metadata_keeps_looping_forever(tmp_path):
     assert remux(gif(None)) == 0, "an absent loop count means forever, not 'play once'"
     assert remux(gif(0)) == 0, "an explicit forever stays forever"
     assert remux(gif(2)) == 2, "a finite count still survives"
+
+
+def test_a_still_source_is_refused_before_pil_materialises_it(tmp_path, monkeypatch):
+    """BUG FIX regression (the still leg had no canvas pre-flight).
+
+    The animation branch refuses an over-ceiling canvas BEFORE materialising it,
+    but the still branch converted to RGBA first and let `encode_still`'s own
+    guard fire afterwards. PIL's decompression-bomb check is no substitute: it
+    merely WARNS above 89 478 485 px and only ERRORS above twice that — four
+    times this module's 64 Mpx codec ceiling. Measured with a 10 000 x 10 000 px
+    PNG (315 709 B on disk, a solid fill):
+
+        without the pre-flight  peak RSS 42 MB -> 1 572 MB, then refused
+        with    the pre-flight  peak RSS 42 MB ->    45 MB, refused
+
+    i.e. a ~4 850x memory amplification of the uncapped preview fetch, for an
+    image that is rejected either way. The refusal contract is unchanged
+    (historical RuntimeError wording, nothing left on disk); only the peak and
+    the inner message differ, so this pins the JUNCTION — the encoder must not
+    be reached at all — the way `test_a_still_webp_input_is_decoded_by_the_native_codec`
+    pins the decoder choice.
+    """
+    _require_native()
+    utils = import_ext("utils")
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+    still = _gradient_png(24, 18)
+
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 10)
+    calls = _spy_on_native(utils, monkeypatch)
+    with pytest.raises(RuntimeError, match="Unsupported or corrupt preview image") as exc:
+        utils._write_preview_content(str(model), still, "image/png", "still.png", "")
+    assert "codec ceiling" in str(exc.value), str(exc.value)
+    assert not calls, f"the refusal must happen before the encoder is reached: {calls}"
+    assert not out.exists(), "a refused still must not leave a preview behind"
+
+    # the real ceiling restores the encode, and a canvas of exactly the ceiling
+    # is legal (the guard is exclusive, like webp.rs `MAX_PIXELS`)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 64 * 1024 * 1024)
+    utils._write_preview_content(str(model), still, "image/png", "still.png", "")
+    assert out.exists()
+    assert utils._guard_animation_budget(8192, 8192, 1) is None, "exactly MAX_PIXELS stays legal"
