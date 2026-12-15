@@ -4284,6 +4284,32 @@ vue-tsc / ESLint / Stylelint **0 件**（Node **26.10.0**）・dependency-cruise
 対象モジュールの単独実行も全緑（test_distribution は相手の追加で **47 → 56**、
 test_native_workflow_contract は本次の追加で **40 → 47**）。
 
+- **dev tip の Windows integration 3 セルが赤（本次の起点 `a4b521e` から・
+  本次の修正とは無関係・次ターンの筆頭）** — `native` run **#567**
+  （`a4b521e`）の `integration` が **windows-latest x86_64 / windows-11-vs2026-arm
+  arm64 / 同 arm64t** の 3 セルで `Integration tests (pytest)` 失敗。失敗 4 本は
+  **全て並行セッションが同一 push cycle で追加した新規テスト**であり、原因は
+  **Windows のパス区切りと NTFS の mtime 粒度**の 2 系統:
+
+  | テスト                                                                                                | 実測された失敗                                                                                                  | 系統                                                                |
+  | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+  | `test_model_info_route.py::test_download_preview_route_refuses_a_separator_smuggled_through_encoding` | `served == [str(downloads / "task-1.webp")]` が `['C:/Users/…/task-1.webp']` vs `['C:\\Users\\…\\task-1.webp']` | ルートが返す POSIX 向きスラッシュ vs `str(Path)` のバックスラッシュ |
+  | `test_znn_folder_rule.py::test_get_full_path_refuses_a_filename_that_escapes_the_type_root`           | `utils.get_full_path(…) == str(checkpoints / "ok.safetensors")` が同じ向き違い                                  | 同上                                                                |
+  | `test_model_info_route.py::test_preview_etag_carries_the_size_as_well_as_the_mtime`                   | `assert '"17979cfe362a0000-65"' != '"17979cfe362a0000-65"'`（mtime 変更が ETag を変えない）                     | NTFS の mtime は 100 ns 格子で、ピン留めした値が丸められて戻らない  |
+  | `test_model_info_route.py::test_preview_encode_cache_invalidates_on_a_changed_file`                   | `assert 1700000000000000000 == 1700000000000000001`（"fixture precondition: the mtime is pinned"）              | 同上                                                                |
+
+  **§23.6 の「本次の新規テストはパス文字列の等値比較をしない」という予測は
+  実測で誤り**（上の 2 本が等値比較している）。**本次は相手の実行中ファイルへ
+  手を入れず記録のみにとどめた**（§10/§14.1 の並行セッション規則 = 相手が
+  自分の CI 赤を_fix する余地を残す。修正方向は両側 `os.path.normpath` 化 /
+  `Path.samefile`、および mtime ピンを NTFS 格子に揃えるか delta を粗くする）。
+  なお **`native` run #566**（`cbfffc7`）は同じ 3 セル加えて
+  **ubuntu 3.15t** も落ちており、そちらは `a4b521e` までに解消済み。
+
+- **本次 push の起動確認（実測）**: `85d4add` で **Security run #343 =
+  completed / success**（= zizmor 行スコープ ignore の再導出が CI でも正しい
+  ことを一次確認）、**CI run #652 / native run #568 = in_progress**
+  （作成 2026-12-15T02:39:54/55Z）。結果の判定はユーザー指示どおり次ターン。
 - 本次 push での `ci.yml`（`verify` / `verify-no-native`）と `native.yml` の緑。
   特に:
   - **`native-build-linux` の PGO 段（本次の実装修正の当確証）**: 「Build
