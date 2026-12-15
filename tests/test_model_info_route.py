@@ -240,3 +240,226 @@ async def test_download_preview_route_refuses_a_separator_smuggled_through_encod
 
     assert await status("ghost.webp") == 404, "a missing preview is a 404, never a 500"
     assert not (tmp_path / "secret.txt").is_symlink()
+
+
+# ---------------------------------------------------------------------------
+# the delivery side of the preview pipeline: the (mtime_ns, size) encode cache,
+# its bound, its pool, and the ETag the cache sits behind. Every mutation named
+# in a docstring below was measured SURVIVING the whole suite before its pin.
+# ---------------------------------------------------------------------------
+def _png(rgb: tuple[int, int, int], size: tuple[int, int] = (8, 8)) -> bytes:
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, rgb).save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _preview_handler(prompt_server):
+    information = import_ext("information")
+    information.Information().add_routes(prompt_server.routes)
+    return prompt_server.routes.handlers[("GET", "/model-manager/preview/{type}/{index}/{filename:.*}")]
+
+
+def _clear_encode_cache():
+    information = import_ext("information")
+    saved = dict(information._PREVIEW_ENCODE_CACHE)
+    information._PREVIEW_ENCODE_CACHE.clear()
+    return saved
+
+
+@pytest.mark.asyncio
+async def test_preview_etag_carries_the_size_as_well_as_the_mtime(prompt_server, model_lib):
+    """The preview ETag is `"<mtime_ns>-<size>"`, and BOTH halves are load-bearing.
+
+    Measured: dropping the `-{size:x}` half survived the whole suite. The ETag is
+    what makes `Cache-Control: private, no-cache` work — the browser revalidates
+    every use, and a matching ETag is answered with a 304 that keeps the cached
+    bytes. A tool that rewrites a preview while preserving its mtime
+    (`shutil.copy2`, `rsync -t`, most editors' atomic-save) therefore produced
+    the SAME ETag for different bytes: the client kept the old picture forever,
+    which is precisely the "the primary swap reverted" defect the
+    `PREVIEW_CACHE_CONTROL` note records. The mtime half is pinned alongside it
+    so neither component can be dropped alone.
+    """
+    import os
+
+    root = model_lib / "checkpoints"
+    (root / "ok.png").write_bytes(_png((200, 30, 30)))
+    handler = _preview_handler(prompt_server)
+    fixed = 1_700_000_000_000_000_000
+
+    async def etag() -> str:
+        request = FakeRequest(match_info={"type": "checkpoints", "index": "0", "filename": "ok.png"})
+        return (await handler(request)).headers["ETag"]
+
+    first = await etag()
+    assert first.count("-") == 1 and first.startswith('"') and first.endswith('"'), first
+
+    # same mtime_ns, DIFFERENT size -> a different ETag (the size half)
+    os.utime(root / "ok.png", ns=(fixed, fixed))
+    pinned_mtime = await etag()
+    (root / "ok.png").write_bytes(_png((30, 30, 200), size=(24, 24)))
+    os.utime(root / "ok.png", ns=(fixed, fixed))
+    assert os.stat(root / "ok.png").st_mtime_ns == fixed, "fixture precondition: the mtime is really pinned"
+    resized = await etag()
+    assert resized != pinned_mtime, "a rewritten preview must not keep the old ETag"
+
+    # same size, DIFFERENT mtime_ns -> a different ETag (the mtime half)
+    same_size = (root / "ok.png").read_bytes()
+    os.utime(root / "ok.png", ns=(fixed + 1, fixed + 1))
+    assert (await etag()) != resized, "an mtime-only change is still a new entity"
+    (root / "ok.png").write_bytes(same_size)
+    os.utime(root / "ok.png", ns=(fixed, fixed))
+    assert await etag() == resized, "the same (mtime_ns, size) pair is stable across requests"
+
+
+def test_preview_encode_cache_invalidates_on_a_changed_file(tmp_path):
+    """`get_image_preview_data` memoises against (mtime_ns, size) — and must
+    notice when either moves.
+
+    Measured: reducing the validity check to `if hit is not None` survived the
+    whole suite, i.e. nothing proved the cache ever invalidates. That is the
+    server-side half of the "primary preview swap" contract: the route's ETag is
+    computed from the FILE, so a re-encoded preview answers with a fresh ETag
+    while the cache behind it keeps serving the OLD WebP bytes — a 200 with stale
+    content under a new tag, which no client-side `no-cache` can undo.
+
+    The mtimes are pinned with `os.utime` instead of being left to the clock:
+    measured on this sandbox's overlayfs, five successive writes in a row all
+    report the SAME `st_mtime_ns`, so a test that relies on wall-clock movement
+    would exercise the size half only and pass while the mtime half rotted.
+    """
+    import os
+
+    information = import_ext("information")
+    info = information.Information()
+    saved = _clear_encode_cache()
+    PINNED_MTIME = 1_700_000_000_000_000_000
+    try:
+        path = tmp_path / "a.png"
+
+        def rewrite(rgb: tuple[int, int, int], size: tuple[int, int], mtime: int) -> None:
+            path.write_bytes(_png(rgb, size=size))
+            os.utime(path, ns=(mtime, mtime))
+            assert os.stat(path).st_mtime_ns == mtime, "fixture precondition: the mtime is pinned"
+
+        rewrite((200, 30, 30), (8, 8), PINNED_MTIME)
+        first = info.get_image_preview_data(str(path)).getvalue()
+        assert first[:4] == b"RIFF" and first[8:12] == b"WEBP", "the memoised value is a WebP"
+        # unchanged (mtime_ns, size) -> the memoised bytes, no re-encode
+        assert info.get_image_preview_data(str(path)).getvalue() == first
+        key = os.path.realpath(str(path))
+        assert key in information._PREVIEW_ENCODE_CACHE, "the entry is keyed by realpath"
+        assert information._PREVIEW_ENCODE_CACHE[key][:2] == (PINNED_MTIME, path.stat().st_size)
+
+        # DIFFERENT mtime_ns, same size -> re-encoded (the mtime half)
+        same_size = path.stat().st_size
+        rewrite((30, 200, 30), (8, 8), PINNED_MTIME + 1)
+        assert path.stat().st_size == same_size, "fixture precondition: the size is unchanged"
+        mtime_moved = info.get_image_preview_data(str(path)).getvalue()
+        assert mtime_moved != first, "a moved mtime must not be served from the cache"
+
+        # SAME mtime_ns, DIFFERENT size -> re-encoded (the size half)
+        rewrite((30, 30, 200), (24, 24), PINNED_MTIME + 1)
+        assert path.stat().st_size != same_size, "fixture precondition: the size moved"
+        size_moved = info.get_image_preview_data(str(path)).getvalue()
+        assert size_moved != mtime_moved, "a size-only change must not be served from the cache"
+    finally:
+        information._PREVIEW_ENCODE_CACHE.clear()
+        information._PREVIEW_ENCODE_CACHE.update(saved)
+
+
+def test_preview_encode_cache_is_bounded(tmp_path):
+    """The encode cache evicts past `_PREVIEW_ENCODE_LIMIT`.
+
+    Mirrors `test_avatar_owner_cache_is_bounded` / `test_forget_task_bounds_the_
+    bookkeeping_table`: every entry holds an encoded WebP of the preview, and
+    nothing else inspects the table, so deleting the eviction loop survived the
+    whole suite — an unbounded table here grows with every distinct preview a
+    long-lived ComfyUI session touches.
+    """
+    import os
+
+    information = import_ext("information")
+    info = information.Information()
+    limit = information._PREVIEW_ENCODE_LIMIT
+    saved = _clear_encode_cache()
+    try:
+        paths = []
+        for i in range(limit + 5):
+            path = tmp_path / f"p{i}.png"
+            path.write_bytes(_png((i * 7 % 256, 40, 90), size=(8, 8)))
+            info.get_image_preview_data(str(path))
+            paths.append(os.path.realpath(str(path)))
+        table = information._PREVIEW_ENCODE_CACHE
+        assert len(table) <= limit, f"the encode cache must stay bounded: {len(table)} > {limit}"
+        assert paths[0] not in table, "the oldest entry is evicted first"
+        assert paths[limit - 1] in table
+        assert paths[limit + 4] in table, "the newest entry is the one that triggered the eviction"
+    finally:
+        information._PREVIEW_ENCODE_CACHE.clear()
+        information._PREVIEW_ENCODE_CACHE.update(saved)
+
+
+@pytest.mark.asyncio
+async def test_preview_encode_runs_on_the_cpu_pool(prompt_server, model_lib, monkeypatch):
+    """The WebP re-encode is CPU work and must be handed to the cpu pool.
+
+    Mirrors `test_run_hub_upload_keeps_hash_on_the_cpu_pool_and_net_on_the_io_
+    pool`: the route has one blocking millisecond-scale leg (PIL decode +
+    thumbnail + WebP save) and the io pool is the eight-slot pool that downloads,
+    hub calls and hygiene walks share. Measured: `utils.cpu_executor()` ->
+    `utils.io_executor()` at this call site survived the whole suite — no test
+    observes which pool a preview encode lands on, and a grid refresh of a
+    thousand models would otherwise starve an in-flight download of the very
+    threads it reports progress from (the failure the two pools exist to
+    prevent).
+    """
+    information = import_ext("information")
+    root = model_lib / "checkpoints"
+    (root / "ok.png").write_bytes(_png((200, 30, 30)))
+    handler = _preview_handler(prompt_server)
+
+    original = information.Information.get_image_preview_data
+    seen: dict[str, str] = {}
+
+    def spy(self, filename: str):
+        seen["thread"] = threading.current_thread().name
+        return original(self, filename)
+
+    monkeypatch.setattr(information.Information, "get_image_preview_data", spy)
+    request = FakeRequest(match_info={"type": "checkpoints", "index": "0", "filename": "ok.png"})
+    response = await handler(request)
+    assert response.status == 200
+    assert response.headers["Content-Type"] == "image/webp"
+    assert seen["thread"].startswith("mm-cpu"), seen
+
+
+def test_not_modified_accepts_a_conditional_etag_list():
+    """`If-None-Match` may carry a LIST of entity tags (RFC 9110 §13.1.2), and
+    `_not_modified` parses it — that parsing was unpinned.
+
+    Measured: reducing the helper to `header == etag` survived the whole suite,
+    because every existing request sends exactly one tag. A client (or an
+    intermediary) that forwards a list then gets a full 200 body instead of the
+    304 it earned — a bandwidth regression on every revalidated preview and SVG,
+    not a correctness break, which is exactly why nothing noticed.
+    """
+    information = import_ext("information")
+    etag = '"svg-0123456789abcdef"'
+
+    def header(value: str):
+        request = FakeRequest()
+        request.headers = {"If-None-Match": value}
+        return request
+
+    assert information._not_modified(header(etag), etag), "the single-tag form"
+    assert information._not_modified(header(f'"other", {etag}'), etag), "a list with a leading entry"
+    assert information._not_modified(header(f'{etag}, "other"'), etag), "a list with a trailing entry"
+    assert information._not_modified(header(f'"a","{etag[1:-1]}a",{etag}'), etag), "unspaced separators"
+    assert not information._not_modified(header('"a","b"'), etag), "a list that does not contain our tag"
+    assert not information._not_modified(header(""), etag), "no conditional header"
+    assert not information._not_modified(header("*"), etag), "the wildcard is not our tag"

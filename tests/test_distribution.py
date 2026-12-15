@@ -1150,3 +1150,43 @@ def test_the_python_target_is_the_same_in_every_config_that_declares_it():
             if str(step.get("uses", "")).startswith("actions/setup-python@")
         ]
         assert pinned == [f"3.{floor_minor}"], f"{job_name} runs the gates on {pinned} but the floor is {floor!r}"
+
+
+def test_the_pytest_config_pins_the_asyncio_fixture_loop_scope():
+    """`tests/pytest.ini` must state pytest-asyncio's fixture loop scope.
+
+    The option was never set, so every run of both CI jobs printed
+    `PytestDeprecationWarning: The configuration option
+    "asyncio_default_fixture_loop_scope" is unset.` — and, the part that
+    matters more than a clean log, the effective value stayed IMPLICIT. The
+    installed plugin (pytest_asyncio/plugin.py 1.5.0, `_pytest_asyncio_fixture`)
+    resolves it as
+
+        default_loop_scope = config.getini("asyncio_default_fixture_loop_scope")
+        if default_loop_scope == "fixture-scope":
+            default_loop_scope = fixturedef.scope
+        loop_scope = func._loop_scope or default_loop_scope or fixturedef.scope
+
+    An unset ini is `""`, which is falsy, so `loop_scope` falls through to
+    `fixturedef.scope`: **`fixture-scope` is the spelling that pins today's
+    behaviour exactly**, while the plugin's own deprecation note states that a
+    future version defaults to "function". Writing the current behaviour down is
+    what keeps a dependency bump from changing which event loop the async
+    fixtures run on unnoticed — the same "config drift after a consolidation"
+    class this module already pins for the mypy `files` list and the Ruff pin.
+
+    The value is asserted, not merely its presence: `function` would silence the
+    same warning while quietly being the FUTURE default rather than the current
+    behaviour, and the two differ as soon as a class/module/session-scoped async
+    fixture appears.
+    """
+    import configparser
+
+    ini = configparser.ConfigParser()
+    ini.read(REPO_ROOT / "tests" / "pytest.ini", encoding="utf-8")
+    assert ini.has_section("pytest"), "tests/pytest.ini lost its [pytest] section"
+    value = ini.get("pytest", "asyncio_default_fixture_loop_scope", fallback=None)
+    assert value == "fixture-scope", (
+        "tests/pytest.ini must pin asyncio_default_fixture_loop_scope to the plugin's "
+        f"current effective behaviour ('fixture-scope'), got {value!r}"
+    )

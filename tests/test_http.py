@@ -2713,3 +2713,81 @@ async def test_decode_json_survives_invalid_utf8_the_way_requests_does(hub_facto
     hub3 = await hub_factory({"GET /nope": (200, b"<html>nope</html>", {"Content-Type": "text/html"})})
     with pytest.raises(http_client.HttpJsonError):
         await http_client.fetch_json(f"{hub3.base}/nope")
+
+
+@pytest.mark.asyncio
+async def test_fetch_avatar_bytes_passes_the_user_agent_and_the_cap(monkeypatch):
+    """`_fetch_avatar_bytes` must put its OWN headers / cap / budget on the call.
+
+    `test_every_fetcher_passes_its_params_and_headers_to_the_hub` pins that the
+    four shared fetchers FORWARD their `headers` argument to aiohttp. This pins
+    the other half of the junction: that the avatar call site actually PASSES
+    them. Measured: `headers=_UA` -> `headers=None` survived the whole suite —
+    the mock hub answers regardless of the User-Agent, so nothing observed the
+    header. `test_every_hub_call_site_uses_its_documented_timeout_budget` pins
+    the timeout of this very call site by AST, which is exactly why the header
+    next to it needed its own pin: the hub CDNs are UA-sensitive, and a request
+    without one is the classic 403 that shows up as a silently missing avatar.
+    """
+    search = import_ext("search")
+    http_client = import_ext("http_client")
+    seen: dict = {}
+
+    async def recorder(url: str, **kwargs) -> bytes:
+        seen["url"] = url
+        seen.update(kwargs)
+        return b"\x89PNG\r\n\x1a\n"
+
+    monkeypatch.setattr(http_client, "fetch_bytes_capped", recorder)
+    url = "https://resources.modelscope.ai/avatars/a.png"
+    assert await search._fetch_avatar_bytes(url) == b"\x89PNG\r\n\x1a\n"
+    assert seen["url"] == url
+    assert seen["headers"] == search._UA, "the avatar CDN is UA-sensitive; the header must be sent"
+    assert seen["max_bytes"] == search._AVATAR_PROXY_MAX_BYTES, "the 5 MiB cap is the cache's only bound"
+
+
+@pytest.mark.asyncio
+async def test_search_sweep_cancels_providers_that_exceeded_the_budget(prompt_server, monkeypatch):
+    """The sweep's TIMEOUT branch cancels the providers it gave up on.
+
+    `test_search_sweep_cancels_providers_when_the_client_goes_away` pins the
+    `except BaseException` half. The `if pending:` half — the one that runs on an
+    ordinary slow provider, i.e. the common case — had no pin: dropping the
+    cancel plus the settle `gather` survived the suite, because the partial
+    result the client sees is identical either way. What differs is what the
+    server keeps: an orphaned coroutine holding an aiohttp connection for the
+    rest of its own budget, with nobody left to read its result (and, in a test
+    process, a task destroyed while still pending).
+    """
+    search = import_ext("search")
+    monkeypatch.setattr(search, "SEARCH_TIMEOUT", (0.2, 0.2))
+    monkeypatch.setattr(search, "SWEEP_MARGIN", 0.0)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def hangs(query, limit, cursor, sort):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return [], None
+
+    async def fast(query, limit, cursor, sort):
+        return [{"title": "ok"}], None
+
+    monkeypatch.setattr(search, "_PROVIDERS", {"civitai": fast, "hf": hangs})
+    search.SearchRoutes().add_routes(prompt_server.routes)
+    handler = prompt_server.routes.handlers[("GET", "/model-manager/search")]
+
+    request = FakeRequest()
+    request.query = {"query": "sd"}
+    body = json_body(await handler(request))
+
+    assert started.is_set(), "the slow provider never even started — the fixture is broken"
+    assert body["data"]["civitai"]["items"] == [{"title": "ok"}], "the fast provider's partial result survives"
+    assert body["data"]["hf"] == {"items": [], "error": "search timed out", "nextCursor": None}
+    # the handler returns only after the settle gather, so the cancellation has
+    # already been delivered — no fixed sleep, no flake
+    assert cancelled.is_set(), "a provider the sweep gave up on was left running"
