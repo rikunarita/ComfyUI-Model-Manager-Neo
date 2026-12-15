@@ -25,18 +25,31 @@ import sys
 import sysconfig
 from pathlib import Path
 
+# Interpreter floors, mirrored from py/native.py (the loader owns the
+# contract; these constants exist so the duplicate below states it verbatim).
+MIN_GIL_VERSION = (3, 12)
+MIN_FT_VERSION = (3, 15)
+
 
 def _platform_tag() -> str | None:
     """The `native/bin/<tag>` directory of this machine.
 
-    Mirrors ``py/native.py``'s GIL-build base tags for EVERY platform the
-    project ships — including Windows ARM64 (``windows-arm64``). The map is
-    held in lockstep with the loader by ``tests/test_native_loader.py::
+    Mirrors ``py/native.py``'s ``platform_tag()`` — the base tag AND the
+    interpreter-flavour routing — for EVERY platform the project ships,
+    including Windows ARM64 (``windows-arm64``). The map is held in lockstep
+    with the loader by ``tests/test_native_loader.py::
     test_cross_check_platform_tag_agrees_with_the_loader``: a platform missing
-    here makes the helper answer "no native binary" and SKIP instead of
-    failing. (The cross-check step itself runs in the ubuntu GIL integration
-    cell — ``if: matrix.tag == 'linux-x86_64'`` — so the non-Linux rows are
-    map-completeness, not a cell that executes today.)
+    here (or a flavour routed differently) makes the helper answer "no native
+    binary" and SKIP instead of failing. (The cross-check step itself runs in
+    the ubuntu GIL integration cell — ``if: matrix.tag == 'linux-x86_64'`` —
+    so the non-Linux rows are map-completeness, not a cell that executes
+    today.)
+
+    The flavour half is NOT decorative: a free-threaded CPython cannot load
+    the plain abi3 binaries, so routing it to the GIL ``<tag>`` directory made
+    this helper's ``import mm_core`` fail and every tensor-tree pin degrade to
+    a skip on the 3.15t cells (measured red: native runs #566 and #569).
+    ``<tag>t`` + the 3.15 abi3t floor are the loader's PEP 803 contract.
 
     On Windows the tag follows the INTERPRETER's architecture, not
     ``platform.machine()``: CPython resolves that to the CPU's native
@@ -49,20 +62,31 @@ def _platform_tag() -> str | None:
     """
     system = platform.system()
     machine = platform.machine().lower()
-    if system == "Linux" and machine in ("x86_64", "amd64"):
-        return "linux-x86_64"
-    if system == "Linux" and machine in ("aarch64", "arm64"):
-        return "linux-aarch64"
-    if system == "Windows":
+    base: str | None = None
+    if system == "Linux":
+        if machine in ("x86_64", "amd64"):
+            base = "linux-x86_64"
+        elif machine in ("aarch64", "arm64"):
+            base = "linux-aarch64"
+    elif system == "Windows":
         build = sysconfig.get_platform().lower()
         if build == "win-amd64":
-            return "windows-x86_64"
-        if build == "win-arm64":
-            return "windows-arm64"
+            base = "windows-x86_64"
+        elif build == "win-arm64":
+            base = "windows-arm64"
+    elif system == "Darwin" and machine in ("x86_64", "arm64"):
+        base = "macos-universal2"
+    if base is None:
         return None
-    if system == "Darwin" and machine in ("x86_64", "arm64"):
-        return "macos-universal2"
-    return None
+    # Flavour routing, identical to py/native.py::platform_tag(): a
+    # free-threaded build loads ONLY the abi3t artifacts (<tag>t, CPython
+    # 3.15+); a GIL build loads the abi3 ones (<tag>, CPython 3.12+).
+    free_threaded = sysconfig.get_config_var("Py_GIL_DISABLED") == 1 or "t" in getattr(sys, "abiflags", "")
+    if free_threaded:
+        return base + "t" if sys.version_info[:2] >= MIN_FT_VERSION else None
+    if sys.version_info[:2] < MIN_GIL_VERSION:
+        return None
+    return base
 
 
 def main() -> int:

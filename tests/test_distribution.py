@@ -350,8 +350,25 @@ def _step(job: str, name: str) -> dict:
         ("AMD64", "win-arm64", "ARM64", False),
         # blank variable + lowercase hardware name
         ("", "win-arm64", "arm64", True),
+        # The hardware signal came back EMPTY. `platform.machine()` has no
+        # "unknown" value to fall back on here (CPython's WMI query either
+        # answers or the platform is not Windows), and the step's own comment
+        # makes the hardware condition a separate claim: a runner image that
+        # stopped reporting ARM64 silicon invalidates the cell FOR ITS OWN
+        # REASON — tolerating the blank would silently drop that leg while the
+        # two interpreter signals still passed.
+        ("ARM64", "win-arm64", "", False),
     ],
-    ids=["native-arm64", "x64-emulated", "x64-hardware", "no-env", "no-env-x64", "signals-disagree", "blank-env"],
+    ids=[
+        "native-arm64",
+        "x64-emulated",
+        "x64-hardware",
+        "no-env",
+        "no-env-x64",
+        "signals-disagree",
+        "blank-env",
+        "blank-machine",
+    ],
 )
 def test_the_arm64_interpreter_assertions_reject_an_x64_interpreter(
     tmp_path, job, process_arch, build_platform, machine, expected_ok
@@ -453,6 +470,38 @@ def test_mypy_files_covers_every_backend_module():
     listed = {os.path.normpath(str(REPO_ROOT / entry)) for entry in _pyproject()["tool"]["mypy"]["files"]}
     actual = {str(path) for path in (REPO_ROOT / "py").glob("*.py")}
     assert listed == actual, f"mypy files drift: {sorted(actual ^ listed)}"
+
+
+def test_the_linter_pin_is_the_same_everywhere_it_is_declared():
+    """The Ruff pin is declared in THREE places and nothing compared them.
+
+    Ruff is pinned (not floated) in `pyproject.toml`'s `[dependency-groups].dev`
+    — that is what `uv sync --frozen` gives a developer — and independently in
+    ci.yml's `uv pip install` line, which is what the lint/format gate actually
+    runs. The README badge is the public claim. Measured: bumping one and not
+    the others left every gate green, so the local toolchain and the CI
+    toolchain silently diverge — the same "config drift after a consolidation"
+    class this module already pins for the mypy `files` list, and the reason a
+    ruff upgrade is a three-file commit rather than a one-file commit.
+    """
+    import re
+
+    ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    group = _pyproject()["dependency-groups"]["dev"]
+
+    pins = [req.split("==")[1] for req in group if req.startswith("ruff==")]
+    assert len(pins) == 1, f"pyproject's dev group must pin ruff exactly once: {group}"
+    pyproject_pin = pins[0]
+
+    ci_pins = set(re.findall(r"\bruff==([\w.]+)", ci))
+    assert ci_pins == {pyproject_pin}, (
+        f"ci.yml installs {sorted(ci_pins)} but pyproject's dev group pins {pyproject_pin} — "
+        "the CI lint gate and the documented local toolchain must be the same ruff"
+    )
+
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    badge = set(re.findall(r"badge/Ruff-([\w.]+)-", readme))
+    assert badge == {pyproject_pin}, f"the README badge says {sorted(badge)}, the pin is {pyproject_pin}"
 
 
 def test_fuzz_lock_matches_the_workspace_lock():
@@ -586,3 +635,558 @@ def test_no_internal_plan_or_stage_identifiers_survive_in_the_tree():
     # Guard the guard: a scan that silently read nothing proves nothing.
     assert scanned > 200, f"only {scanned} text files scanned - the file list or the skip rules broke"
     assert not offenders, f"internal plan/stage identifiers remain: {offenders}"
+
+
+def test_zenwebp_version_claims_match_the_resolved_lock():
+    """The three places that name a zenwebp version must agree, and each must
+    say WHICH kind of version it is.
+
+    zenwebp ships under three distinct numbers and conflating them is a real,
+    measured defect class, not a nitpick:
+
+    * the DECLARATION FLOOR in ``native/Cargo.toml`` (``zenwebp = "0.4.4"`` —
+      a caret range, so ``>=0.4.4, <0.5.0``);
+    * the RESOLVED version in ``native/Cargo.lock`` (what actually compiles
+      into the shipped binaries and the fuzz gate);
+    * the ``max_stable_version`` crates.io reports (a moving external fact).
+
+    A comment that asserted "0.4.4 = max_stable_version" went stale twice: the
+    ``native/NOTICE`` instance was corrected to 0.4.6 on 2026-12-09, and the
+    ``native/Cargo.toml`` twin of the SAME claim was missed by that sweep and
+    re-verified only on 2026-12-14 (crates.io had moved to 0.5.0 a day after
+    the NOTICE re-verification). This pin compares what is mechanically
+    comparable — NOTICE's claimed version against the lock's resolved version,
+    and the Cargo.toml floor against the lock — so a future bump that updates
+    the lock but not the prose fails here. The external ``max_stable`` is
+    deliberately NOT pinned (it moves without a repository change); the prose
+    only has to stop claiming an equality this test can disprove.
+    """
+    lock = tomllib.load((REPO_ROOT / "native" / "Cargo.lock").open("rb"))
+    resolved = {pkg["name"]: pkg["version"] for pkg in lock.get("package", [])}
+    assert "zenwebp" in resolved, "zenwebp must be in the workspace lock"
+    resolved_version = resolved["zenwebp"]
+
+    # 1. native/NOTICE's "Version:" attribution entry must name the resolved
+    #    version. The entry is a hanging block ("Version:   resolved 0.4.6 in
+    #    Cargo.lock (the workspace declares the 0.4.4 floor; …)"), so the FIRST
+    #    version token of the entry — not of the whole file — is the claim.
+    notice = (REPO_ROOT / "native" / "NOTICE").read_text(encoding="utf-8")
+    lines = notice.splitlines()
+    head = next((n for n, line in enumerate(lines) if re.match(r"^\s*Version:", line)), None)
+    assert head is not None, "native/NOTICE must carry a 'Version:' attribution line"
+    indent = len(lines[head]) - len(lines[head].lstrip())
+    entry = [lines[head]]
+    for line in lines[head + 1 :]:
+        if line.strip() and (len(line) - len(line.lstrip())) > indent:
+            entry.append(line)
+        else:
+            break
+        if len(entry) > 8:  # a runaway continuation would mean a malformed entry
+            break
+    claimed = re.search(r"(\d+\.\d+\.\d+)", " ".join(entry))
+    assert claimed, f"the Version entry names no version: {' '.join(entry)!r}"
+    assert claimed.group(1) == resolved_version, (
+        f"native/NOTICE claims zenwebp {claimed.group(1)} but the lock resolves {resolved_version}"
+    )
+
+    # 2. native/Cargo.toml's declaration floor must be a floor of the lock, not
+    #    a claim about what resolves. caret range: same major, >= floor.
+    cargo = tomllib.load((REPO_ROOT / "native" / "Cargo.toml").open("rb"))
+    declared = cargo["workspace"]["dependencies"]["zenwebp"]
+    assert re.fullmatch(r"\d+\.\d+\.\d+", declared), f"unexpected zenwebp declaration {declared!r}"
+    floor = tuple(int(part) for part in declared.split("."))
+    got = tuple(int(part) for part in resolved_version.split("."))
+    assert got[0] == floor[0], "a major-version change needs an explicit declaration edit"
+    assert got >= floor, f"the lock resolves {resolved_version}, below the declared floor {declared}"
+
+    # 3. the Cargo.toml comment must not tie the FLOOR to crates.io's
+    #    max_stable_version in either word order — that equality is exactly
+    #    what went stale twice ("0.4.4 = max_stable_version" and its mirror).
+    raw = (REPO_ROOT / "native" / "Cargo.toml").read_text(encoding="utf-8")
+    head = raw[: raw.index("zenwebp = ")]
+    tail = head[head.rindex("# preview WebP codec") :]
+    #    Two ordered equality shapes, in EITHER word order. A proximity window
+    #    is NOT enough: the correct current comment names the floor and
+    #    max_stable within 80 characters of each other while stating them as
+    #    two different facts, and a window test false-positives on it.
+    stale = re.search(rf"{re.escape(declared)}\s*=\s*max_stable", tail) or re.search(
+        rf"max_stable\w*\s*=\s*\**{re.escape(declared)}\b", tail
+    )
+    assert stale is None, (
+        "the zenwebp comment must state declaration floor / resolved version / "
+        f"crates.io max_stable as THREE separate facts — an equality between "
+        f"'{declared}' and max_stable (in either word order) goes stale on the "
+        "next upstream release"
+    )
+
+
+# ---------------------------------------------------------------------------
+# the runtime dependency contract: requirements.txt specifiers are honoured
+# ---------------------------------------------------------------------------
+def test_requirement_specifiers_follow_pep_440():
+    """`is_installed` decides whether ComfyUI re-runs pip at startup, so the
+    specifier comparison has to mean what PEP 440 means.
+
+    `py/utils.py::_spec_satisfied` is a hand-rolled subset (the runtime contract
+    cannot assume `packaging` is present in the user's ComfyUI Python — it runs
+    BEFORE any install). Two of its operators were measured 2026-12-14 to
+    deviate from the standard, both in a direction that silently defeats the
+    range enforcement `is_installed` documents:
+
+    * `~=` was a bare `>=`, so `~=1.4` accepted 2.0 and `~=2.2.0` accepted
+      2.3.0 — exactly the versions the compatible-release operator exists to
+      exclude. An out-of-range distribution then counts as installed and
+      `pip_install` never corrects it.
+    * `==X.Y.*` was compared as an exact tuple, so a MATCHING install looked
+      missing and pip re-ran on every startup — the regression the BUG FIX note
+      in `is_installed` records for the specifier-parsing half.
+
+    Every case below was cross-checked against `packaging.specifiers` (the PEP
+    440 reference) over a 225-case matrix; these are the ones that pin the two
+    operators, including both sides of each boundary.
+    """
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    import stubs
+
+    stubs.install()
+    from harness import import_ext
+
+    utils = import_ext("utils")
+    satisfied = utils._spec_satisfied
+
+    # compatible release: >= floor AND == <all but the last segment>.*
+    assert satisfied("1.4.5", "~=1.4") is True
+    assert satisfied("1.9.9", "~=1.4") is True, "a later minor of the same major is compatible"
+    assert satisfied("2.0", "~=1.4") is False, "~=X.Y is capped at the next major"
+    assert satisfied("1.3.9", "~=1.4") is False, "below the floor"
+    assert satisfied("2.2.1", "~=2.2.0") is True
+    assert satisfied("2.3.0", "~=2.2.0") is False, "~=X.Y.Z is capped at the next minor"
+    assert satisfied("2.1.9", "~=2.2.0") is False, "below the floor"
+    assert satisfied("1.4", "~=1.4") is True, "the floor itself is included"
+    # `~=X` names no release prefix at all, so PEP 440 rejects the specifier and
+    # no installed version can satisfy it. Without the guard it degrades to a
+    # bare `>=X` (an empty prefix matches everything), which is how a typo'd
+    # requirement would silently accept the next major.
+    assert satisfied("2.0", "~=2") is False
+    assert satisfied("9.9", "~=2") is False
+
+    # == / != prefix wildcards
+    assert satisfied("1.4.2", "==1.4.*") is True, "a matching prefix must NOT look missing"
+    assert satisfied("1.4.0", "==1.4.*") is True
+    assert satisfied("1.5.0", "==1.4.*") is False
+    assert satisfied("1.4.2", "!=1.4.*") is False
+    assert satisfied("1.5.0", "!=1.4.*") is True
+    assert satisfied("1.4.2", "==*") is True, "a bare wildcard matches every version"
+
+    # the ordinary comparisons keep their meaning (both sides of each boundary)
+    for spec, expected in (
+        (">=1.5.2", True),
+        (">=1.5.3", False),
+        ("<=1.5.2", True),
+        ("<=1.5.1", False),
+        ("==1.5.2", True),
+        ("==1.5.3", False),
+        ("!=1.5.2", False),
+        ("!=1.5.3", True),
+        (">1.5.1", True),
+        (">1.5.2", False),
+        ("<1.5.3", True),
+        ("<1.5.2", False),
+        ("", True),
+    ):
+        assert satisfied("1.5.2", spec) is expected, f"1.5.2 {spec!r}"
+
+    # a specifier this subset does not understand is not silently a failure:
+    # it reads as satisfied, so a stray form cannot make pip re-run every start
+    assert satisfied("1.5.2", "===1.5.2") is True
+
+
+def test_the_requirement_checker_records_its_pre_release_limitation():
+    """The documented deviation, pinned so extending it stays deliberate.
+
+    A pre-release suffix on the INSTALLED version is reduced to its numeric
+    segments, so `1.5.2rc1` orders ABOVE `1.5.2` (PEP 440 says below). Fixing
+    that needs the full comparator; `packaging` cannot be assumed in the user's
+    ComfyUI Python at startup, and the partial alternatives were measured to
+    introduce new deviations (see `_spec_satisfied`'s docstring). No requirement
+    in this repository carries a pre-release. If that ever changes, this test
+    failing is the intended signal to implement the ordering properly.
+    """
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    import stubs
+
+    stubs.install()
+    from harness import import_ext
+
+    utils = import_ext("utils")
+    assert utils._spec_satisfied("1.5.2rc1", ">=1.5.2") is True, (
+        "the pre-release limitation changed — update _spec_satisfied's docstring "
+        "and this pin together (PEP 440 itself says False)"
+    )
+
+
+# ---------------------------------------------------------------------------
+# the startup dependency bootstrap: name / version parsing and range enforcement
+#
+# Measured 2026-12-15 by mutation: `_spec_satisfied` is the only part of this
+# path the suite pinned. Everything AROUND it — `_requirement_name`,
+# `_version_tuple`, `requirement_satisfied`, `is_installed` and the
+# RANGE ENFORCEMENT return — survived all 730 tests, i.e. the half of the
+# bootstrap that decides whether ComfyUI re-runs pip at all was unproven.
+# ---------------------------------------------------------------------------
+def _utils():
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT))
+    sys.path.insert(0, str(REPO_ROOT / "tests"))
+    import stubs
+
+    stubs.install()
+    from harness import import_ext
+
+    return import_ext("utils")
+
+
+def test_requirement_name_strips_every_separator_form():
+    """`_requirement_name` has to cut a PEP 508 requirement down to the bare
+    distribution name, because `is_installed` probes importlib with it and
+    `requirement_satisfied` slices the specifier off with `[len(name):]`.
+
+    The separator scan is order-dependent and every separator is load-bearing:
+    measured, dropping `"["` and dropping `"@"` each survived the whole suite.
+    A name that keeps its extras or its direct-reference URL makes
+    `importlib.metadata.version()` raise `PackageNotFoundError`, so
+    `is_installed` answers False and `pip install "pkg[extra]>=1.0"` re-runs on
+    EVERY ComfyUI startup — the exact regression the BUG FIX note in
+    `is_installed` records, reintroduced through the other half of the parse.
+    """
+    utils = _utils()
+    name = utils._requirement_name
+    assert name("markdownify>=0.14.0") == "markdownify"
+    assert name("hf_xet>=1.5.2,<2.0.0") == "hf_xet", "the first separator cuts, not the last"
+    assert name("pkg[extra]>=1.0") == "pkg", "extras are cut even though '>' comes first"
+    assert name("pkg[extra]") == "pkg"
+    assert name("pkg @ https://example.com/pkg.whl") == "pkg", "a direct reference is cut"
+    assert name("pkg>=1.0 ; python_version<'3.13'") == "pkg", "an environment marker is cut"
+    assert name("pkg!=1.2") == "pkg"
+    assert name("pkg~=1.4") == "pkg"
+    assert name("pkg<=2") == "pkg"
+    assert name("  pkg  ") == "pkg", "surrounding whitespace is stripped"
+    assert name("zope.interface") == "zope.interface", "a dotted name has no separator"
+    assert name("") == "", "an empty requirement has no name (see the bootstrap pin)"
+
+
+def test_version_tuple_reduces_a_version_to_its_numeric_segments():
+    """`_version_tuple` is what makes the comparison numeric rather than
+    lexical, and both of its truncations are load-bearing:
+
+    * `[:4]` — measured, `[:3]` survived the suite. A four-segment installed
+      version (`1.2.3.4`) is then compared against a three-segment spec as
+      `1.2.3.4` vs `1.2.3.0`, so `==1.2.3` still matches but `>1.2.3.1` is
+      answered with a truncated tuple.
+    * `split("+")[0].split("-")[0]` — the local version and any legacy `-rN`
+      suffix are not release segments. Measured, dropping both survived:
+      `1.5.2+cpu` would then contribute the `2` of `cpu`… it does not, but
+      `1.5.2-1` would contribute a `1` and order ABOVE `1.5.2`, which is how a
+      local build starts looking newer than the floor it was built from.
+    """
+    utils = _utils()
+    version = utils._version_tuple
+    assert version("1.5.2") == (1, 5, 2)
+    assert version("1.5") == (1, 5), "a shorter spec is a prefix, not a different release"
+    assert version("1.2.3.4") == (1, 2, 3, 4), "four segments are kept"
+    assert version("1.2.3.4.5") == (1, 2, 3, 4), "and only four"
+    assert version("1.5.2+cpu") == (1, 5, 2), "a local version is not a release segment"
+    assert version("1.5.2-1") == (1, 5, 2), "a legacy separator suffix is not either"
+    assert version("1.5.2rc1") == (1, 5, 2, 1), "the documented pre-release reduction"
+    assert version("abc") == (0,), "no digits at all still yields a comparable tuple"
+
+
+def test_requirement_satisfied_needs_every_specifier_of_the_list():
+    """A requirement may carry several comma-separated specifiers and ALL of
+    them must hold. Measured: `all(...)` -> `any(...)` survived the whole suite.
+
+    `hf_xet>=1.5.2,<2.0.0` is the live example in requirements.txt: with `any`,
+    an installed 3.1 satisfies `>=1.5.2` and counts as installed, so the `<2.0.0`
+    ceiling is nominal and pip never corrects it — the same "pin is nominal"
+    failure mode `_spec_satisfied`'s docstring records for `~=`.
+    """
+    utils = _utils()
+    import importlib.metadata
+
+    real_version = importlib.metadata.version
+
+    def fake_version(name: str) -> str:
+        if name == "hf_xet":
+            return "3.1.0"
+        return real_version(name)
+
+    importlib.metadata.version = fake_version  # type: ignore[assignment]
+    try:
+        assert utils.requirement_satisfied("hf_xet>=1.5.2,<2.0.0") is False, (
+            "a version above the ceiling must not count as satisfied"
+        )
+        assert utils.requirement_satisfied("hf_xet>=1.5.2") is True, "the floor alone is met"
+        assert utils.requirement_satisfied("hf_xet<2.0.0") is False
+    finally:
+        importlib.metadata.version = real_version  # type: ignore[assignment]
+
+    # a missing distribution is False regardless of the specifiers
+    assert utils.requirement_satisfied("definitely-not-installed-pkg>=1.0") is False
+    # no specifier at all is satisfied by any install
+    assert utils.requirement_satisfied("pytest") is True
+    # `,` is NOT one of the name separators (a specifier always opens with an
+    # operator, so it never needs to be): a malformed trailing comma keeps the
+    # comma in the probed name, the distribution is not found and the answer is
+    # False. requirements.txt cannot carry one — the equality gate above pins it
+    # to pyproject's dependency list — so this is recorded, not "fixed".
+    assert utils.requirement_satisfied("pytest,") is False
+
+
+def test_is_installed_enforces_the_version_range_not_just_the_name():
+    """The RANGE ENFORCEMENT return of `is_installed`.
+
+    `is_installed` is the gate in `__init__.py`: a distribution that IS present
+    but out of range must count as MISSING, so `pip_install` corrects it at
+    startup instead of the pin in requirements.txt being nominal. Measured:
+    replacing the final `return requirement_satisfied(package_name)` with
+    `return True` survived all 730 tests, i.e. nothing proved the enforcement
+    runs at all — the whole reason the BUG FIX / RANGE ENFORCEMENT notes exist.
+
+    Also pinned: the bare-name probe (the BUG FIX half — probing importlib with
+    the full specifier made every requirement look missing and re-ran pip on
+    every startup), the importlib-fallback for import-only names, and the empty
+    name answering False.
+    """
+    utils = _utils()
+    import importlib.metadata
+    import importlib.util
+
+    real_distribution = importlib.metadata.distribution
+    real_version = importlib.metadata.version
+    real_find_spec = importlib.util.find_spec
+
+    class _Dist:
+        pass
+
+    def fake_distribution(name: str):
+        if name == "hf_xet":
+            return _Dist()
+        raise importlib.metadata.PackageNotFoundError(name)
+
+    def fake_version(name: str) -> str:
+        if name == "hf_xet":
+            return "3.1.0"
+        return real_version(name)
+
+    def fake_find_spec(name: str, package=None):
+        if name == "aiohttp":
+            return object()
+        return real_find_spec(name, package)
+
+    importlib.metadata.distribution = fake_distribution  # type: ignore[assignment]
+    importlib.metadata.version = fake_version  # type: ignore[assignment]
+    importlib.util.find_spec = fake_find_spec  # type: ignore[assignment]
+    try:
+        # present but above the ceiling -> MISSING, so pip corrects it
+        assert utils.is_installed("hf_xet>=1.5.2,<2.0.0") is False, (
+            "an out-of-range install must count as missing (RANGE ENFORCEMENT)"
+        )
+        # present and in range -> installed, with the specifier in the argument
+        assert utils.is_installed("hf_xet>=1.5.2") is True
+        # the BUG FIX half: the specifier never reaches the importlib probe
+        assert utils.is_installed("hf_xet>=0.0.1") is True
+        # an import-only name (no dist metadata) is found through find_spec
+        assert utils.is_installed("aiohttp") is True
+        # a name nothing knows about
+        assert utils.is_installed("definitely-not-installed-pkg") is False
+        assert utils.is_installed("definitely-not-installed-pkg>=1.0") is False
+    finally:
+        importlib.metadata.distribution = real_distribution  # type: ignore[assignment]
+        importlib.metadata.version = real_version  # type: ignore[assignment]
+        importlib.util.find_spec = real_find_spec  # type: ignore[assignment]
+
+    assert utils.is_installed("") is False, "an empty requirement has no name to probe"
+    assert utils.is_installed("   ") is False
+
+
+def test_pip_install_receives_the_full_specifier_as_one_argv_element():
+    """`pip_install` gets the requirement VERBATIM (so the version constraint
+    survives into the install) and passes it as a single argv element with no
+    shell — the S603 triage note in `py/utils.py` claims exactly that, and
+    nothing pinned it. `check=True` is what turns a failing pip into a raised
+    CalledProcessError instead of a silently half-installed extension.
+    """
+    utils = _utils()
+    import subprocess
+
+    calls: list[tuple] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0)
+
+    real = subprocess.run
+    subprocess.run = fake_run  # type: ignore[assignment]
+    try:
+        utils.pip_install("hf_xet>=1.5.2,<2.0.0")
+    finally:
+        subprocess.run = real  # type: ignore[assignment]
+
+    assert len(calls) == 1, calls
+    argv, kwargs = calls[0]
+    assert argv == [__import__("sys").executable, "-m", "pip", "install", "hf_xet>=1.5.2,<2.0.0"], argv
+    assert kwargs.get("check") is True, "a failing pip must raise, not pass silently"
+
+
+def test_the_bootstrap_never_hands_pip_an_empty_requirement():
+    """`__init__.py` filters requirements.txt down to what `is_installed` /
+    `pip_install` see, and a blank line must be dropped THERE.
+
+    `is_installed("")` answers False (honestly: nothing named `""` is
+    installed), so an empty entry falls into `uninstalled_package` and reaches
+    `pip_install("")` — `pip install ""` exits non-zero, `check=True` raises,
+    and the whole extension import dies, i.e. ComfyUI would not load this node
+    at all. requirements.txt carries no blank line today, which is the only
+    reason this never fired, and a blank line is a NATURAL edit (grouping the
+    list with a comment) that `test_requirements_matches_pyproject_dependencies`
+    does not see — it filters blanks out of its own comparison.
+    """
+    entry = (REPO_ROOT / "__init__.py").read_text(encoding="utf-8")
+    assert 'if x and not x.startswith("#")' in entry, (
+        "__init__.py must drop blank requirements lines as well as comments — "
+        "an empty entry reaches pip_install and aborts the extension import"
+    )
+
+    # and the runtime list is still exactly the declared dependency list
+    utils = _utils()
+    lines = (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    parsed = [x.strip() for x in lines]
+    parsed = [x for x in parsed if x and not x.startswith("#")]
+    assert parsed == _pyproject()["project"]["dependencies"]
+    assert all(x for x in parsed), "no empty entry may reach is_installed"
+    assert all(utils._requirement_name(x) for x in parsed), "every entry has a name to probe"
+
+
+def test_the_linter_pin_covers_every_readme_language():
+    """The four READMEs are one documented surface (the permanent regulation
+    requires all four languages to stay in sync), and `README.md` is only one of
+    them. Measured: bumping the badge in README.ja.md / README.zh-CN.md /
+    README.zh-TW.md alone left every gate green, because
+    `test_the_linter_pin_is_the_same_everywhere_it_is_declared` reads README.md
+    only — a reader of the Japanese README is then told a ruff version the
+    repository does not pin.
+
+    The same scan also proves the pin has no FIFTH home: the degraded-job test
+    used to spell `ruff==0.17.5` out literally, which made a ruff bump fail a
+    test whose message blames the workflow instead of the stale literal.
+    """
+    pin = next(req.split("==")[1] for req in _pyproject()["dependency-groups"]["dev"] if req.startswith("ruff=="))
+    for name in ("README.md", "README.ja.md", "README.zh-CN.md", "README.zh-TW.md"):
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        badges = set(re.findall(r"badge/Ruff-([\w.]+)-", text))
+        assert badges == {pin}, f"{name} advertises {sorted(badges)} but the pin is {pin}"
+
+    for name in ("tests/test_native_workflow_contract.py", "tests/test_distribution.py"):
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        stray = set(re.findall(r"\bruff==([\w.]+)", text))
+        assert stray <= {pin}, f"{name} hardcodes {sorted(stray)} — derive the pin instead of spelling it out"
+
+
+def test_the_python_target_is_the_same_in_every_config_that_declares_it():
+    """Four places name the Python the backend is written for, and the config
+    consolidation put three of them in the SAME file without comparing them.
+
+    * `[project].requires-python` — the install floor ComfyUI / pip enforce;
+    * `[tool.ruff].target-version` — which pyupgrade rewrites Ruff applies;
+    * `[tool.mypy].python_version` — the stdlib typing surface mypy checks
+      against;
+    * ci.yml's `verify` job `python-version` — the interpreter the gates and
+      the suite actually run on.
+
+    Measured 2026-12-15: moving mypy's `python_version` to 3.13 and Ruff's
+    `target-version` to py313 each survived all 774 tests. Both drifts are
+    silent and both are the exact failure class the consolidation was supposed
+    to end — mypy then proves the code against a NEWER stdlib than the floor
+    supports (an `X | Y` annotation or a 3.13-only signature type-checks green
+    and raises at import on a 3.12 install), and Ruff stops offering the
+    py312-safe rewrites / starts offering ones the floor cannot run.
+
+    `line-length` is deliberately NOT pinned here: changing it is caught by the
+    CI `ruff format --check` and `ruff check` (E501) steps themselves, which
+    is a stronger gate than a string comparison.
+    """
+    project = _pyproject()
+    floor = project["project"]["requires-python"]
+    match = re.fullmatch(r">=\s*(\d+)\.(\d+)", floor.strip())
+    assert match, f"requires-python must be a simple >= floor, got {floor!r}"
+    floor_minor = int(match.group(2))
+
+    ruff_target = project["tool"]["ruff"]["target-version"]
+    assert ruff_target == f"py3{floor_minor}", (
+        f"[tool.ruff].target-version {ruff_target!r} must follow requires-python {floor!r}"
+    )
+
+    mypy_version = project["tool"]["mypy"]["python_version"]
+    assert mypy_version == f"3.{floor_minor}", (
+        f"[tool.mypy].python_version {mypy_version!r} must follow requires-python {floor!r} — "
+        "mypy otherwise proves the backend against a newer stdlib than the floor supports"
+    )
+
+    import yaml
+
+    ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    for job_name in ("verify", "verify-no-native"):
+        steps = ci["jobs"][job_name]["steps"]
+        pinned = [
+            (step.get("with") or {}).get("python-version")
+            for step in steps
+            if str(step.get("uses", "")).startswith("actions/setup-python@")
+        ]
+        assert pinned == [f"3.{floor_minor}"], f"{job_name} runs the gates on {pinned} but the floor is {floor!r}"
+
+
+def test_the_pytest_config_pins_the_asyncio_fixture_loop_scope():
+    """`tests/pytest.ini` must state pytest-asyncio's fixture loop scope.
+
+    The option was never set, so every run of both CI jobs printed
+    `PytestDeprecationWarning: The configuration option
+    "asyncio_default_fixture_loop_scope" is unset.` — and, the part that
+    matters more than a clean log, the effective value stayed IMPLICIT. The
+    installed plugin (pytest_asyncio/plugin.py 1.5.0, `_pytest_asyncio_fixture`)
+    resolves it as
+
+        default_loop_scope = config.getini("asyncio_default_fixture_loop_scope")
+        if default_loop_scope == "fixture-scope":
+            default_loop_scope = fixturedef.scope
+        loop_scope = func._loop_scope or default_loop_scope or fixturedef.scope
+
+    An unset ini is `""`, which is falsy, so `loop_scope` falls through to
+    `fixturedef.scope`: **`fixture-scope` is the spelling that pins today's
+    behaviour exactly**, while the plugin's own deprecation note states that a
+    future version defaults to "function". Writing the current behaviour down is
+    what keeps a dependency bump from changing which event loop the async
+    fixtures run on unnoticed — the same "config drift after a consolidation"
+    class this module already pins for the mypy `files` list and the Ruff pin.
+
+    The value is asserted, not merely its presence: `function` would silence the
+    same warning while quietly being the FUTURE default rather than the current
+    behaviour, and the two differ as soon as a class/module/session-scoped async
+    fixture appears.
+    """
+    import configparser
+
+    ini = configparser.ConfigParser()
+    ini.read(REPO_ROOT / "tests" / "pytest.ini", encoding="utf-8")
+    assert ini.has_section("pytest"), "tests/pytest.ini lost its [pytest] section"
+    value = ini.get("pytest", "asyncio_default_fixture_loop_scope", fallback=None)
+    assert value == "fixture-scope", (
+        "tests/pytest.ini must pin asyncio_default_fixture_loop_scope to the plugin's "
+        f"current effective behaviour ('fixture-scope'), got {value!r}"
+    )

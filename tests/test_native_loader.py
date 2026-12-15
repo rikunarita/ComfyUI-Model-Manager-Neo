@@ -642,10 +642,20 @@ def test_free_threaded_detection_and_t_tags(monkeypatch):
         _force_interpreter(monkeypatch, version=(3, 15, 0), free_threaded=True, abiflags="")
         assert native.is_free_threaded() is True, system
         assert native.platform_tag() == expected, system
+        # ... and the rejection probe must stay silent for it. `load()` only
+        # calls tag_rejection_reason() when platform_tag() is None, so a
+        # free-threaded 3.15 never reaches it in production — but it is a
+        # PUBLIC surface whose docstring promises exactly this split ("None here
+        # does NOT mean supported"), and mutation-measured, `<` -> `<=` and
+        # `[:2]` -> `[:0]` both survived: the function would have started
+        # reporting "has no stable-ABI artifact" for the one free-threaded
+        # version that DOES have one.
+        assert native.tag_rejection_reason() is None, system
         # Signal path 2: sys.abiflags "t" with Py_GIL_DISABLED reporting 0.
         _force_interpreter(monkeypatch, version=(3, 15, 0), free_threaded=False, abiflags="t")
         assert native.is_free_threaded() is True, system
         assert native.platform_tag() == expected, system
+        assert native.tag_rejection_reason() is None, system
     # The GIL build of 3.15 keeps the abi3 family.
     monkeypatch.setattr(platform, "system", lambda: "Linux")
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
@@ -669,11 +679,17 @@ def test_free_threaded_below_315_degrades_with_reason(monkeypatch, tmp_path):
         _force_interpreter(monkeypatch, version=version, free_threaded=True)
         assert native.platform_tag() is None, version
         assert "abi3t requires 3.15+" in (native.tag_rejection_reason() or "")
+        # the interpreter the message NAMES is the one actually running (the
+        # f-string's version_info indices were mutation-survivors: an index swap
+        # reports "free-threaded CPython 13.13" in a bug report)
+        named = f"free-threaded CPython {version[0]}.{version[1]} has no stable-ABI artifact"
+        assert named in (native.tag_rejection_reason() or "")
         _point_extension_at(tmp_path)
         assert native.load() is False
         reason = native.reason() or ""
         assert "abi3t requires 3.15+" in reason, reason
         assert "free-threaded" in reason, reason
+        assert named in reason, reason
         assert native.available() is False and native.core() is None
 
 
@@ -690,10 +706,15 @@ def test_gil_floor_guard_degrades_with_reason(monkeypatch, tmp_path):
     _force_interpreter(monkeypatch, version=(3, 11, 9))
     assert native.platform_tag() is None
     assert "abi3-py312 floor" in (native.tag_rejection_reason() or "")
+    assert "running on 3.11" in (native.tag_rejection_reason() or "")
     _point_extension_at(tmp_path)
     assert native.load() is False
     reason = native.reason() or ""
     assert "3.12+" in reason and "abi3-py312" in reason, reason
+    # ... and it names the RUNNING version, not the floor (mutation-measured:
+    # `version_info[0]`/`[1]`/`[2]` index swaps in that f-string survived —
+    # "running on 11.11" is what a bug report would have carried).
+    assert "running on 3.11" in reason, reason
 
     # The floor version itself is supported (boundary: 3.12.0).
     native = _fresh_native()
@@ -724,6 +745,12 @@ def test_diagnostics_reports_free_threaded(monkeypatch):
     diag = native.diagnostics()
     assert diag["freeThreaded"] is False
     assert diag["platformTag"] == "linux-x86_64"
+    # The bug-report surface is a CLOSED key set. `reason` / `coreVersion` /
+    # `apiVersion` are the three fields a report actually needs, and renaming
+    # one drops it from every report silently — mutation-measured, blanking the
+    # `"reason"` or `"coreVersion"` key name survived the whole suite (only
+    # `"mode"`-must-be-absent and the two keys above were ever asserted).
+    assert set(diag) == {"platformTag", "freeThreaded", "available", "reason", "apiVersion", "coreVersion"}
 
 
 def _stage_fake_core(root, tag, *, api_version=6, marker="staged"):
@@ -858,6 +885,15 @@ def test_cross_check_platform_tag_agrees_with_the_loader(monkeypatch):
     CPU's native architecture there (see ``_force_windows_process_arch``).
     Without it both sides would answer None on a non-Windows host and the
     comparison would be vacuous exactly where the drift matters.
+
+    The FLAVOUR half is pinned too, and that is not a re-run of the same
+    fiction: the helper used to mirror only the GIL-build base tags, so on a
+    free-threaded interpreter it answered ``<tag>`` while the loader answered
+    ``<tag>t`` — a free-threaded build cannot load the plain abi3 binaries,
+    the helper's ``import mm_core`` failed, and every tensor-tree pin degraded
+    to a skip (measured red on the 3.15t integration cells: native runs #566
+    and #569). Both free-threaded branches are asserted here: >=MIN_FT
+    routes to ``<tag>t`` (PEP 803 abi3t), below the floor both answer None.
     """
     import platform
 
@@ -892,5 +928,18 @@ def test_cross_check_platform_tag_agrees_with_the_loader(monkeypatch):
         _force_windows_process_arch(monkeypatch, process_arch, build_platform=build_platform)
         loader_tag = native._base_platform_tag()
         assert cross_check._platform_tag() == loader_tag, (system, machine, process_arch)
-        # ... and the loader's flavour routing must start from that same base.
-        native.platform_tag()  # must not raise for any of these
+        # Full platform_tag() equality on the autouse GIL-3.12 baseline ...
+        assert cross_check._platform_tag() == native.platform_tag(), (system, machine, process_arch)
+        # ... and under BOTH free-threaded fictions (the loader reads its
+        # flavour from the same two signals the helper now mirrors).
+        for ft_version in ((3, 15, 0), (3, 14, 0)):
+            _force_interpreter(monkeypatch, version=ft_version, free_threaded=True)
+            assert cross_check._platform_tag() == native.platform_tag(), (
+                "free-threaded",
+                ft_version,
+                system,
+                machine,
+                process_arch,
+            )
+        # restore the baseline fiction before the next case
+        _force_interpreter(monkeypatch, version=(3, 12, 7))

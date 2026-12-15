@@ -809,6 +809,110 @@ def test_the_build_jobs_dual_flavour_smokes_assert_the_free_threaded_leg(job):
 
 
 # ---------------------------------------------------------------------------
+# 4b. each import matrix downloads the artifact that produces ITS tags
+# ---------------------------------------------------------------------------
+_BUILD_JOB_BY_IMPORT_JOB = {
+    "abi3-import": "native-build-linux",
+    "abi3-import-windows-arm64": "native-build-windows-arm64",
+}
+_ARTIFACT_BY_IMPORT_JOB = {
+    "abi3-import": "bin-linux",
+    "abi3-import-windows-arm64": "bin-windows-arm64",
+}
+
+
+@pytest.mark.parametrize("job", sorted(_ARTIFACT_BY_IMPORT_JOB))
+def test_each_import_matrix_downloads_the_artifact_that_produces_its_tags(job):
+    """The download NAME is the join between a matrix's tags and its binaries.
+
+    ``test_artifact_names_have_one_producer_and_only_known_consumers`` proves
+    every by-name download names SOME producer — and ``bin-windows`` is a
+    producer, so pointing the ARM64 matrix at it passed. The cell then imports
+    from ``bin/windows-arm64``, a directory that upload never produced: the job
+    goes red at runtime, but the "the load table's columns were proven on the
+    artifact this run built" claim was never about those bytes. Mutation-measured:
+    re-pointing the ARM64 download at ``bin-windows`` survived the whole suite.
+    """
+    downloads = [s for s in _steps(job) if "actions/download-artifact@" in s.get("uses", "")]
+    assert len(downloads) == 1, (job, downloads)
+    with_block = downloads[0]["with"]
+    assert with_block.get("name") == _ARTIFACT_BY_IMPORT_JOB[job], (job, with_block)
+    assert with_block.get("path") == "bin", (job, with_block)
+
+    build_job = _BUILD_JOB_BY_IMPORT_JOB[job]
+    uploaded = {
+        path.split("/")[2]
+        for step in _steps(build_job)
+        if "actions/upload-artifact@" in step.get("uses", "")
+        for path in step["with"]["path"].split()
+    }
+    assert uploaded <= set(SHAPE), (build_job, sorted(uploaded))
+    cells = _workflow()["jobs"][job]["strategy"]["matrix"]["include"]
+    tags = {str(c["tag"]) for c in cells}
+    assert tags, (job, "the matrix lost every cell")
+    assert tags <= uploaded, (job, sorted(tags), sorted(uploaded))
+
+
+# ---------------------------------------------------------------------------
+# 5. the GIL import smoke and the import matrices' interpreter bindings
+# ---------------------------------------------------------------------------
+# The abi3t smokes are pinned above; the GIL (abi3) smoke of each build job and
+# the `freethreaded:` input of the two import matrices were NOT. Both are the
+# same silent-downgrade family the rest of this file exists for:
+#
+# * re-pointing a build job's GIL smoke at a sibling tag (`PYTHONPATH=
+#   native/bin/windows-x86_64` in the ARM64 job) keeps every other step green —
+#   the job still builds, verifies, uploads and publishes windows-arm64, but the
+#   "this artifact imports" claim was made about a DIFFERENT file. It only goes
+#   red at runtime, on the one runner that cannot load the wrong architecture;
+#   the mutation survived the whole suite.
+# * pinning `freethreaded: false` in an import matrix keeps the matrix rows (and
+#   therefore every matrix-shape test) intact while the free-threaded cell
+#   silently becomes a GIL cell — the abi3t artifact loads there too, so only
+#   the flavour assertion stands between that cell and a green, unproven run.
+_GIL_SMOKE_TAG_BY_BUILD_JOB = {
+    "native-build-linux": "linux-x86_64",
+    "native-build-macos": "macos-universal2",
+    "native-build-windows": "windows-x86_64",
+    "native-build-windows-arm64": "windows-arm64",
+}
+
+
+@pytest.mark.parametrize("job", sorted(_GIL_SMOKE_TAG_BY_BUILD_JOB))
+def test_the_build_jobs_gil_import_smoke_loads_its_own_artifact(job):
+    """The abi3 smoke of each build job must import THAT job's own tag.
+
+    Selected by the exact shape of the invocation (`PYTHONPATH=<dir> python -c
+    "import mm_core"` — the abi3t smokes drive `"$PY315"`/`"$PY315T"` instead),
+    so a step that imports the sibling flavour's artifact cannot hide in the
+    selection.
+    """
+    tag = _GIL_SMOKE_TAG_BY_BUILD_JOB[job]
+    assert SHAPE[tag] == ("mm_core.pyd" if tag.startswith("windows") else "mm_core.abi3.so"), tag
+    marker = 'python -c "import mm_core'
+    smokes = [s for s in _steps(job) if marker in str(s.get("run", ""))]
+    assert len(smokes) == 1, (job, [s.get("name") for s in smokes])
+    run = str(smokes[0]["run"])
+    assert f"PYTHONPATH=native/bin/{tag} {marker}" in run, (job, tag, run)
+
+
+@pytest.mark.parametrize("job", ["abi3-import", "abi3-import-windows-arm64"])
+def test_the_import_matrices_bind_the_interpreter_to_the_matrix(job):
+    """One setup-python per import cell, bound to the matrix row — not pinned.
+
+    `python-version` and `freethreaded` are the two halves of a cell's claim
+    ("THIS flavour of THIS CPython loads THIS artifact"). Hard-coding either
+    keeps the matrix table — and every matrix-shape test — exactly as it was.
+    """
+    installs = [s for s in _steps(job) if "actions/setup-python@" in s.get("uses", "")]
+    assert len(installs) == 1, (job, installs)
+    with_block = installs[0]["with"]
+    assert with_block.get("python-version") == "${{ matrix.python-version }}", (job, with_block)
+    assert with_block.get("freethreaded") == "${{ matrix.freethreaded }}", (job, with_block)
+    assert with_block.get("architecture") == ("arm64" if job.endswith("arm64") else None), (job, with_block)
+
+
+# ---------------------------------------------------------------------------
 # 6. the fuzz surface: every target is declared, seeded and fuzzed by BOTH workflows
 # ---------------------------------------------------------------------------
 FUZZ_DIR = REPO_ROOT / "native" / "crates" / "znn-codec" / "fuzz"
@@ -877,4 +981,211 @@ def test_every_fuzz_target_is_declared_seeded_and_fuzzed_by_both_workflows():
         f"fuzz targets with no committed seed corpus: {seedless} - an unseeded libFuzzer run cannot "
         "reach the format's decoder, so the gate is vacuous. Add hand-designed structural seeds "
         "(both a valid container and hostile mutations of it) under fuzz/corpus/<target>/."
+    )
+
+
+# ---------------------------------------------------------------------------
+# ci.yml's degraded-platform job: the suite must also run WITHOUT the artifacts
+# ---------------------------------------------------------------------------
+def _ci_jobs() -> dict:
+    import yaml
+
+    return yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+
+
+def _dev_ruff_pin() -> str:
+    """The ruff pin from pyproject's `[dependency-groups].dev` — the single
+    source `test_the_linter_pin_is_the_same_everywhere_it_is_declared` compares
+    every other declaration against. Derived here so this file is not a fourth
+    home for the version string.
+    """
+    with open(REPO_ROOT / "pyproject.toml", "rb") as f:
+        group = tomllib.load(f)["dependency-groups"]["dev"]
+    pins = [req.split("==")[1] for req in group if req.startswith("ruff==")]
+    assert len(pins) == 1, f"pyproject's dev group must pin ruff exactly once: {group}"
+    return pins[0]
+
+
+def test_ci_runs_the_suite_with_the_prebuilt_core_removed():
+    """The degraded-platform mode is a DOCUMENTED user-facing configuration
+    ("on a platform without a binary … the extension still installs" — the
+    READMEs' engine section) and ~170 tests exist to prove it, but NO job used
+    to exercise it: dev and main both COMMIT the ten artifacts and native.yml's
+    integration job builds one first, so every CI cell ran the artifact mode.
+
+    That blind spot is not theoretical. Measured 2026-12-14: a progress-sequence
+    test in `tests/test_upload.py` asserted the artifact-mode event list
+    unconditionally and failed the project's documented local no-artifact
+    regression run (1 failed / 504 passed / 170 skipped) while every CI job was
+    green. This pin keeps the job that closes it wired:
+
+    * the job exists and is not `continue-on-error` (a red degraded mode is a
+      real regression, not advice);
+    * it actually removes `native/bin` before running pytest — without the
+      removal it silently duplicates `verify` and proves nothing;
+    * it asserts that the run SKIPPED something, so the mode cannot quietly
+      stop being degraded (the loader ignoring the removal, or native/bin
+      coming back) and turn the job into a no-op twin of `verify`;
+    * its dependency list is the `verify` job's minus the two lint tools, so
+      the two jobs cannot drift apart.
+    """
+    jobs = _ci_jobs()
+    job = jobs.get("verify-no-native")
+    assert job is not None, f"ci.yml lost the degraded-platform job (jobs: {sorted(jobs)})"
+    assert not job.get("continue-on-error"), "the degraded mode must block, not warn"
+
+    steps = job["steps"]
+    runs = [step.get("run", "") for step in steps if step.get("run")]
+    # "python -m pytest", NOT bare "pytest" — the dependency-install step
+    # installs pytest-asyncio and would match first.
+    test_step = next((r for r in runs if "python -m pytest" in r), None)
+    assert test_step is not None, "the job must run pytest"
+    assert re.search(r"rm\s+-rf\s+native/bin", test_step), test_step
+    assert "native/bin" in test_step.split("python -m pytest")[0], "the removal must precede the run"
+    assert re.search(r"skipped", test_step), "the job must verify the mode really skipped something"
+    # GitHub's built-in `shell: bash` is `bash -e` WITHOUT pipefail, so the tee
+    # would otherwise mask a pytest failure (see the workflow's own comment).
+    assert "set -o pipefail" in test_step, test_step
+
+    install = next(r for r in runs if "uv pip install" in r)
+    verify = next(
+        (s.get("run", "") for s in jobs["verify"]["steps"] if "uv pip install" in s.get("run", "")),
+        None,
+    )
+    assert verify is not None
+    # The two lint tools are removed BY NAME, with the ruff pin DERIVED from
+    # pyproject. Spelling `ruff==0.17.5` out here made it a fourth home for the
+    # pin that `test_the_linter_pin_is_the_same_everywhere_it_is_declared` does
+    # not scan: a bump then left the `.replace()` a no-op and this assertion
+    # failed with a message blaming the workflow instead of the stale literal.
+    # tests/test_distribution.py now asserts no test file hardcodes a ruff pin.
+    lint_tools = (" mypy", f" ruff=={_dev_ruff_pin()}")
+    expected = verify.strip()
+    for token in lint_tools:
+        expected = expected.replace(token, "")
+    assert install.strip() == expected.strip(), (
+        "the degraded job must install exactly what verify installs minus the lint tools "
+        f"\n  verify: {verify}\n  degraded: {install}"
+    )
+
+
+def _job_action_pins(job: dict) -> dict[str, str]:
+    """``{action name: full uses ref}`` of one job's steps."""
+    return {step["uses"].split("@")[0]: step["uses"] for step in job["steps"] if step.get("uses")}
+
+
+def _job_python_version(job: dict) -> str | None:
+    """The `python-version` input of the job's setup-python step (None if absent)."""
+    for step in job["steps"]:
+        if str(step.get("uses", "")).startswith("actions/setup-python@"):
+            value = (step.get("with") or {}).get("python-version")
+            return None if value is None else str(value)
+    return None
+
+
+def test_ci_degraded_job_pins_the_same_toolchain_as_verify():
+    """Same interpreter, same SHA-pinned actions as `verify`.
+
+    A drift here (a newer setup-python in one job only) makes the two jobs
+    disagree about the environment the suite is proven in, which is the whole
+    point of running it twice.
+
+    Both halves are compared PER JOB. The first version of this test read the
+    interpreter with a whole-file `re.search`, so it always returned the
+    `verify` job's pin and the degraded job could be moved to any other
+    Python while the test stayed green — measured 2026-12-14 by setting
+    `verify-no-native` to 3.13 (40 passed). Reading the SHA pins per job has
+    the same shape of hole the other way round: "every ref is 40 hex
+    characters" is satisfied by two jobs pinning two DIFFERENT commits of the
+    same action, so the refs are compared by action name.
+    """
+    jobs = _ci_jobs()
+    verify = jobs["verify"]
+    degraded = jobs["verify-no-native"]
+
+    # --- the interpreter: identical in both jobs, and the documented one ----
+    verify_py = _job_python_version(verify)
+    degraded_py = _job_python_version(degraded)
+    assert verify_py is not None, "ci.yml lost the verify job's python-version pin"
+    assert verify_py == "3.12", f"verify moved off the documented interpreter: {verify_py!r}"
+    assert degraded_py == verify_py, (
+        f"the degraded job proves the suite on Python {degraded_py!r} while verify proves it "
+        f"on {verify_py!r} — the two jobs must not disagree about the environment"
+    )
+
+    # --- the actions: same ref per action, and never floating --------------
+    verify_pins = _job_action_pins(verify)
+    degraded_pins = _job_action_pins(degraded)
+    for key, pins in (("verify", verify_pins), ("verify-no-native", degraded_pins)):
+        # keys are the action NAMES (the `uses` ref split at the `@`)
+        assert any(a == "actions/setup-python" for a in pins), (key, pins)
+        assert any(a == "astral-sh/setup-uv" for a in pins), (key, pins)
+        for _action, ref in pins.items():
+            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), f"unpinned action in {key}: {ref}"
+    shared = set(verify_pins) & set(degraded_pins)
+    assert shared, "the two jobs share no action at all — the contract test lost its subject"
+    for action in sorted(shared):
+        assert degraded_pins[action] == verify_pins[action], (
+            f"{action} is pinned to {verify_pins[action]!r} in verify but {degraded_pins[action]!r} in verify-no-native"
+        )
+
+
+# ---------------------------------------------------------------------------
+# a pipeline must never mask the step's exit code
+# ---------------------------------------------------------------------------
+def _all_workflows() -> dict[str, dict]:
+    return {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in sorted((REPO_ROOT / ".github" / "workflows").glob("*.yml"))
+    }
+
+
+@pytest.mark.parametrize("workflow_name", sorted(_all_workflows()))
+def test_no_step_pipes_into_tee_without_pipefail(workflow_name: str):
+    """``… | tee <log>`` must not become a fail-open on the producer's exit code.
+
+    GitHub's runner invokes a step-level built-in ``bash`` (and the default
+    Linux shell) as ``bash -e {0}`` — ``ScriptHandler.cs`` gives ``shell: bash``
+    on a step the argument format of ``sh``
+    (``GetScriptArgumentsFormat("sh")``), and the
+    ``--noprofile --norc -e -o pipefail`` entry in ``_defaultArguments`` is only
+    reached for a CUSTOM shell string. ``set -e`` therefore looks at the LAST
+    command of a pipeline: ``tee`` always succeeds, so a failing producer passes
+    the step. Measured locally (``bash -e`` + ``(exit 3) | tee f`` → the script
+    continues, exit 0).
+
+    This is not theoretical here: ``native-build-linux``'s "Build linux-x86_64
+    (glibc 2.28 floor, PGO)" step was exactly that until this round. A failed
+    ``build-native.sh`` left the checkout's COMMITTED
+    ``native/bin/linux-x86_64/mm_core.abi3.so`` in place, every later step of the
+    job read that stale file (profile-check finds no missing-function warning in
+    a failure log), the artifact uploaded was the previous release's bytes, and
+    ``publish-bin`` then had "nothing to commit" — a silent release of stale
+    binaries with the whole workflow green.
+
+    The rule is deliberately narrow (pipelines whose right side is ``tee``, i.e.
+    logging pipes) so the harmless ones — ``readelf | grep | sort | tail`` inside
+    a command substitution, ``curl | tar`` (tar exits 2 on a truncated archive,
+    measured), ``find | wc`` — stay out of scope. A ``set … pipefail`` anywhere
+    in the step body satisfies it, which is what every other ``tee`` step in
+    these workflows already does.
+    """
+    workflow = _all_workflows()[workflow_name]
+    offenders: list[str] = []
+    for job_name, job in (workflow.get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            run = step.get("run")
+            if not run:
+                continue
+            body = "\n".join(line for line in run.splitlines() if not line.lstrip().startswith("#"))
+            if not re.search(r"\|\s*tee\b", body):
+                continue
+            if re.search(r"^\s*set\s+-[a-z]*o\s+pipefail|\bset\s+-[a-z]*e[a-z]*\b.*pipefail", body, re.MULTILINE):
+                continue
+            if "pipefail" in body:
+                continue
+            offenders.append(f"{job_name} :: {step.get('name') or '(unnamed step)'}")
+    assert not offenders, (
+        "these steps pipe into `tee` without `set -o pipefail`, so tee's exit "
+        f"status masks the producer's (see the docstring): {offenders}"
     )

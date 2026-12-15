@@ -65,6 +65,12 @@ workflow and GitHub's code-scanning tab):
 - **OSV-Scanner** — audits all four dependency surfaces (`pnpm-lock.yaml`,
   `uv.lock`, `native/Cargo.lock`, `requirements.txt`) against OSV.dev; pull
   requests fail on any _newly introduced_ vulnerability.
+- **Withdrawn-crate gate** (`scripts/check_yanked_crates.py`) — both committed
+  `Cargo.lock` files against the crates.io sparse index. A yanked version is
+  not an advisory, so OSV-Scanner cannot see it, and `cargo --locked` accepts a
+  yanked pin it already holds; without this step a withdrawal stays invisible
+  until Dependabot's cooldown lets it propose the replacement. Blocking on a
+  confirmed yank, warning-only when the index is unreachable.
 - **Gitleaks** — secret scanning over the full git history (weekly) and every
   pull-request diff, beside GitHub's own secret scanning and push protection.
 - **zizmor** — static security analysis of the CI configuration (template

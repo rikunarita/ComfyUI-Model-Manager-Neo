@@ -14,9 +14,10 @@ loop count and the ICC profile at the container-byte level) and the native
 WebP decode. The prebuilt distribution retired the PIL re-encode fallback together with the
 MM_NATIVE switch: the zenwebp pipeline is the SINGLE image path, so a missing
 core or an undecodable input surfaces the historical RuntimeError instead of
-silently re-encoding through PIL. Every test here skips cleanly where no
-native artifact is built (ci.yml on dev); on main and in the native
-workflow's integration job the committed/built binary runs them for real.
+silently re-encoding through PIL. dev and main both commit the ten
+artifacts, so ci.yml's ``verify`` job and the native workflow's integration
+cells run every test here for real; the skip path is what ci.yml's
+``verify-no-native`` job (which deletes ``native/bin``) covers.
 """
 
 from __future__ import annotations
@@ -592,7 +593,8 @@ def test_apng_loop_count_beyond_u16_is_clamped_not_fatal(tmp_path):
 
 def test_gif_frame_duration_zero_becomes_the_documented_100ms(tmp_path):
     """A GIF frame delay of 0 means "as fast as possible", which in a WebP
-    container becomes a 1 ms frame (the encoder's ``.max(1)`` floor) - a
+    container becomes a 1 ms frame (the encoder's ``MIN_FRAME_DURATION_MS``
+    floor) - a
     runaway. ``_encode_preview_webp_native`` therefore maps a falsy duration to
     the 100 ms browser convention (the same value PIL's own GIF writer uses as
     its default, and zenwebp clamps a second time). Dropping the ``or 100``
@@ -681,3 +683,645 @@ def test_is_webp_requires_the_webp_fourcc():
     assert not utils._is_webp(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0d")
     assert not utils._is_webp(b"\xff\xd8\xff\xe0\x00\x00\x00\x00\x00\x00")
     assert not utils._is_webp(b"")
+
+
+# ---------------------------------------------------------------------------
+# heterogeneous frames: a multi-frame source need NOT keep one canvas
+# ---------------------------------------------------------------------------
+def _multi_size_tiff(frames: list[tuple[int, int]]) -> bytes:
+    """A multi-page TIFF whose pages carry their OWN geometry.
+
+    Every other animated fixture here is homogeneous: PIL composites GIF and
+    APNG frames onto a single canvas (measured: saving 10x10 + 4x30 pages reads
+    back as two 10x30 frames). A TIFF is different — each IFD stores its own
+    ImageWidth/ImageLength, so `Image.open().size` describes page 0 ONLY and
+    `ImageSequence.Iterator` yields pages of differing sizes. That makes it the
+    one realistic preview input that can defeat a budget estimate taken from the
+    header. `features.check("libtiff")` is True in every Pillow wheel we target.
+    """
+    from PIL import Image
+
+    pages = [Image.new("RGB", size, (i * 60 % 256, 40, 90)) for i, size in enumerate(frames)]
+    buf = io.BytesIO()
+    pages[0].save(buf, "TIFF", save_all=True, append_images=pages[1:])
+    return buf.getvalue()
+
+
+def test_animation_budget_refuses_an_oversized_sibling_frame(tmp_path, monkeypatch):
+    """BUG FIX regression (per-frame budget).
+
+    The header pre-flight can only see frame 0's canvas, so a multi-page TIFF
+    with a tiny first page and an oversized later page slipped through: the
+    guard was called with (4, 4, 2) while PIL then materialised a 13000x13000
+    page = 169 Mpx = 676 MB of RGBA (measured peak RSS 2,466 MB for a 507 MB
+    input). PIL's own decompression-bomb check is no substitute — it only
+    WARNS above `MAX_IMAGE_PIXELS` (89 Mpx) and ERRORS above twice that
+    (357 Mpx), i.e. 5.6x past the 64 Mpx mirror of webp.rs `MAX_PIXELS`.
+
+    The budget is therefore re-checked per frame inside the walk, from
+    `frame.size` (IFD metadata, available before a single pixel is decoded).
+    The test shrinks the ceiling instead of allocating the real thing, and
+    pins both halves of the contract: the oversized sibling is refused with the
+    historical wording and leaves no preview file, while a sibling that merely
+    DIFFERS in size (the legitimate multi-page TIFF) still encodes.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    # The legitimate case first: heterogeneous but tiny pages must still encode
+    # (this is also the pin for the per-frame resize — see the next test).
+    mixed = _multi_size_tiff([(30, 20), (12, 40), (7, 7)])
+    utils._write_preview_content(str(model), mixed, "image/tiff", "m.tif", "")
+    assert out.exists(), "a heterogeneous but small multi-page TIFF is a valid preview"
+    with Image.open(io.BytesIO(out.read_bytes())) as img:
+        assert img.size == (30, 20), "the muxer opens with frame 0's canvas"
+        assert getattr(img, "n_frames", 1) == 3
+    out.unlink()
+
+    # The refused case: the FIRST page is inside the (shrunk) ceiling, a LATER
+    # page is not. The header pre-flight passes; the per-frame check must fire.
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 1000)
+    content = _multi_size_tiff([(4, 4), (60, 60)])  # 16 px, then 3600 px
+    with pytest.raises(RuntimeError, match="Unsupported or corrupt preview image") as exc:
+        utils._write_preview_content(str(model), content, "image/tiff", "m.tif", "")
+    assert "codec ceiling" in str(exc.value), str(exc.value)
+    assert not out.exists(), "a refused animation must not leave a preview behind"
+
+
+def test_animation_frame_is_resized_to_the_muxer_canvas(tmp_path):
+    """Every walked frame is normalised to the canvas the muxer opens with.
+
+    `webp_encode_animation` requires each frame to be exactly `w*h*4` bytes, so
+    dropping the `resize(canvas)` step turns a legitimate multi-page TIFF (pages
+    of differing geometry) into a `BufferMismatch` — the whole preview is lost
+    with the historical "Unsupported or corrupt preview image" wording. The
+    per-frame canvas guard above cannot substitute for it: it refuses what is
+    too BIG, this shrinks what merely DIFFERS.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    # first page smallest on purpose: the canvas is frame 0's, so pages 1-2 are
+    # the ones that need the resize
+    content = _multi_size_tiff([(8, 6), (40, 11), (3, 3)])
+    utils._write_preview_content(str(model), content, "image/tiff", "m.tif", "")
+    out = (tmp_path / "m.webp").read_bytes()
+    with Image.open(io.BytesIO(out)) as img:
+        assert img.size == (8, 6), "the canvas is frame 0's geometry, not the largest page"
+        assert getattr(img, "n_frames", 1) == 3
+
+
+def test_animation_output_dimensions_come_from_the_canvas(tmp_path):
+    """The re-muxed animation keeps the source CANVAS (width x height, in that
+    order). Frame count, durations, loop count and ICC were all pinned; the
+    geometry was not — and a transposed canvas (`w, h = canvas[::-1]`) still
+    produces a correctly sized RGBA buffer (`w*h*4 == h*w*4`), so it sails
+    through every length check in `encode_animation` and silently ships a
+    rotated preview. Pin it on both animation legs.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out_path = tmp_path / "m.webp"
+    # deliberately non-square: a square canvas cannot tell (w, h) from (h, w)
+    frames = [Image.new("RGB", (32, 11), c) for c in [(255, 0, 0), (0, 0, 255)]]
+
+    def remux(content: bytes, content_type: str, name: str) -> tuple[int, int]:
+        if out_path.exists():
+            out_path.unlink()
+        utils._write_preview_content(str(model), content, content_type, name, "")
+        with Image.open(io.BytesIO(out_path.read_bytes())) as img:
+            return img.size
+
+    gif = io.BytesIO()
+    frames[0].save(gif, "GIF", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert remux(gif.getvalue(), "image/gif", "a.gif") == (32, 11), "the PIL-walked leg"
+
+    webp = io.BytesIO()
+    frames[0].save(webp, "WEBP", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert remux(webp.getvalue(), "image/webp", "a.webp") == (32, 11), "the native decode leg"
+
+
+def test_animation_icc_survives_the_pil_walked_leg(tmp_path):
+    """The animation ICCP contract has TWO producers: `webp_decode_animation`
+    (animated WebP input — pinned by test_animation_icc_profile_is_preserved)
+    and `image.info["icc_profile"]` on the PIL-walked leg (GIF / APNG / TIFF).
+    The second one was unpinned: hardcoding `icc = b""` there kept the whole
+    suite green while silently dropping colour management from every
+    wide-gamut animated PNG preview.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    icc = b"audit-icc-profile-payload-for-the-pil-leg"
+    frames = [Image.new("RGB", (14, 11), c) for c in [(200, 10, 10), (10, 200, 10)]]
+    buf = io.BytesIO()
+    # APNG (not GIF): Pillow's GIF writer cannot carry an ICC profile, the APNG
+    # one can — and `image.info["icc_profile"]` is read AFTER the frame walk,
+    # exactly like the loop count.
+    frames[0].save(
+        buf,
+        "PNG",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[30, 40],
+        loop=0,
+        icc_profile=icc,
+    )
+    content = buf.getvalue()
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    utils._write_preview_content(str(model), content, "image/png", "anim.png", "")
+    out = (tmp_path / "m.webp").read_bytes()
+    assert _webp_iccp(out) == icc, "the PIL-walked animation leg must forward the source ICCP"
+    assert _webp_anmf_durations(out) == [30, 40], "durations intact alongside the ICC"
+
+
+def test_animation_budget_counts_rgba_bytes_and_exact_boundaries(monkeypatch, tmp_path):
+    """The budget's two arithmetic/boundary contracts, both of which a probe
+    could mutate without failing anything:
+
+    * the retained total is measured in RGBA BYTES (`pixels * 4 * n_frames`) —
+      dropping the `* 4` silently quadruples the real ceiling while every
+      monkeypatched-constant test still fires;
+    * both branches refuse strictly ABOVE the cap (`>`), matching webp.rs
+      `guard_canvas` and zenwebp's `Limits`, so a source that lands exactly on
+      a cap still encodes.
+    """
+    _require_native()
+    utils = import_ext("utils")
+
+    assert utils._MAX_ANIMATION_FRAME_PIXELS == 64 * 1024 * 1024
+    assert utils._MAX_ANIMATION_RGBA_BYTES == 1024 * 1024 * 1024
+
+    # exact arithmetic, straight from the function under test
+    utils._guard_animation_budget(10, 10, 1)  # 400 B — trivially inside
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 3)
+    with pytest.raises(ValueError, match="codec ceiling"):
+        utils._guard_animation_budget(2, 2, 1)  # 4 px > a 3 px ceiling
+    utils._guard_animation_budget(1, 3, 1)  # exactly 3 px == ceiling -> allowed
+    with pytest.raises(ValueError, match="codec ceiling"):
+        utils._guard_animation_budget(2, 3, 1)  # 6 px > ceiling
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 64 * 1024 * 1024)
+
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 400)
+    utils._guard_animation_budget(10, 10, 1)  # 10*10*4*1 = 400 == cap -> allowed
+    with pytest.raises(ValueError, match="animation too large"):
+        utils._guard_animation_budget(10, 10, 2)  # 10*10*4*2 = 800 > cap
+    # the *4 IS the point: the same 10x10x2 source counts as 200 without it,
+    # which sails through this very 400 cap — so this call is the RGBA-factor pin
+    with pytest.raises(ValueError, match="animation too large"):
+        utils._guard_animation_budget(10, 10, 2)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", 1024 * 1024 * 1024)
+
+
+# ---------------------------------------------------------------------------
+# zero-duration animation frames: ONE policy for both legs
+# ---------------------------------------------------------------------------
+def test_animated_webp_zero_duration_frames_use_the_documented_100ms(tmp_path):
+    """BUG FIX regression (zero-duration frames on the native leg).
+
+    A WebP ANMF Frame Duration of 0 means "as fast as possible", and the WebP
+    container spec leaves its interpretation to the implementation: "the
+    interpretation of the Frame Duration of 0 (and often <= 10) is defined by
+    the implementation. Many tools and browsers assign a minimum duration
+    similar to GIF" (doc/webp-container-spec.txt, 'ANMF' Chunk). The GIF/APNG
+    leg already mapped a falsy duration onto the 100 ms browser convention;
+    the animated-WebP leg passed the native decoder's verbatim 0 straight to
+    the muxer, which floors it at **1 ms** — so a legal 0-duration animated
+    WebP preview played at ~1000 fps while the identical GIF preview played at
+    10 fps. Both legs now share `_DEFAULT_FRAME_DURATION_MS`.
+
+    A NONZERO source duration is still preserved verbatim (including the
+    sub-10 ms values a 60 fps+ export legitimately carries): only the
+    implementation-defined 0 is mapped.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    def webp(durations: list[int]) -> bytes:
+        frames = [Image.new("RGB", (20, 16), (i * 40 % 256, 90, 130)) for i in range(len(durations))]
+        buf = io.BytesIO()
+        frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=durations, loop=0)
+        return buf.getvalue()
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    def remux(durations: list[int]) -> list[int]:
+        if out.exists():
+            out.unlink()
+        utils._write_preview_content(str(model), webp(durations), "image/webp", "anim.webp", "")
+        return _webp_anmf_durations(out.read_bytes())
+
+    assert utils._DEFAULT_FRAME_DURATION_MS == 100, "the documented browser/GIF convention"
+    # every frame 0 -> the convention, not the encoder's 1 ms floor
+    assert remux([0, 0, 0]) == [100, 100, 100], "a 0-duration WebP frame must not reach the 1 ms floor"
+    # a mixed animation keeps its real timings and only normalises the zeros
+    assert remux([0, 0, 200]) == [100, 100, 200]
+    # nonzero durations survive EXACTLY, including sub-10 ms ones
+    assert remux([40, 60, 250]) == [40, 60, 250]
+    assert remux([1, 5, 10]) == [1, 5, 10], "only the implementation-defined 0 is remapped"
+
+    # the GIF leg of the SAME pipeline agrees (one policy, not two)
+    gif_frames = [Image.new("RGB", (20, 16), (i * 40 % 256, 90, 130)) for i in range(3)]
+    gif_buf = io.BytesIO()
+    gif_frames[0].save(gif_buf, "GIF", save_all=True, append_images=gif_frames[1:], duration=[0, 0, 0], loop=0)
+    if out.exists():
+        out.unlink()
+    utils._write_preview_content(str(model), gif_buf.getvalue(), "image/gif", "anim.gif", "")
+    assert _webp_anmf_durations(out.read_bytes()) == [100, 100, 100], "both legs share the zero-duration policy"
+
+
+def test_native_encoder_floor_is_1ms_which_is_why_the_mapping_exists(tmp_path):
+    """The Rust muxer floors a 0 duration at 1 ms (`znn-codec/src/webp.rs`:
+    `MIN_FRAME_DURATION_MS`, applied by `frame_duration_ms`), so the Python
+    layer's mapping is load-bearing:
+    dropping it silently produces 1 ms frames instead of failing loudly. This
+    pins the native half of that junction through the prebuilt core."""
+    native = _require_native()
+    mm = native.core_if_enabled()
+    rgba = bytes([200, 30, 30, 255] * (12 * 10))
+    frames = [rgba, rgba, rgba]
+    out = mm.webp_encode_animation(frames, 12, 10, [0, 0, 0], 0, b"", 80.0, 4, False)
+    assert _webp_anmf_durations(out) == [1, 1, 1], "the muxer floor is 1 ms — see _DEFAULT_FRAME_DURATION_MS"
+    assert _webp_anmf_durations(mm.webp_encode_animation(frames, 12, 10, [0, 7, 250], 0, b"", 80.0, 4, False)) == [
+        1,
+        7,
+        250,
+    ]
+
+
+def test_animation_budget_boundaries_are_exact_through_the_writer(tmp_path, monkeypatch):
+    """The budget's exact-boundary semantics measured END TO END, and the
+    retained-total RGBA factor at a value the direct-call pin cannot reach.
+
+    `test_animation_budget_counts_rgba_bytes_and_exact_boundaries` calls
+    `_guard_animation_budget` directly with cap 400 / source 10x10x2 (800 B).
+    That catches the factor collapsing to 1 (200 B, under the cap) but NOT a
+    factor of 3 (600 B — still over 400, so it raises and the assertion passes)
+    or 8. This test pins the boundary at `total == cap` (must PASS) and
+    `total == cap - 1` (must REFUSE) through `_write_preview_content`, which is
+    exactly the pair that separates 4 from 3 and from 8, and it pins `>` (not
+    `>=`) on both ceilings: a source landing exactly on a cap is legal.
+
+    Fixture: a 24x18 GIF of 3 frames -> 432 px per frame, retained RGBA
+    432 * 4 * 3 = 5184 B.
+    """
+    _require_native()
+    utils = import_ext("utils")
+
+    content = _tiny_animated_gif(n_frames=3, size=(24, 18))
+    frame_pixels = 24 * 18
+    rgba_total = frame_pixels * 4 * 3
+    assert rgba_total == 5184
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    def encode(frame_cap: int, total_cap: int) -> None:
+        if out.exists():
+            out.unlink()
+        monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", frame_cap)
+        monkeypatch.setattr(utils, "_MAX_ANIMATION_RGBA_BYTES", total_cap)
+        utils._write_preview_content(str(model), content, "image/gif", "anim.gif", "")
+
+    def refuse(frame_cap: int, total_cap: int, needle: str) -> None:
+        with pytest.raises(RuntimeError, match="Unsupported or corrupt preview image") as exc:
+            encode(frame_cap, total_cap)
+        assert needle in str(exc.value), str(exc.value)
+        assert not out.exists(), "a refused animation must not leave a preview behind"
+
+    huge = 1024 * 1024 * 1024
+    # per-frame canvas: exactly at the ceiling passes, one pixel under refuses
+    encode(frame_cap=frame_pixels, total_cap=huge)
+    assert out.exists(), "a canvas exactly at the per-frame ceiling is legal"
+    refuse(frame_cap=frame_pixels - 1, total_cap=huge, needle="codec ceiling")
+    # retained RGBA total: exactly at the budget passes, one byte under refuses
+    encode(frame_cap=huge, total_cap=rgba_total)
+    assert out.exists(), "an expansion exactly at the retained budget is legal"
+    refuse(frame_cap=huge, total_cap=rgba_total - 1, needle="animation too large")
+    # sanity: the real budgets encode the same file
+    encode(frame_cap=64 * 1024 * 1024, total_cap=1024 * 1024 * 1024)
+    assert out.exists()
+
+
+def test_animation_pixels_keep_the_source_orientation(tmp_path):
+    """The re-muxed frames carry the source's PIXELS in the source's
+    orientation — not a transposition of them.
+
+    `test_animation_output_dimensions_come_from_the_canvas` pins the container
+    geometry and names the threat ("silently ships a rotated preview"), but its
+    frames are SOLID colours, and a solid block resized to a transposed canvas
+    is still that same solid block: the mutant below kept the declared size
+    `(32, 11)` correct, kept every length check happy (`w*h*4 == h*w*4`) and
+    shipped a preview whose pixels were rotated — with the whole suite green.
+
+    Normalising every frame to the muxer canvas is therefore only half of the
+    geometry contract; the other half is WHICH pixels land where. A horizontal
+    gradient separates the two: read in the right orientation the mid row gets
+    clearly darker towards the left, and a transposed buffer turns it into
+    repeating bands. Measured 2026-12-14: real `+113.9` mean-R difference
+    between the halves, transposed `-26.2` — the threshold below sits far
+    inside that gap, so lossy-encode noise cannot flip it.
+
+    Mutation this catches: normalising frames to a transposed canvas
+    (`canvas = (image.size[1], image.size[0])`) while handing the muxer the
+    un-transposed `w, h`.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    width, height = 32, 11  # deliberately non-square
+
+    def gradient(phase: int) -> Image.Image:
+        img = Image.new("RGB", (width, height))
+        pixels = img.load()
+        for y in range(height):
+            for x in range(width):
+                pixels[x, y] = ((x * 7 + phase) % 256, (y * 22 + phase) % 256, (x + y + phase) % 256)
+        return img
+
+    frames = [gradient(0), gradient(120)]
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out_path = tmp_path / "m.webp"
+
+    def mid_row_red_balance(content: bytes, content_type: str, name: str) -> float:
+        """mean(R) of the right half minus mean(R) of the left half, frame 0.
+
+        Strongly positive for the source orientation (the gradient brightens
+        towards the right), near zero once the buffer is transposed.
+        """
+        if out_path.exists():
+            out_path.unlink()
+        utils._write_preview_content(str(model), content, content_type, name, "")
+        with Image.open(io.BytesIO(out_path.read_bytes())) as img:
+            assert img.size == (width, height), "the container geometry is the other test's contract"
+            img.seek(0)
+            pixels = img.convert("RGB").load()
+            row = height // 2
+            left = [pixels[x, row][0] for x in range(width // 2)]
+            right = [pixels[x, row][0] for x in range(width // 2, width)]
+            return sum(right) / len(right) - sum(left) / len(left)
+
+    gif = io.BytesIO()
+    frames[0].save(gif, "GIF", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert mid_row_red_balance(gif.getvalue(), "image/gif", "a.gif") > 60, "the PIL-walked leg"
+
+    webp = io.BytesIO()
+    frames[0].save(webp, "WEBP", save_all=True, append_images=frames[1:], duration=[50, 60], loop=0)
+    assert mid_row_red_balance(webp.getvalue(), "image/webp", "a.webp") > 60, "the native decode leg"
+
+
+# ---------------------------------------------------------------------------
+# which decoder actually runs, and the loop default
+# ---------------------------------------------------------------------------
+def _spy_on_native(utils, monkeypatch):
+    """Wrap the real core so every native entry point the pipeline calls is recorded.
+
+    `_write_preview_content` obtains the core through `utils._native_core()`, so
+    swapping that one function instruments the whole pipeline without touching
+    the prebuilt module. Returns `(spy, calls)`.
+    """
+    real = utils._native_core()
+    assert real is not None, "the caller must have required the native core"
+    calls: list[str] = []
+
+    class _Spy:
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            attr = getattr(real, name)
+            if not callable(attr):
+                return attr
+
+            def wrapper(*args, **kwargs):
+                calls.append(name)
+                return attr(*args, **kwargs)
+
+            return wrapper
+
+    monkeypatch.setattr(utils, "_native_core", lambda: _Spy())
+    return calls
+
+
+def _webp_vp8x_flags(data: bytes) -> int | None:
+    """The VP8X flags byte (`None` when the container has no VP8X chunk).
+
+    Bit 4 (0x10) is the ALPHA flag and bit 1 (0x02) the ANIMATION flag
+    (zenwebp's own `decoder/extended.rs`: ICC 0x20 / ALPHA 0x10 / EXIF 0x08 /
+    XMP 0x04 / ANIMATION 0x02). The ALPHA bit is what decides whether
+    `decode_animation` receives RGBA (4 B/px) or RGB (3 B/px) frames.
+    """
+    for fourcc, payload in _webp_chunks(data):
+        if fourcc == b"VP8X" and payload:
+            return payload[0]
+    return None
+
+
+def test_a_still_webp_input_is_decoded_by_the_native_codec(tmp_path, monkeypatch):
+    """The still leg's decoder choice is pinned at the junction, not by outcome.
+
+    `py/utils.py::_encode_preview_webp_native` decodes a WebP input with
+    zenwebp (`mm.webp_decode`) and anything else with PIL. Measured: forcing
+    the WebP branch off (`if False:`) left the WHOLE suite green — PIL can also
+    decode WebP, and the two produce the same dimensions, so the existing
+    "a WebP input round-trips" test cannot tell which decoder ran.
+
+    That is not a cosmetic question. The native decoder is the leg that applies
+    webp.rs `guard_canvas` (64 Mpx) BEFORE a single pixel is allocated; routed
+    through PIL, an oversized WebP is materialised as RGBA first (PIL's own
+    decompression-bomb check only ERRORS above 178,956,970 px and merely warns
+    above 89,478,485 px) and is refused only afterwards by the encoder. So the
+    branch decides whether a hostile canvas costs 0 bytes or up to ~680 MB.
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    webp_in = io.BytesIO()
+    Image.open(io.BytesIO(_gradient_png(48, 36))).save(webp_in, "WEBP")
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+
+    # WebP input -> the native decoder runs, and it runs on the input bytes.
+    calls = _spy_on_native(utils, monkeypatch)
+    utils._write_preview_content(str(model), webp_in.getvalue(), "image/webp", "src.webp", "")
+    assert "webp_decode" in calls, f"a WebP input must be decoded by zenwebp, native calls: {calls}"
+    assert "webp_encode" in calls, calls
+    assert (tmp_path / "m.webp").read_bytes()[:12][8:12] == b"WEBP"
+
+    # PNG input -> PIL decodes, so the native decoder must NOT be called.
+    (tmp_path / "m.webp").unlink()
+    calls = _spy_on_native(utils, monkeypatch)
+    utils._write_preview_content(str(model), _gradient_png(48, 36), "image/png", "src.png", "")
+    assert "webp_decode" not in calls, f"only WebP input goes to zenwebp, native calls: {calls}"
+    assert "webp_encode" in calls, calls
+
+
+def test_an_opaque_animated_webp_keeps_its_colours(tmp_path):
+    """An OPAQUE animated WebP preview survives the pipeline with its colours.
+
+    The realistic hub shape: an animated WebP with no alpha channel. Its VP8X
+    carries no ALPHA flag, so zenwebp composites every frame to RGB (3 B/px) and
+    `znn-codec::webp::decode_animation` has to normalise to RGBA before the
+    pixels cross into Python. Measured: the whole suite stayed green with that
+    normalisation deleted, channel-swapped (R<->B, G<->B) and with the alpha
+    written as 0 — every one of those ships a wrongly coloured or fully
+    transparent model preview.
+
+    This is the Python half of the junction (the byte-exact mapping is pinned on
+    the Rust side by `decode_animation_normalises_an_opaque_webp_to_rgba`); what
+    is pinned here is that the COLOURS, the frame count and the durations all
+    still come out right after decode -> re-encode.
+    """
+    native = _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    colours = [(210, 25, 30), (25, 205, 35), (30, 35, 215)]
+    frames = [Image.new("RGB", (24, 18), c) for c in colours]
+    buf = io.BytesIO()
+    frames[0].save(buf, "WEBP", save_all=True, append_images=frames[1:], duration=[120, 130, 140], loop=0)
+    content = buf.getvalue()
+
+    # precondition: the fixture really is the opaque shape (VP8X ALPHA flag
+    # clear), i.e. the leg under test is the one that runs. PIL keeps RGB frames
+    # as RGB for animation, so an ordinary hub-style animated WebP is exactly
+    # this — measured: flags = 0b00000010 (ANIMATION only).
+    flags = _webp_vp8x_flags(content)
+    assert flags is not None and flags & 0x02, f"the fixture must be animated, VP8X flags = {flags:#010b}"
+    assert not flags & 0x10, f"the fixture must carry no alpha, VP8X flags = {flags:#010b}"
+
+    mm = native.core_if_enabled()
+    in_frames, in_w, in_h, in_durations, _in_loop, _in_icc = mm.webp_decode_animation(content)
+    assert (in_w, in_h) == (24, 18) and len(in_frames) == 3
+    assert all(f[3] == 255 for f in in_frames), "the RGB leg must synthesise an opaque alpha"
+    assert in_durations == [120, 130, 140]
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    utils._write_preview_content(str(model), content, "image/webp", "anim.webp", "")
+    out = (tmp_path / "m.webp").read_bytes()
+
+    assert _webp_anmf_durations(out) == [120, 130, 140], "durations survive the opaque round trip"
+    out_frames, w, h, _durations, _loop, _icc = mm.webp_decode_animation(out)
+    assert (w, h) == (24, 18)
+    assert len(out_frames) == 3, "the animation must not be flattened"
+    for index, (frame, want) in enumerate(zip(out_frames, colours, strict=True)):
+        r, g, b, a = frame[0], frame[1], frame[2], frame[3]
+        assert a == 255, f"frame {index} came back transparent (alpha {a})"
+        assert abs(r - want[0]) < 24 and abs(g - want[1]) < 24 and abs(b - want[2]) < 24, (
+            f"frame {index} pixel 0 is ({r}, {g}, {b}), expected ~{want} — "
+            "a channel swap in the RGB->RGBA normalisation lands here"
+        )
+
+
+def test_an_animation_without_loop_metadata_keeps_looping_forever(tmp_path):
+    """A multi-frame source that carries NO loop count stays an infinite loop.
+
+    `image.info.get("loop", 0)`'s default is the whole contract for sources PIL
+    reports no loop for: a GIF saved without the Netscape extension (measured:
+    PIL then exposes no `loop` key at all) and a multi-page TIFF, which has no
+    animation concept. 0 is WebP's "forever" and PIL's, so the re-muxed preview
+    loops. Measured: changing the default to 1 survived the suite — every other
+    animation fixture passes `loop=` explicitly — and would silently turn those
+    previews into play-once files.
+
+    (A play-once GIF is a real thing; mapping an absent count onto "once" is a
+    behaviour change this stage deliberately does NOT make — the same stance
+    `_DEFAULT_FRAME_DURATION_MS` takes for non-zero source durations. Pinned
+    here so the choice cannot drift unnoticed.)
+    """
+    _require_native()
+    utils = import_ext("utils")
+    from PIL import Image
+
+    frames = [Image.new("RGB", (16, 12), c) for c in [(200, 20, 20), (20, 200, 20), (20, 20, 200)]]
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+
+    def gif(loop) -> bytes:
+        buf = io.BytesIO()
+        kwargs = {"duration": [111, 222, 333]}
+        if loop is not None:
+            kwargs["loop"] = loop
+        frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], **kwargs)
+        data = buf.getvalue()
+        # the fixture precondition: PIL really does hide the key when omitted
+        with Image.open(io.BytesIO(data)) as opened:
+            assert ("loop" in opened.info) == (loop is not None), opened.info
+        return data
+
+    def remux(content: bytes) -> int | None:
+        if out.exists():
+            out.unlink()
+        utils._write_preview_content(str(model), content, "image/gif", "anim.gif", "")
+        return _webp_anim_loop_count(out.read_bytes())
+
+    assert remux(gif(None)) == 0, "an absent loop count means forever, not 'play once'"
+    assert remux(gif(0)) == 0, "an explicit forever stays forever"
+    assert remux(gif(2)) == 2, "a finite count still survives"
+
+
+def test_a_still_source_is_refused_before_pil_materialises_it(tmp_path, monkeypatch):
+    """BUG FIX regression (the still leg had no canvas pre-flight).
+
+    The animation branch refuses an over-ceiling canvas BEFORE materialising it,
+    but the still branch converted to RGBA first and let `encode_still`'s own
+    guard fire afterwards. PIL's decompression-bomb check is no substitute: it
+    merely WARNS above 89 478 485 px and only ERRORS above twice that — four
+    times this module's 64 Mpx codec ceiling. Measured with a 10 000 x 10 000 px
+    PNG (315 709 B on disk, a solid fill):
+
+        without the pre-flight  peak RSS 42 MB -> 1 572 MB, then refused
+        with    the pre-flight  peak RSS 42 MB ->    45 MB, refused
+
+    i.e. a ~4 850x memory amplification of the uncapped preview fetch, for an
+    image that is rejected either way. The refusal contract is unchanged
+    (historical RuntimeError wording, nothing left on disk); only the peak and
+    the inner message differ, so this pins the JUNCTION — the encoder must not
+    be reached at all — the way `test_a_still_webp_input_is_decoded_by_the_native_codec`
+    pins the decoder choice.
+    """
+    _require_native()
+    utils = import_ext("utils")
+
+    model = tmp_path / "m.safetensors"
+    model.write_bytes(b"x")
+    out = tmp_path / "m.webp"
+    still = _gradient_png(24, 18)
+
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 10)
+    calls = _spy_on_native(utils, monkeypatch)
+    with pytest.raises(RuntimeError, match="Unsupported or corrupt preview image") as exc:
+        utils._write_preview_content(str(model), still, "image/png", "still.png", "")
+    assert "codec ceiling" in str(exc.value), str(exc.value)
+    assert not calls, f"the refusal must happen before the encoder is reached: {calls}"
+    assert not out.exists(), "a refused still must not leave a preview behind"
+
+    # the real ceiling restores the encode, and a canvas of exactly the ceiling
+    # is legal (the guard is exclusive, like webp.rs `MAX_PIXELS`)
+    monkeypatch.setattr(utils, "_MAX_ANIMATION_FRAME_PIXELS", 64 * 1024 * 1024)
+    utils._write_preview_content(str(model), still, "image/png", "still.png", "")
+    assert out.exists()
+    assert utils._guard_animation_budget(8192, 8192, 1) is None, "exactly MAX_PIXELS stays legal"

@@ -15,11 +15,20 @@
     "native/**",
     "scripts/**"
   ],
-  // `less` is consumed by vite through `<style lang="less">` SFC blocks, which
-  // no import graph can see. `postcss-html` / `postcss-less` are loaded by
-  // stylelint at runtime through the `stylelint` key in package.json
-  // (`customSyntax`) for the same SFC style blocks - also invisible to the
-  // import graph.
+  // Binaries the package.json scripts invoke that no installed npm package
+  // provides — the Python toolchain, supplied by the OS / CI image / uv
+  // instead (see `ignoreBinaries` in fallow's schema: "binaries provided by
+  // the operating system, CI image, or tools outside node_modules"). Measured
+  // 2026-12-14 with fallow 3.54.0: dropping `ruff` makes `pnpm fallow:dead`
+  // report it as an unlisted binary in the four `py:*` scripts (a warning, so
+  // the exit code stays 0 — but the gate's output is meant to stay clean).
+  // The former `ignoreDependencies` key this comment used to describe
+  // (`less` / `postcss-html` / `postcss-less`, invisible to the import graph)
+  // is gone: the LESS SFC blocks were retired in favour of native CSS nesting,
+  // and the only survivor (`postcss-html`, loaded through package.json's
+  // `stylelint.customSyntax`) is not reported as an unused dependency by the
+  // current fallow — measured 2026-12-14: `pnpm fallow:dead` exits 0 with no
+  // dependency finding, so the key would be dead configuration.
   "ignoreBinaries": ["ruff", "uv", "python"],
   "rules": {
     "unused-files": "error",

@@ -624,6 +624,23 @@ def _resolve_local_preview(url: str) -> str | None:
 _WEBP_QUALITY = 80.0
 _WEBP_METHOD = 4
 
+#: Display duration (ms) of an animation frame whose source duration is 0.
+#:
+#: A zero frame delay means "as fast as possible", NOT "one millisecond". The
+#: WebP container spec leaves it to the implementation — "the interpretation of
+#: the Frame Duration of 0 (and often <= 10) is defined by the implementation.
+#: Many tools and browsers assign a minimum duration similar to GIF"
+#: (doc/webp-container-spec.txt, 'ANMF' Chunk / Frame Duration) — and the
+#: browser/GIF convention that convention names is 100 ms. Passing the 0
+#: through instead lands on the encoder's own 1 ms floor
+#: (`znn-codec/src/webp.rs`: `MIN_FRAME_DURATION_MS`, applied by
+#: `frame_duration_ms`), i.e. a ~1000 fps runaway.
+#:
+#: Both animation legs share this ONE value: the PIL-walked leg (GIF / APNG)
+#: already mapped a falsy duration to it, and the native leg (animated WebP)
+#: now maps it too — see `_encode_preview_webp_native`.
+_DEFAULT_FRAME_DURATION_MS = 100
+
 # ---------------------------------------------------------------------------
 # Animation budget for the frame-materialising legs of the preview encoder.
 #
@@ -638,6 +655,19 @@ _WEBP_METHOD = 4
 # amplification of the uncapped preview fetch — the pipeline's one unbounded
 # memory point). These caps mirror the native ones so both animation legs
 # share ONE budget policy; tests/test_webp.py pins the mirror mechanically.
+# The policy is applied TWICE on the PIL leg: once up front from the header
+# (canvas x frame count, so nothing is materialised at all for the common
+# homogeneous case) and once per frame during the walk — a multi-frame source
+# is not required to keep one canvas (a multi-page TIFF stores its own
+# ImageWidth/ImageLength per IFD), so the header estimate alone under-counts
+# every sibling larger than frame 0.
+#
+# The SINGLE-FRAME (still) leg is guarded by the same canvas ceiling: PIL's own
+# decompression-bomb check only ERRORS above 2 * MAX_IMAGE_PIXELS (179 Mpx),
+# four times this module's 64 Mpx codec ceiling, so without the pre-flight a
+# small single-frame source was fully materialised as RGBA and only then
+# refused by encode_still (measured: a 315 709 B / 100 Mpx PNG -> 1 572 MB peak
+# RSS from a 42 MB baseline). Same cap, same refusal, one guard function.
 # ---------------------------------------------------------------------------
 #: Per-frame canvas ceiling — the value of webp.rs `MAX_PIXELS` (64 Mpx).
 _MAX_ANIMATION_FRAME_PIXELS = 64 * 1024 * 1024
@@ -647,13 +677,26 @@ _MAX_ANIMATION_RGBA_BYTES = 1024 * 1024 * 1024
 
 
 def _guard_animation_budget(w: int, h: int, n_frames: int) -> None:
-    """Refuse an animation whose RGBA expansion exceeds the pipeline budget.
+    """Refuse an image whose RGBA expansion exceeds the pipeline budget.
 
-    Raises BEFORE the frame walk materialises anything; the caller wraps the
-    failure in the historical "Unsupported or corrupt preview image"
-    RuntimeError, so the tolerant download-completion path warns and skips
-    the preview while the editor path surfaces it — the same contract every
-    other undecodable input follows.
+    Raises BEFORE the frame walk (or the still image's `convert`) materialises
+    anything; the caller wraps the failure in the historical "Unsupported or
+    corrupt preview image" RuntimeError, so the tolerant download-completion
+    path warns and skips the preview while the editor path surfaces it — the
+    same contract every other undecodable input follows.
+
+    Called with the whole animation (header canvas x frame count), again per
+    frame (`n_frames=1`) inside the walk where `w`/`h` are that frame's own
+    geometry, and once for a SINGLE-FRAME (still) source before PIL converts it
+    — the ceiling is the codec's (`webp.rs MAX_PIXELS`), not an animation-only
+    rule, and the still leg is the one place a small body can still ask for a
+    gigabyte of RGBA. With a single frame the retained-total branch cannot fire
+    while the per-frame branch passed (64 Mpx x 4 B = 256 MB < 1 GiB), so every
+    `n_frames=1` call is exactly the canvas-ceiling check.
+
+    The name keeps its `_animation_` prefix because the constants it reads are
+    the animation budget mirrors; they are the shared RGBA-expansion budget of
+    the whole preview encoder.
     """
     pixels = int(w) * int(h)
     if pixels > _MAX_ANIMATION_FRAME_PIXELS:
@@ -685,7 +728,13 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
     so native keeps them intact); an animated GIF is walked by PIL (which does
     report GIF durations and applies disposal). Both legs are refused up front
     when their RGBA expansion exceeds the animation budget
-    ([_guard_animation_budget] — the mirror of the native canvas/memory caps).
+    ([_guard_animation_budget] — the mirror of the native canvas/memory caps),
+    and the PIL leg re-checks every frame it walks, because a multi-frame
+    source is not required to keep one canvas. Both legs also map a zero
+    source frame duration onto [_DEFAULT_FRAME_DURATION_MS] (the browser/GIF
+    convention — the encoder's own floor would be a 1 ms runaway). The still
+    leg is refused on the header canvas BEFORE PIL materialises it, for the
+    same reason the animation legs are.
     Raises on any failure — the caller wraps it in the historical
     "Unsupported or corrupt preview image" RuntimeError (the prebuilt
     distribution: the PIL re-encode fallback is gone with MM_NATIVE).
@@ -700,12 +749,24 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
             # with; durations are preserved from the source. The budget check
             # runs BEFORE any frame is materialised (PIL reports the canvas and
             # frame count from the header alone): the WebP leg would be caught
-            # by the native guards anyway, the PIL leg has no other cap.
+            # by the native guards anyway, the PIL leg has no other cap. It is a
+            # FIRST filter, not the whole policy — the PIL leg below re-checks
+            # each frame it walks, because only frame 0's canvas is knowable
+            # here (see the per-frame BUG FIX comment in that loop).
             _guard_animation_budget(image.size[0], image.size[1], n_frames)
             if is_webp:
                 # Animated WebP: decode natively so the per-frame durations
                 # survive (PIL leaves WebP frame durations unset).
                 frames, w, h, durations, loop, icc = mm.webp_decode_animation(content)
+                # BUG FIX (zero-duration frames, native leg): zenwebp reports the
+                # source ANMF Frame Duration verbatim, and a legal 0 ("as fast as
+                # possible") reached the muxer's 1 ms floor — the same runaway the
+                # PIL leg below already maps onto the 100 ms browser convention.
+                # A 0-duration animated WebP preview therefore played at ~1000 fps
+                # while the identical GIF preview played at 10 fps. Both legs now
+                # share ONE policy (_DEFAULT_FRAME_DURATION_MS); a NONZERO source
+                # duration is always preserved verbatim.
+                durations = [int(d) or _DEFAULT_FRAME_DURATION_MS for d in durations]
             else:
                 # Animated GIF (or other multi-frame non-WebP): PIL walks the
                 # frames, applying disposal, and reports each frame's duration.
@@ -714,7 +775,25 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
                 frames = []
                 durations = []
                 for frame in ImageSequence.Iterator(image):
-                    durations.append(int(frame.info.get("duration", 100) or 100))
+                    # BUG FIX (per-frame budget): the pre-flight check above can
+                    # only see frame 0's canvas, but a multi-frame source need
+                    # NOT keep one canvas — a multi-page TIFF carries its own
+                    # ImageWidth/ImageLength per IFD, so every larger sibling
+                    # slipped past the estimate (measured: a 4x4 first frame with
+                    # a 13000x13000 sibling passed the guard as (4, 4, 2) and
+                    # still materialised 169 Mpx = 676 MB of RGBA, peak RSS
+                    # 2,466 MB for a 507 MB input). PIL's own decompression-bomb
+                    # check only ERRORS above 2 * MAX_IMAGE_PIXELS (178,956,970
+                    # px = 179 Mpx) and merely WARNS above MAX_IMAGE_PIXELS
+                    # (89,478,485 px = 89.5 Mpx), so it is no substitute for the
+                    # 64 Mpx mirror of webp.rs `MAX_PIXELS`. `frame.size` comes
+                    # from the IFD, so the refusal still happens before a single
+                    # pixel of that frame is decoded. Homogeneous sources (GIF,
+                    # APNG — PIL composites both onto one canvas) are unaffected:
+                    # every frame already equals the pre-flight canvas.
+                    _guard_animation_budget(frame.size[0], frame.size[1], 1)
+                    raw_duration = int(frame.info.get("duration", _DEFAULT_FRAME_DURATION_MS))
+                    durations.append(raw_duration or _DEFAULT_FRAME_DURATION_MS)
                     frame_img = frame.convert("RGBA")
                     if frame_img.size != canvas:
                         frame_img = frame_img.resize(canvas)
@@ -738,6 +817,21 @@ def _encode_preview_webp_native(mm, content: bytes, preview_path: str) -> None:
             if is_webp:
                 rgba, w, h, icc = mm.webp_decode(content)
             else:
+                # BUG FIX (still-leg budget): the animation branch above refuses
+                # an over-ceiling canvas BEFORE materialising it, but the still
+                # branch had no equivalent — `convert("RGBA")` + `tobytes()`
+                # materialised the whole image and `encode_still`'s own canvas
+                # guard only fired afterwards. PIL's decompression-bomb check is
+                # no substitute: it WARNS above 89 478 485 px and only ERRORS
+                # above twice that, so a single-frame PNG of 10 000 x 10 000 px
+                # (measured: 315 709 B on disk, 100 Mpx) drove this process to a
+                # 1 572 MB peak RSS (from a 42 MB baseline) and was then refused
+                # anyway — a ~4850x amplification from a body the uncapped preview
+                # fetch happily accepts. `image.size` comes from the header, so
+                # the refusal now happens before a single pixel is decoded.
+                # n_frames=1 makes this exactly the canvas-ceiling branch (the
+                # retained-total branch cannot fire: 64 Mpx x 4 B = 256 MB < 1 GiB).
+                _guard_animation_budget(image.size[0], image.size[1], 1)
                 rgba_img = image.convert("RGBA")
                 w, h = rgba_img.size
                 rgba = rgba_img.tobytes()
@@ -1220,26 +1314,85 @@ def _version_tuple(version: str):
     return tuple(int(part) for part in parts[:4]) or (0,)
 
 
+def _aligned(left: tuple, right: tuple) -> tuple[tuple, tuple]:
+    """Zero-pad two release tuples to a common width so they compare elementwise
+    (`1.5` and `1.5.0` are the same release, and a shorter spec is a prefix)."""
+    width = max(len(left), len(right))
+    return left + (0,) * (width - len(left)), right + (0,) * (width - len(right))
+
+
+#: Operators in the order they must be probed: every two-character operator
+#: before its one-character prefix, or `>=1.5` would be read as `>  =1.5`.
+_SPEC_OPERATORS = (">=", "<=", "==", "!=", "~=", ">", "<")
+
+
 def _spec_satisfied(installed: str, spec: str) -> bool:
+    """One version specifier of a requirement, checked against an installed version.
+
+    The supported subset is what `requirements.txt` / `pyproject.toml` carry:
+    `>= <= == != ~= > <`, compared on the numeric release segments. Two of them
+    are prefix operators and are handled as such:
+
+    * `~=` is PEP 440's COMPATIBLE RELEASE: `>=X.Y[.Z]` AND
+      `==<every segment but the last>.*` — `~=1.4` allows 1.5 but not 2.0,
+      `~=2.2.0` allows 2.2.1 but not 2.3.0. It used to be implemented as a bare
+      `>=`, which accepts exactly the versions the operator exists to exclude:
+      an out-of-range distribution then counts as installed, so `pip_install`
+      never corrects it and the pin is nominal (the failure mode the
+      range-enforcement fix in `is_installed` exists to prevent).
+    * `==X.Y.*` / `!=X.Y.*` is a PREFIX match. It used to be compared as an
+      exact tuple, so a matching install looked "missing" and pip re-ran on
+      every ComfyUI startup — the regression `is_installed`'s BUG FIX note
+      records for the specifier-parsing half.
+
+    KNOWN LIMITATION, measured 2026-12-14 against `packaging` (the PEP 440
+    reference): a PRE-RELEASE / DEV suffix on the INSTALLED version is reduced
+    to its numeric segments, so `1.5.2rc1` orders above `1.5.2` instead of
+    below it. Ordering those correctly needs the full PEP 440 comparator;
+    `packaging` is not a guaranteed dependency of the user's ComfyUI Python
+    (this runs at startup, before any install), and the partial hand-rolled
+    alternative was measured to introduce NEW deviations. No requirement in
+    this repository carries a pre-release, and
+    `tests/test_distribution.py` pins both the operators above and this
+    limitation, so extending it later is a deliberate act.
+    """
     spec = spec.strip()
     if not spec:
         return True
-    for op in (">=", "<=", "==", "!=", "~=", ">", "<"):
-        if spec.startswith(op):
-            inst = _version_tuple(installed)
-            target = _version_tuple(spec[len(op) :])
-            width = max(len(inst), len(target))
-            inst = inst + (0,) * (width - len(inst))
-            target = target + (0,) * (width - len(target))
-            return {
-                ">=": inst >= target,
-                "<=": inst <= target,
-                "==": inst == target,
-                "!=": inst != target,
-                "~=": inst >= target,
-                ">": inst > target,
-                "<": inst < target,
-            }[op]
+    for op in _SPEC_OPERATORS:
+        if not spec.startswith(op):
+            continue
+        raw = spec[len(op) :].strip()
+        # `==X.Y.*` / `!=X.Y.*` — PEP 440 allows the wildcard on these two only.
+        wildcard = op in ("==", "!=") and raw.endswith("*")
+        if wildcard:
+            raw = raw[:-1].rstrip(".")
+        inst = _version_tuple(installed)
+        target = _version_tuple(raw)
+        if wildcard:
+            if not any(char.isdigit() for char in raw):
+                # `==*` matches every version, `!=*` none (PEP 440).
+                return op == "=="
+            return (inst[: len(target)] == target) if op == "==" else (inst[: len(target)] != target)
+        if op == "~=":
+            if len(target) < 2:
+                # `~=X` names no release prefix: PEP 440 rejects the specifier,
+                # so no installed version can satisfy it.
+                return False
+            inst_floor, spec_floor = _aligned(inst, target)
+            if not inst_floor >= spec_floor:
+                return False
+            prefix = target[:-1]
+            return inst[: len(prefix)] == prefix
+        inst, target = _aligned(inst, target)
+        return {
+            ">=": inst >= target,
+            "<=": inst <= target,
+            "==": inst == target,
+            "!=": inst != target,
+            ">": inst > target,
+            "<": inst < target,
+        }[op]
     return True
 
 

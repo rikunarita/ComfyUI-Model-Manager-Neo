@@ -22,7 +22,15 @@ with open(requirements_path, encoding="utf-8") as f:
     requirements = f.readlines()
 
 requirements = [x.strip() for x in requirements]
-requirements = [x for x in requirements if not x.startswith("#")]
+# A blank line must be dropped HERE, not handed to `is_installed`: an empty
+# entry has no distribution name, so `is_installed("")` answers False (the
+# honest answer — nothing named "" is installed) and the entry then reaches
+# `pip_install("")`, i.e. `pip install ""`, which exits non-zero and — with
+# `check=True` — aborts the whole extension import, so ComfyUI would not load
+# this node at all. requirements.txt carries no blank line today, which is the
+# only reason this never fired; inserting one to group the list is a natural
+# edit and `tests/test_distribution.py` pins the filter.
+requirements = [x for x in requirements if x and not x.startswith("#")]
 
 uninstalled_package = [p for p in requirements if not utils.is_installed(p)]
 

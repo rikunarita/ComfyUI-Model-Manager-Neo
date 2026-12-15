@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
-from harness import DTYPE_BITS, REPO_ROOT, import_ext, write_safetensors
+from harness import DTYPE_BITS, REPO_ROOT, import_ext, read_safetensors, write_safetensors
 
 UNNAMED = "(unnamed)"
 TREE_VERSION = 1
@@ -372,3 +375,163 @@ def test_tensor_tree_is_dropped_when_the_file_changes_mid_read(tmp_path, monkeyp
     assert header["tensorTree"] is None, "a mid-read change must drop the tree"
     assert len(header["tensors"]) == len(NESTED), "the tensor list is still served"
     assert header["metadata"] == {"format": "pt"}
+
+
+# ---------------------------------------------------------------------------
+# scripts/bench/front/cross_check.py — the CI leg's fixture builder
+# ---------------------------------------------------------------------------
+# The Rust<->TypeScript wire gate of native.yml's ubuntu integration cell is
+# `render-bench.mjs --cross-check`, which shells out to this helper: it writes a
+# real safetensors fixture and prints the Rust-folded tree for the JS encoder to
+# be compared against. `tests/test_native_workflow_contract.py` executes the
+# WORKFLOW STEP (with a fake node) and proves it fails closed on a silent skip;
+# what nothing executed was the helper itself — mutation-measured, 100 of its
+# 124 mutants survived, i.e. the entire `main()` (the dtype table, the fixture
+# write, the JSON contract, the CLI entry) was unobserved while both CI legs
+# stayed green.
+#
+# A broken helper degrades the gate in the worst available direction: a non-zero
+# exit or an unparsable stdout makes render-bench report `ran: false`, which is
+# a SKIP — and a skip is not a failure by design (local machines have no
+# binary). Only the workflow's own re-read of the report turns it red, so the
+# helper's happy path needs its own proof.
+CROSS_CHECK = REPO_ROOT / "scripts" / "bench" / "front" / "cross_check.py"
+
+
+# One tensor per dtype the helper's bits table knows, at 8 elements: enough for
+# the payload length to be a FUNCTION of the table (at 1..4 elements a +/-1 bit
+# error rounds to the same byte count and is unobservable — which is exactly why
+# render-bench's own tiny shapes cannot pin the table either). 8 elements also
+# satisfies the harness byte-boundary rule for the sub-byte dtypes (F4: 32 bits,
+# F6_*: 48 bits). A scalar and an edge-case name ride along for shape coverage,
+# and the BOOL scalar is a 1-byte payload — the only shape that makes the
+# `max(1, ...)` floor of `nbytes` observable (measured: `max(2, ...)` survived
+# every payload of 2 bytes or more).
+def _cross_check_names() -> list[list]:
+    names: list[list] = []
+    for index, dtype in enumerate(sorted(DTYPE_BITS)):
+        names.append([f"t{index:02d}.{dtype.lower()}.weight", dtype, [8]])
+    names.append(["scale", "F32", []])  # scalar -> 1 parameter
+    names.append(["quant.flag", "BOOL", []])  # 1 ELEMENT x 8 BITS -> exactly 1 byte
+    names.append(["a..b.w", "F32", [2]])  # empty level -> (unnamed)
+    names.append(["noDots", "F32", [3]])  # root leaf
+    return names
+
+
+def _cross_check(tmp_path, names: list[list], repo: Path = REPO_ROOT) -> subprocess.CompletedProcess:
+    names_path = tmp_path / "names.json"
+    names_path.write_text(json.dumps(names), encoding="utf-8")
+    return subprocess.run(
+        [
+            sys.executable,
+            str(CROSS_CHECK),
+            "--names",
+            str(names_path),
+            "--repo",
+            str(repo),
+            "--fixture",
+            str(tmp_path / "tree.safetensors"),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def test_the_cross_check_helper_folds_every_dtype_the_reference_does(tmp_path):
+    """The helper's output IS the wire document the JS encoder is judged on.
+
+    Asserted against `reference_tree` — the same independent Python fold the
+    native tests use — so a fixture that silently changed shape (a wrong dtype
+    width, a dropped tensor, a reordered name) cannot pass.
+    """
+    _require_native()
+    names = _cross_check_names()
+    proc = _cross_check(tmp_path, names)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    payload = json.loads(proc.stdout)
+    # render-bench consumes exactly `tree` (and `skipped`); `tensors` /
+    # `apiVersion` are the helper's own report keys.
+    assert set(payload) == {"tree", "tensors", "apiVersion"}, payload.keys()
+    assert payload["tensors"] == len(names)
+    assert payload["tree"] == reference_tree([{"name": name, "shape": shape} for name, _dtype, shape in names])
+
+
+def test_the_cross_check_helper_writes_a_real_container(tmp_path):
+    """The fixture is a canonical safetensors file, not a stub.
+
+    `tests/harness.py::write_safetensors` asserts the payload length against ITS
+    OWN dtype table, so this is the second half of the pin above: the helper's
+    table and the harness' must agree bit for bit or the write refuses.
+    """
+    _require_native()
+    names = _cross_check_names()
+    proc = _cross_check(tmp_path, names)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    header, tensors = read_safetensors(tmp_path / "tree.safetensors")
+    assert header["__metadata__"] == {"format": "pt"}
+    assert list(tensors) == [name for name, _dtype, _shape in names]
+    for name, dtype, shape in names:
+        assert tensors[name][0] == dtype, name
+        assert tensors[name][1] == list(shape), name
+
+
+def test_the_cross_check_helper_skips_instead_of_failing_without_a_binary(tmp_path):
+    """The documented degrade contract: `{"skipped": reason}` and exit 0.
+
+    render-bench treats a non-zero exit as "python3 failed" and unparsable
+    output as a skip too, but the helper's own contract is the JSON skip — and
+    the workflow leg then turns that skip RED. Pinning the shape keeps a future
+    edit from turning the local no-binary case into a crash.
+    """
+    empty = tmp_path / "repo"
+    (empty / "native" / "bin").mkdir(parents=True)
+    proc = _cross_check(tmp_path, [["a", "F32", [8]]], repo=empty)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    payload = json.loads(proc.stdout)
+    assert set(payload) == {"skipped"}
+    assert payload["skipped"]
+
+
+@pytest.mark.parametrize(
+    ("module_body", "reason"),
+    [
+        ("raise RuntimeError('broken build')\n", "mm_core import failed"),
+        ("def api_version():\n    return 6\n", "has no tensor tree"),
+        (
+            "def api_version():\n    return 6\n\n\ndef safetensors_tensor_tree(path):\n    return '{}'\n",
+            "tests/harness unavailable",
+        ),
+    ],
+    ids=["import-fails", "no-tensor-tree", "no-harness"],
+)
+def test_the_cross_check_helper_reports_every_skip_reason_as_json(tmp_path, module_body, reason):
+    """The skip contract is JSON + exit 0 for EVERY unusable-core branch.
+
+    The no-binary branch is pinned above; these three need a bin directory that
+    exists and is non-empty (so the first guard passes) but yields a core that
+    cannot serve a tree. Measured: blanking the `"skipped"` key of any of them
+    survived the whole suite — and render-bench reads exactly that key
+    (`if (rust.skipped) return {ran: false, ...}`), so a blank key turns a
+    documented SKIP into `rustJsTreeIdentical: false`, i.e. a red CI leg for a
+    machine that simply has no usable binary.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mmneo_cross_check_tag", CROSS_CHECK)
+    assert spec and spec.loader
+    helper = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("mmneo_cross_check_tag", helper)
+    spec.loader.exec_module(helper)
+    tag = helper._platform_tag()
+    if tag is None:
+        pytest.skip("this platform has no prebuilt tag to place a stub core under")
+
+    repo = tmp_path / "repo"
+    (repo / "native" / "bin" / tag).mkdir(parents=True)
+    (repo / "native" / "bin" / tag / "mm_core.py").write_text(module_body, encoding="utf-8")
+    proc = _cross_check(tmp_path, [["a", "F32", [8]]], repo=repo)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    payload = json.loads(proc.stdout)
+    assert set(payload) == {"skipped"}, payload
+    assert reason in payload["skipped"], payload

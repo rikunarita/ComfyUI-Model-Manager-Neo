@@ -993,16 +993,18 @@ types on top.
 platform artifacts (five abi3 + five abi3t) and enforces the size budget; it
 smoke-fuzzes all seven targets, imports the abi3 artifact under CPython 3.12
 and 3.14 and the abi3t artifact under both 3.15 builds (GIL and
-free-threaded) on x86_64 and Windows ARM64, runs the full pytest suite —
-including free-threaded 3.15t cells — and cross-validates against the official
-`zipnn` on Linux, Windows and macOS.
+free-threaded) on x86_64 and Windows ARM64, runs the full pytest suite on
+Linux, Windows and macOS (the free-threaded 3.15t cells included), and
+cross-validates against the official `zipnn` in the ubuntu cell.
 
 **Security gates** run alongside all of the above in the `Security` workflow:
 **CodeQL** (default setup, extended query suite — TypeScript/Vue, Python,
 Rust and the Actions configuration itself), **OSV-Scanner** (all four
 dependency surfaces; pull requests are gated on newly introduced
-vulnerabilities), **Gitleaks** (full-history secret sweeps beside GitHub's
-own push protection) and **zizmor** (workflow hardening), with every
+vulnerabilities), a **withdrawn-crate gate** (both committed `Cargo.lock`
+files against the crates.io sparse index — a yank is not an advisory, so
+OSV-Scanner cannot see it), **Gitleaks** (full-history secret sweeps beside
+GitHub's own push protection) and **zizmor** (workflow hardening), with every
 accepted finding recorded with its reason — see
 [`SECURITY.md`](SECURITY.md).
 

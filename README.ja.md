@@ -965,13 +965,16 @@ CI は ERROR レベルの指摘で失敗します。
 プラットフォーム成果物（abi3 ×5 + abi3t ×5）をビルドし、サイズ予算を強制し、
 7 本の fuzz ターゲットをスモークし、abi3 成果物を CPython 3.12 と 3.14 で・
 abi3t 成果物を 3.15 の GIL/フリースレッド両 build で（x86_64 と Windows ARM64 の
-両方で）import 疎通し、pytest スイート全体（フリースレッド 3.15t セルを含む）と
-公式 `zipnn` クロス検証を Linux・Windows・macOS で実行します。
+両方で）import 疎通し、Linux・Windows・macOS で pytest スイート全体
+（フリースレッド 3.15t セルを含む）を実行し、公式 `zipnn` クロス検証を
+ubuntu セルで実行します。
 
 **セキュリティゲート**は上記すべてと並んで `Security` ワークフローが
 担当します: **CodeQL**（default setup・extended クエリスイート —
 TypeScript/Vue・Python・Rust、そして GitHub Actions ワークフロー自体）、**OSV-Scanner**
-（4 つの依存面すべて。PR は新規混入の脆弱性でゲート）、**Gitleaks**
+（4 つの依存面すべて。PR は新規混入の脆弱性でゲート）、**撤回クレートゲート**
+（2 本のコミット済み `Cargo.lock` を crates.io sparse index と照合 — yank は
+advisory ではないため OSV-Scanner では見えません）、**Gitleaks**
 （GitHub 自身の push protection と並走する全履歴シークレット走査）、
 **zizmor**（ワークフローのハードニング検査）。accept した検出はすべて理由付きで
 記録されています — 詳細は [`SECURITY.md`](SECURITY.md)。

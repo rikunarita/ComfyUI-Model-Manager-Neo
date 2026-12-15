@@ -34,6 +34,46 @@ const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 /// RGBA bytes per pixel (the only layout this module crosses the boundary in).
 const BPP: usize = 4;
 
+/// Longest display time one animation frame can express.
+///
+/// The WebP `ANMF` chunk stores `Duration` as **24 bits** (1 ms units), so
+/// `0x00FF_FFFF` ms is the ceiling. zenwebp enforces it by *rejecting* the
+/// frame outright (`mux::assemble::push_frame` ->
+/// `MuxError::FrameDurationTooLarge`), and one rejected frame fails the whole
+/// `AnimationEncoder` — i.e. the entire preview is lost and `py/utils.py`
+/// reports it as "Unsupported or corrupt preview image".
+///
+/// That is reachable with perfectly legal input: an APNG `fcTL` delay is
+/// `delay_num / delay_den * 1000` with **two u16 fields**, so Pillow 13 reports
+/// up to `65535 / 1 * 1000 = 65,535,000 ms` (measured: an APNG written with a
+/// 16,778,000 ms per-frame delay — `delay_num=16778, delay_den=1` — already
+/// failed the encode). Clamping onto the largest expressible value is the same
+/// honest mapping [`encode_animation`] applies to `loop_count` (an APNG
+/// `num_plays` above the WebP `ANIM` chunk's u16 is clamped to 65535 rather
+/// than losing the preview): the preview survives, and an already-in-range
+/// duration passes through bit-for-bit, so no input that works today changes.
+const MAX_FRAME_DURATION_MS: u32 = 0x00FF_FFFF;
+
+/// Presentational floor of one frame: a 0 ms duration would be a ~1000 fps
+/// runaway, so the encoder's own floor is 1 ms.
+///
+/// `py/utils.py` maps a zero source duration onto its documented 100 ms
+/// browser convention before calling in (`_DEFAULT_FRAME_DURATION_MS`); this
+/// floor is the last line of defence for any other caller.
+const MIN_FRAME_DURATION_MS: u32 = 1;
+
+/// Duration used when the caller supplied fewer entries than there are frames.
+const DEFAULT_FRAME_DURATION_MS: u32 = 100;
+
+/// Map one requested frame duration onto the WebP container's domain.
+///
+/// See [`MAX_FRAME_DURATION_MS`] — this is the single place the 24-bit `ANMF`
+/// ceiling is applied, so both the cumulative timestamp walk and `finalize`'s
+/// last-frame duration obey it.
+fn frame_duration_ms(requested: u32) -> u32 {
+    requested.clamp(MIN_FRAME_DURATION_MS, MAX_FRAME_DURATION_MS)
+}
+
 /// Encoder knobs. The defaults mirror PIL's `Image.save(..., "WEBP")` closely
 /// enough that the pre/post-preview WebP preview sizes land in the same band (the pytest
 /// parity gate is "same dimensions, decodable, size within a tolerance", not
@@ -297,6 +337,17 @@ pub fn encode_still(
 /// presented by cumulative timestamp; zenwebp derives each frame's duration
 /// from the gap to the next (and `finalize` sets the last one).
 ///
+/// Every duration is mapped through [`frame_duration_ms`] first, so the 24-bit
+/// `ANMF` ceiling can never fail the assembly (see [`MAX_FRAME_DURATION_MS`]).
+///
+/// KNOWN LIMITATION, measured: the cumulative timestamp is a `u32` of
+/// milliseconds, so an animation whose TOTAL presentation time exceeds
+/// 4,294,967,295 ms (49.7 days) saturates and every frame past that point is
+/// stored with a 0 ms duration. No container encoding exists for a longer
+/// animation in u32 ms, so this degrades gracefully (the preview still plays
+/// and still holds every frame) instead of failing. Reaching it needs e.g. 300
+/// frames of 16,777,000 ms each — measured 42 trailing 0 ms frames.
+///
 /// # Errors
 /// [`WebpError::NoFrames`] on an empty frame list, [`WebpError::Canvas`] /
 /// [`WebpError::BufferMismatch`] on a bad geometry, [`WebpError::Encode`] if
@@ -343,14 +394,20 @@ pub fn encode_animation(
             .add_frame(frame, PixelLayout::Rgba8, timestamp_ms, &enc_config)
             .map_err(|e| WebpError::Encode(e.to_string()))?;
         // Presentation time of the NEXT frame = this frame's duration away.
-        let duration = durations_ms.get(index).copied().unwrap_or(100).max(1);
+        let duration = frame_duration_ms(
+            durations_ms
+                .get(index)
+                .copied()
+                .unwrap_or(DEFAULT_FRAME_DURATION_MS),
+        );
         timestamp_ms = timestamp_ms.saturating_add(duration);
     }
-    let last_duration = durations_ms
-        .get(frames.len() - 1)
-        .copied()
-        .unwrap_or(100)
-        .max(1);
+    let last_duration = frame_duration_ms(
+        durations_ms
+            .get(frames.len() - 1)
+            .copied()
+            .unwrap_or(DEFAULT_FRAME_DURATION_MS),
+    );
     encoder
         .finalize(last_duration)
         .map_err(|e| WebpError::Encode(e.to_string()))
@@ -437,6 +494,71 @@ mod tests {
         assert!(matches!(
             encode_still(&[], 16384, 16384, &[], &opts).unwrap_err(),
             WebpError::Canvas(_)
+        ));
+    }
+
+    #[test]
+    fn canvas_guards_are_exclusive_at_both_ceilings() {
+        // `guard_canvas` is the module's ONE soundness boundary ("every entry
+        // point guards the canvas dimensions and the pixel count BEFORE
+        // allocating"), so BOTH ceilings are pinned from BOTH sides — an
+        // off-by-one (`>` -> `>=`) would silently reject a legitimate canvas,
+        // and the reverse would let a 256 MB allocation through on hostile
+        // header bytes. Nothing else in the suite touches the exact boundary:
+        // the Python mirror test pins only the MAX_PIXELS *value*.
+        // dimension ceiling: 16384 is the WebP format max and inclusive
+        assert!(
+            guard_canvas(MAX_DIMENSION, 1).is_ok(),
+            "{MAX_DIMENSION} wide is legal"
+        );
+        assert!(
+            guard_canvas(1, MAX_DIMENSION).is_ok(),
+            "{MAX_DIMENSION} tall is legal"
+        );
+        assert!(
+            matches!(
+                guard_canvas(MAX_DIMENSION + 1, 1),
+                Err(WebpError::Canvas(_))
+            ),
+            "one pixel past the dimension ceiling is refused"
+        );
+        assert!(matches!(guard_canvas(0, 1), Err(WebpError::Canvas(_))));
+        assert!(matches!(guard_canvas(1, 0), Err(WebpError::Canvas(_))));
+        // ...and the dimension ceiling VALUE is the WebP format maximum, pinned
+        // LITERALLY: measured, `MAX_DIMENSION` 16384 -> 16383 survived the suite
+        // because every assertion above spells the constant symbolically, so a
+        // narrowed ceiling would silently reject legitimate 16384-wide previews.
+        assert!(
+            guard_canvas(16384, 1).is_ok(),
+            "16384 is the WebP format max"
+        );
+        assert!(
+            guard_canvas(1, 16384).is_ok(),
+            "and it applies to both axes"
+        );
+        assert!(
+            matches!(guard_canvas(16385, 1), Err(WebpError::Canvas(_))),
+            "one pixel past the format max is refused"
+        );
+        // pixel ceiling: 8192 x 8192 is EXACTLY MAX_PIXELS and stays legal
+        assert!(
+            guard_canvas(8192, 8192).is_ok(),
+            "a canvas of exactly MAX_PIXELS is legal (exclusive ceiling)"
+        );
+        assert_eq!(
+            8192_u64 * 8192,
+            MAX_PIXELS,
+            "the fixture must sit on the ceiling"
+        );
+        assert!(
+            matches!(guard_canvas(8193, 8192), Err(WebpError::Canvas(_))),
+            "one pixel past MAX_PIXELS is refused"
+        );
+        // rgba_len agrees with the guard and is checked, not wrapping
+        assert_eq!(rgba_len(8192, 8192).unwrap(), MAX_PIXELS as usize * BPP);
+        assert!(matches!(
+            rgba_len(u32::MAX, u32::MAX),
+            Err(WebpError::Canvas(_))
         ));
     }
 
@@ -535,5 +657,386 @@ mod tests {
         let opts = WebpEncodeOpts::default();
         let webp = encode_still(&solid(6, 6, [1, 2, 3, 255]), 6, 6, &[], &opts).expect("encode");
         assert!(decode_animation(&webp).is_err());
+    }
+
+    #[test]
+    fn animation_durations_floor_zero_and_default_missing_entries() {
+        // Two duration rules of the muxer loop, both reachable from the Python
+        // preview pipeline and neither pinned before:
+        //
+        // * `frame_duration_ms`' floor — a 0 duration becomes 1 ms. `py/utils.py`
+        //   maps a zero source duration onto its own 100 ms convention BEFORE
+        //   calling in (a 1 ms frame is a ~1000 fps runaway), so this floor is
+        //   the LAST resort for a caller that did not; `tests/test_webp.py` pins
+        //   both halves of that junction.
+        // * `unwrap_or(DEFAULT_FRAME_DURATION_MS)` — a SHORT durations list
+        //   (fewer entries than frames) defaults the missing ones to 100 ms
+        //   instead of silently making every remaining frame a 0/1 ms flash.
+        //   `webp_encode_animation` documents exactly this ("a missing entry
+        //   defaults to 100 ms").
+        let opts = WebpEncodeOpts::default();
+        let frames = vec![
+            solid(10, 8, [255, 0, 0, 255]),
+            solid(10, 8, [0, 255, 0, 255]),
+            solid(10, 8, [0, 0, 255, 255]),
+        ];
+
+        let zero = encode_animation(&frames, 10, 8, &[0, 0, 0], 0, &[], &opts).expect("encode");
+        assert_eq!(
+            durations_of(&zero),
+            vec![1, 1, 1],
+            "a 0 duration floors at 1 ms"
+        );
+
+        let mixed = encode_animation(&frames, 10, 8, &[0, 7, 250], 0, &[], &opts).expect("encode");
+        assert_eq!(
+            durations_of(&mixed),
+            vec![1, 7, 250],
+            "only the zero is floored"
+        );
+
+        let short = encode_animation(&frames, 10, 8, &[120], 0, &[], &opts).expect("encode");
+        assert_eq!(
+            durations_of(&short),
+            vec![120, 100, 100],
+            "a missing entry defaults to the documented 100 ms"
+        );
+
+        let empty = encode_animation(&frames, 10, 8, &[], 0, &[], &opts).expect("encode");
+        assert_eq!(durations_of(&empty), vec![100, 100, 100]);
+    }
+
+    #[test]
+    fn encode_animation_clamps_a_duration_beyond_the_24_bit_anmf_field() {
+        // THE BUG: the WebP ANMF `Duration` field is 24 bits and zenwebp
+        // REJECTS a larger value (`MuxError::FrameDurationTooLarge`), so ONE
+        // inexpressible frame failed the whole assembly. py/utils.py turned that
+        // into "Unsupported or corrupt preview image" and the preview was lost.
+        //
+        // Legal input reaches it: an APNG fcTL delay is `delay_num / delay_den
+        // * 1000` over two u16 fields, so Pillow reports up to 65,535,000 ms.
+        // Measured before the fix, through the production preview path:
+        //   16,778,000 ms -> RuntimeError: webp encode failed: Frame duration
+        //       16778000 ms exceeds the 24-bit ANMF field (max 16777215)
+        //   65,535,000 ms -> same failure
+        // The same failure class the loop_count clamp on the Python side exists
+        // for; 0xFFFFFF is the longest frame a WebP can express, so clamping is
+        // the honest mapping (the sibling test below proves an in-range
+        // duration is untouched, i.e. no input that worked before changes).
+        let opts = WebpEncodeOpts::default();
+        let frames = vec![
+            solid(10, 8, [255, 0, 0, 255]),
+            solid(10, 8, [0, 255, 0, 255]),
+            solid(10, 8, [0, 0, 255, 255]),
+        ];
+
+        // A middle frame too long: the derived gap must clamp, not fail.
+        let middle = encode_animation(&frames, 10, 8, &[100, 65_535_000, 100], 0, &[], &opts)
+            .expect("an inexpressible duration must clamp, not lose the preview");
+        assert_eq!(
+            durations_of(&middle),
+            vec![100, MAX_FRAME_DURATION_MS, 100],
+            "the over-long frame clamps onto the ANMF ceiling"
+        );
+
+        // THE LAST FRAME goes through `finalize`, a separate call site of the
+        // same ceiling — pinning only the loop above would leave it open.
+        let last = encode_animation(&frames, 10, 8, &[100, 100, 65_535_000], 0, &[], &opts)
+            .expect("finalize must clamp too");
+        assert_eq!(
+            durations_of(&last),
+            vec![100, 100, MAX_FRAME_DURATION_MS],
+            "the final frame's duration clamps on the finalize path"
+        );
+
+        // u32::MAX — the widest the PyO3 boundary can hand us.
+        let widest = encode_animation(&frames, 10, 8, &[u32::MAX; 3], 0, &[], &opts)
+            .expect("u32::MAX must clamp, not fail");
+        assert_eq!(
+            durations_of(&widest),
+            vec![MAX_FRAME_DURATION_MS; 3],
+            "every frame clamps onto the ceiling"
+        );
+
+        // NO FALSE FIX: the exact ceiling and everything below it are stored
+        // verbatim, so no animation that encoded before this clamp changes.
+        let exact = encode_animation(&frames, 10, 8, &[0xFFFFFF, 0xFFFFFE, 1], 0, &[], &opts)
+            .expect("encode");
+        assert_eq!(
+            durations_of(&exact),
+            vec![0xFFFFFF, 0xFFFFFE, 1],
+            "an expressible duration passes through bit-for-bit"
+        );
+    }
+
+    /// Solid RGB (3 B/px) pixels — the input shape of [`mux_rgb_animation`].
+    fn solid_rgb(w: u32, h: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+        let mut v = Vec::with_capacity((w * h * 3) as usize);
+        for _ in 0..w * h {
+            v.extend_from_slice(&[r, g, b]);
+        }
+        v
+    }
+
+    /// Mux an **opaque** animation straight from RGB (3 B/px) frames.
+    ///
+    /// `encode_animation` always hands zenwebp `PixelLayout::Rgba8` and the
+    /// muxer keeps the alpha flag set, so its output decodes back as RGBA and
+    /// the RGB→RGBA normalisation leg of [`decode_animation`] is never reached.
+    /// `PixelLayout::Rgb8` produces what a real hub preview looks like (an
+    /// opaque animated WebP encoded by libwebp/PIL): the container carries no
+    /// alpha, `AnimationInfo::has_alpha` is false and `AnimFrame::data` is
+    /// 3 bytes per pixel.
+    fn mux_rgb_animation(frames: &[Vec<u8>], w: u32, h: u32, durations_ms: &[u32]) -> Vec<u8> {
+        let config = zenwebp::mux::AnimationConfig {
+            loop_count: LoopCount::from(0u16),
+            ..zenwebp::mux::AnimationConfig::default()
+        };
+        let mut encoder = zenwebp::mux::AnimationEncoder::new(w, h, config).expect("anim encoder");
+        let enc = encoder_config(&WebpEncodeOpts::default());
+        let mut timestamp_ms = 0u32;
+        for (index, frame) in frames.iter().enumerate() {
+            encoder
+                .add_frame(frame, PixelLayout::Rgb8, timestamp_ms, &enc)
+                .expect("add_frame");
+            timestamp_ms =
+                timestamp_ms.saturating_add(durations_ms.get(index).copied().unwrap_or(100));
+        }
+        encoder
+            .finalize(*durations_ms.last().unwrap_or(&100))
+            .expect("finalize")
+    }
+
+    #[test]
+    fn decode_animation_normalises_an_opaque_webp_to_rgba() {
+        // The RGB→RGBA leg is the shape a REAL hub preview arrives in (an
+        // opaque animated WebP carries no alpha, so zenwebp composites to
+        // 3 B/px), yet every other animation fixture here is muxed from RGBA
+        // and therefore decodes as RGBA. Measured: the whole suite stayed green
+        // with that leg deleted outright, with the channels swapped
+        // (R↔B, G↔B) and with the synthesised alpha written as 0 — all four
+        // reach the user as a wrongly coloured or invisible model preview.
+        let frames = vec![
+            solid_rgb(6, 5, [200, 30, 40]),
+            solid_rgb(6, 5, [10, 210, 20]),
+            solid_rgb(6, 5, [20, 30, 220]),
+        ];
+        let webp = mux_rgb_animation(&frames, 6, 5, &[100, 150, 250]);
+
+        // Precondition: the fixture really is the opaque shape and zenwebp
+        // really does hand back 3 B/px for it — otherwise this test silently
+        // degenerates into the RGBA leg the other tests already cover.
+        let mut decoder = zenwebp::mux::AnimationDecoder::new(&webp).expect("anim decoder");
+        assert!(!decoder.info().has_alpha, "the fixture must carry no alpha");
+        let raw = decoder.decode_all().expect("decode_all");
+        assert_eq!(
+            raw.iter().map(|f| f.data.len()).collect::<Vec<_>>(),
+            vec![(6 * 5 * 3) as usize; 3],
+            "zenwebp composites an opaque animation to RGB (3 B/px)"
+        );
+        // The source colour survived the lossy round trip closely enough that
+        // the expectation built below is about the MAPPING, not about black.
+        assert!(
+            (raw[0].data[..3][0] as i32 - 200).abs() < 16
+                && (raw[0].data[..3][1] as i32 - 30).abs() < 16
+                && (raw[0].data[..3][2] as i32 - 40).abs() < 16,
+            "frame 0 must still look like the source colour, got {:?}",
+            &raw[0].data[..3]
+        );
+
+        let anim = decode_animation(&webp).expect("decode_animation");
+        assert_eq!((anim.width, anim.height), (6, 5));
+        assert_eq!(anim.frames.len(), 3);
+        assert_eq!(anim.durations_ms, vec![100, 150, 250]);
+        for (index, frame) in anim.frames.iter().enumerate() {
+            assert_eq!(
+                frame.len(),
+                (6 * 5 * 4) as usize,
+                "frame {index} must be normalised to RGBA before it crosses the Python boundary"
+            );
+            // Byte-exact expectation built from zenwebp's OWN rgb output: pins
+            // the channel order and the synthesised alpha without depending on
+            // what the lossy encoder did to the source colour.
+            let expected: Vec<u8> = raw[index]
+                .data
+                .chunks_exact(3)
+                .flat_map(|px| [px[0], px[1], px[2], 255u8])
+                .collect();
+            assert_eq!(*frame, expected, "frame {index} RGB->RGBA mapping");
+        }
+    }
+
+    #[test]
+    fn decode_animation_reports_an_infinite_loop_as_zero() {
+        // `LoopCount::Forever => 0` is the whole decode-side loop contract:
+        // WebP's ANIM Loop Count 0 means "forever", and so does the u16 this
+        // module returns (and PIL's `info["loop"]`), so `py/utils.py` can pass
+        // the value straight back into `webp_encode_animation`. Measured:
+        // mapping Forever to 1 survived the suite — the round-trip tests encode
+        // loop 0 but only ever read a loop back from a `Times(7)` file. A
+        // non-zero answer here re-muxes an infinitely looping preview as a
+        // play-once one.
+        let forever = mux_rgb_animation(
+            &[solid_rgb(4, 4, [1, 2, 3]), solid_rgb(4, 4, [4, 5, 6])],
+            4,
+            4,
+            &[100, 100],
+        );
+        let decoder = zenwebp::mux::AnimationDecoder::new(&forever).expect("anim decoder");
+        assert_eq!(
+            decoder.info().loop_count,
+            LoopCount::Forever,
+            "fixture precondition"
+        );
+        assert_eq!(decode_animation(&forever).expect("decode").loop_count, 0);
+
+        // ...and a finite count still comes back verbatim (the mirror half).
+        let opts = WebpEncodeOpts::default();
+        let frames = vec![solid(4, 4, [1, 2, 3, 255]), solid(4, 4, [4, 5, 6, 255])];
+        let finite = encode_animation(&frames, 4, 4, &[100, 100], 5, &[], &opts).expect("encode");
+        assert_eq!(decode_animation(&finite).expect("decode").loop_count, 5);
+    }
+
+    #[test]
+    fn decode_still_refuses_an_overstated_vp8x_canvas_before_decoding() {
+        // The header probe is the still leg's ONLY pre-allocation guard: it runs
+        // on `ImageInfo::from_webp` BEFORE `decode_rgba`, which is where a canvas
+        // claim would otherwise be paid for. Measured: deleting it survived the
+        // suite, because every other fixture's header agrees with its bitstream
+        // and the probe then looks redundant. A file whose VP8X canvas
+        // disagrees with its bitstream is exactly the hostile shape the module
+        // doc promises to refuse, so the refusal — not a decode — is pinned.
+        let webp = encode_still(
+            &solid(8, 8, [10, 20, 30, 255]),
+            8,
+            8,
+            b"fake-icc",
+            &WebpEncodeOpts::default(),
+        )
+        .expect("encode");
+        let idx = webp
+            .windows(4)
+            .position(|w| w == b"VP8X")
+            .expect("the ICC profile makes the muxer emit VP8X");
+        let mut patched = webp.clone();
+        // VP8X payload: flags(1) + reserved(3), then canvas width-1 and
+        // height-1 as 3-byte LE integers. 9000x9000 = 81 Mpx sits ABOVE this
+        // module's 64 Mpx ceiling and still BELOW zenwebp's own 100 Mpx
+        // `Limits::max_total_pixels`, so the refusal is ours, not the codec's.
+        patched[idx + 12..idx + 15].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+        patched[idx + 15..idx + 18].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+
+        let info = ImageInfo::from_webp(&patched).expect("the patched header is still readable");
+        assert_eq!(
+            (info.width, info.height),
+            (9000, 9000),
+            "fixture precondition"
+        );
+        let claimed = u64::from(info.width) * u64::from(info.height);
+        assert!(
+            claimed > MAX_PIXELS,
+            "the fixture must sit above the ceiling it trips ({claimed} px)"
+        );
+
+        match decode_still(&patched) {
+            Err(WebpError::Canvas(_)) => {}
+            other => panic!("an overstated VP8X canvas must be refused as Canvas, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn animation_canvas_guard_rejects_empty_and_oversized() {
+        // `canvas_guards_reject_empty_and_oversized` pins the same guard on the
+        // STILL encoder. Measured: deleting `encode_animation`'s `guard_canvas`
+        // call survived the whole Rust suite, so the animation entry point was
+        // the one place the module doc's "every entry point guards the canvas
+        // dimensions and the pixel count BEFORE allocating" promise was
+        // unpinned — and the animation leg is the one that multiplies the
+        // canvas by a frame count.
+        //
+        // The frame list is deliberately EMPTY: with the guard in place the
+        // canvas is refused before the buffer length is ever looked at, so the
+        // test separates `Canvas` from `BufferMismatch` without allocating the
+        // 256 MB a real over-ceiling frame would need. Drop the guard and every
+        // case below turns into `BufferMismatch` — or `Encode`, for the zero
+        // canvas, from zenwebp's own dimension check — instead of `Canvas`.
+        let opts = WebpEncodeOpts::default();
+        for (w, h) in [
+            (0, 1),
+            (1, 0),
+            (MAX_DIMENSION + 1, 1),
+            (1, MAX_DIMENSION + 1),
+            (8193, 8192),
+            (MAX_DIMENSION, MAX_DIMENSION),
+        ] {
+            let err = encode_animation(&[Vec::new()], w, h, &[100], 0, &[], &opts).unwrap_err();
+            assert!(matches!(err, WebpError::Canvas(_)), "{w}x{h} -> {err}");
+        }
+    }
+
+    #[test]
+    fn decode_animation_refuses_an_overstated_vp8x_canvas_before_decoding() {
+        // Mirror of `decode_still_refuses_an_overstated_vp8x_canvas_before_decoding`
+        // for the animation leg. Measured: deleting BOTH canvas guards of
+        // `decode_animation` — the header probe on `ImageInfo::from_webp` and
+        // the one on `AnimationDecoder::info()`'s canvas — survived the whole
+        // Rust suite, because every other animation fixture's header agrees
+        // with its bitstream and each guard then looks redundant in isolation.
+        // The pair is what the module doc promises, and without it a hostile
+        // VP8X canvas is paid for: `decode_all` materialises every frame at the
+        // CLAIMED geometry, up to zenwebp's own 1 GiB retained-memory budget.
+        let webp = encode_animation(
+            &[
+                solid(8, 8, [10, 20, 30, 255]),
+                solid(8, 8, [30, 20, 10, 255]),
+            ],
+            8,
+            8,
+            &[100, 100],
+            0,
+            b"fake-icc",
+            &WebpEncodeOpts::default(),
+        )
+        .expect("encode anim");
+        let idx = webp
+            .windows(4)
+            .position(|w| w == b"VP8X")
+            .expect("an animation carries a VP8X chunk (ANIM requires it)");
+        let mut patched = webp.clone();
+        // VP8X payload: flags(1) + reserved(3), then canvas width-1 and
+        // height-1 as 3-byte LE integers. 9000x9000 = 81 Mpx sits ABOVE this
+        // module's 64 Mpx ceiling and still BELOW zenwebp's own 100 Mpx
+        // `Limits::max_total_pixels`, so the refusal is ours, not the codec's.
+        patched[idx + 12..idx + 15].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+        patched[idx + 15..idx + 18].copy_from_slice(&(9000u32 - 1).to_le_bytes()[..3]);
+
+        let info = ImageInfo::from_webp(&patched).expect("the patched header is still readable");
+        assert_eq!(
+            (info.width, info.height),
+            (9000, 9000),
+            "fixture precondition"
+        );
+        let claimed = u64::from(info.width) * u64::from(info.height);
+        assert!(
+            claimed > MAX_PIXELS,
+            "the fixture must sit above the ceiling it trips ({claimed} px)"
+        );
+
+        match decode_animation(&patched) {
+            Err(WebpError::Canvas(_)) => {}
+            other => panic!("an overstated VP8X canvas must be refused as Canvas, got {other:?}"),
+        }
+    }
+
+    /// The per-frame display durations (ms) of an encoded animation, read back
+    /// through zenwebp's own animation decoder.
+    fn durations_of(webp: &[u8]) -> Vec<u32> {
+        let mut decoder = zenwebp::mux::AnimationDecoder::new(webp).expect("anim decoder");
+        decoder
+            .decode_all()
+            .expect("decode_all")
+            .iter()
+            .map(|frame| frame.duration_ms)
+            .collect()
     }
 }

@@ -98,11 +98,18 @@ def _bash_executable() -> str:
 # `C:\…` path is not portable through sh), so no `python3` lookup ambiguity
 # and no dependency on the host's tooling beyond coreutils.
 # ---------------------------------------------------------------------------
+# `cwd` is part of the record: both recipes are LOCATION-DEPENDENT. `cargo
+# zigbuild` writes into `target/<triple>/release/` relative to the workspace, and
+# maturin resolves `native/pyproject.toml` (whose `manifest-path` is
+# `crates/mm-core/Cargo.toml`) from the invocation directory — so the script's
+# `cd "$NATIVE_DIR"` is load-bearing and the relative `--out` it pairs with is
+# only meaningful next to it. Measured: replacing that `cd` with a no-op
+# survived the whole suite while the recorded argv stayed identical.
 _RECORDER = """
 import json, os, sys
 def record(tool, argv, **extra):
     with open(os.environ["MM_FAKE_LOG"], "a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"tool": tool, "argv": argv, **extra}) + "\\n")
+        handle.write(json.dumps({"tool": tool, "argv": argv, "cwd": os.getcwd(), **extra}) + "\\n")
 """
 
 _CARGO_IMPL = (
@@ -186,7 +193,12 @@ elif "-thin" in argv:
         sys.exit(f"lipo: no {arch} slice")
     size = source.stat().st_size
     x86_size = int(os.environ.get("MM_FAKE_X86_SLICE_SIZE", size // 2))
-    dest.write_bytes(bytes(x86_size if arch == "x86_64" else size - x86_size))
+    # Default: the two slices split the fat file exactly, as a real lipo does.
+    # The override models the case the per-slice gate cannot reach — BOTH slices
+    # inside the single-arch budget while the FAT FILE itself is over its own
+    # (doubled) budget, i.e. the only input that exercises `finish`'s budget.
+    arm64_size = int(os.environ.get("MM_FAKE_ARM64_SLICE_SIZE", size - x86_size))
+    dest.write_bytes(bytes(x86_size if arch == "x86_64" else arm64_size))
 else:
     sys.exit(f"unexpected lipo invocation: {argv}")
 """
@@ -251,11 +263,20 @@ def _build(
     wheel_platform: str = "",
     size: int = 4096,
     stale_wheel: tuple[str, str] | None = None,
+    committed_artifact: tuple[str, bytes] | None = None,
     extra_env: dict[str, str] | None = None,
 ):
     env = _sandbox(tmp_path, host=host, wheel_platform=wheel_platform, artifact_size=size)
     env.update(extra_env or {})
     root = tmp_path / "repo"
+    if committed_artifact:
+        # The `main` / PR checkout shape: native/bin/<tag>/ already carries the
+        # PREVIOUS release's binary. Nothing in a build may accept it as this
+        # build's output.
+        relative, payload = committed_artifact
+        artifact = root / "native" / "bin" / relative
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(payload)
     if stale_wheel:
         wheel_name, member = stale_wheel
         wheel = root / "native" / "target" / "wheels" / wheel_name
@@ -277,6 +298,45 @@ def _build(
 
 def _features(argv: list[str]) -> list[str]:
     return argv[argv.index("--features") + 1].split(",") if "--features" in argv else []
+
+
+def _single(calls: list[dict], tool: str) -> dict:
+    matches = [c for c in calls if c["tool"] == tool]
+    assert len(matches) == 1, (tool, calls)
+    return matches[0]
+
+
+def _assert_native_cwd(call: dict, bin_root: Path) -> None:
+    """The tool ran in ``native/`` — the workspace the recipe builds.
+
+    ``build-native.sh`` is invoked from the REPOSITORY ROOT (every CI build job
+    and the documented manual procedure run ``./scripts/build-native.sh``), so
+    ``cd "$NATIVE_DIR"`` is what puts cargo's ``target/<triple>/release`` and
+    maturin's ``pyproject.toml`` (whose ``manifest-path`` is
+    ``crates/mm-core/Cargo.toml``) under ``native/``. Measured: replacing that
+    ``cd`` with a no-op survived the whole suite — the recorded argv is
+    identical either way, and the fake toolchain did not record where it ran.
+    """
+    assert os.path.samefile(call["cwd"], bin_root.parent), call
+
+
+def _assert_maturin_argv(call: dict, *extra: str) -> None:
+    """maturin's argv EXACTLY: ``build --release --out <fresh dir>`` + the recipe.
+
+    ``build_and_extract_wheel`` is a subshell function that shifts its three
+    positional arguments off ``$@`` before ``maturin build --release --out
+    "$wheel_dir" "$@"``. A ``shift 3`` -> ``shift 2`` slip therefore appends the
+    artifact's DESTINATION PATH to the maturin argv — measured SURVIVED, because
+    every existing assertion indexes a flag and a stray positional is invisible
+    to all of them (a real maturin would then treat it as a manifest path).
+    Pinning the whole tuple is what makes the shift count observable.
+    """
+    argv = call["argv"]
+    assert argv[:3] == ["build", "--release", "--out"], argv
+    # `mktemp -d target/wheels/build.XXXXXXXX` relative to native/: a directory
+    # of THIS build only, which is the freshness rule of build_and_extract_wheel.
+    assert argv[3].startswith("target/wheels/build."), argv
+    assert argv[4:] == list(extra), argv
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +365,7 @@ def test_linux_recipe_drives_cargo_with_the_right_triple_features_and_output(tmp
     else:
         assert "--no-default-features" not in argv, argv
         assert "--features" not in argv, argv
+    _assert_native_cwd(_single(calls, "cargo"), bin_root)
     artifact = bin_root / tag / name
     assert artifact.is_file(), sorted(p.relative_to(bin_root).as_posix() for p in bin_root.rglob("*"))
     assert [p.name for p in bin_root.iterdir()] == [tag]
@@ -367,17 +428,19 @@ def test_windows_recipe_selects_its_own_wheel_and_writes_the_plain_pyd(tmp_path,
     arch, flavour, tag, name, platform = WINDOWS_TARGETS[target]
     proc, calls, bin_root = _build(tmp_path, target, "--size-gate", host=f"{arch}-windows", wheel_platform=platform)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
-    maturin = [c for c in calls if c["tool"] == "maturin"]
-    assert len(maturin) == 1, calls
-    argv = maturin[0]["argv"]
+    maturin = _single(calls, "maturin")
+    argv = maturin["argv"]
     assert argv[:2] == ["build", "--release"], argv
     assert "--pgo" not in argv, argv
     if flavour == "ft":
         assert "--no-default-features" in argv, argv
         assert _features(argv) == ["ft"], argv
+        _assert_maturin_argv(maturin, "--no-default-features", "--features", "ft")
     else:
         assert "--no-default-features" not in argv, argv
         assert "--features" not in argv, argv
+        _assert_maturin_argv(maturin)
+    _assert_native_cwd(maturin, bin_root)
     artifact = bin_root / tag / name
     assert artifact.is_file(), sorted(p.relative_to(bin_root).as_posix() for p in bin_root.rglob("*"))
     assert [p.name for p in bin_root.iterdir()] == [tag]
@@ -391,8 +454,10 @@ def test_windows_pgo_train_hands_pgo_to_maturin(tmp_path, target):
     arch, _, tag, _, platform = WINDOWS_TARGETS[target]
     proc, calls, bin_root = _build(tmp_path, target, "--pgo-train", host=f"{arch}-windows", wheel_platform=platform)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
-    argv = next(c for c in calls if c["tool"] == "maturin")["argv"]
+    maturin = _single(calls, "maturin")
+    argv = maturin["argv"]
     assert "--pgo" in argv, argv
+    _assert_maturin_argv(maturin, "--pgo")
     assert (bin_root / tag / "mm_core.pyd").read_bytes().startswith(f"{platform}:abi3".encode())
 
 
@@ -408,13 +473,19 @@ def test_macos_recipe_extracts_its_own_flavour_into_its_own_tag(tmp_path, target
         tmp_path, target, "--size-gate", host="darwin", wheel_platform="macosx_11_0_universal2"
     )
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
-    argv = next(c for c in calls if c["tool"] == "maturin")["argv"]
+    maturin = _single(calls, "maturin")
+    argv = maturin["argv"]
     assert argv[argv.index("--target") + 1] == "universal2-apple-darwin", argv
     if flavour == "ft":
         assert "--no-default-features" in argv, argv
         assert _features(argv) == ["ft"], argv
+        _assert_maturin_argv(
+            maturin, "--target", "universal2-apple-darwin", "--no-default-features", "--features", "ft"
+        )
     else:
         assert "--no-default-features" not in argv, argv
+        _assert_maturin_argv(maturin, "--target", "universal2-apple-darwin")
+    _assert_native_cwd(maturin, bin_root)
     artifact = bin_root / tag / name
     assert artifact.is_file(), sorted(p.relative_to(bin_root).as_posix() for p in bin_root.rglob("*"))
     assert [p.name for p in bin_root.iterdir()] == [tag]
@@ -426,6 +497,12 @@ def test_a_fat_binary_gets_a_doubled_file_budget_and_a_per_slice_gate(tmp_path):
 
     The README's "≤5 MB per architecture slice / 10 MB per fat file" wording
     is exactly this arithmetic, and it lives only in this script.
+
+    Both BUDGETS are asserted as printed numbers, not just as "a gate ran":
+    `finish "$out_dir/$out_name" $((SIZE_BUDGET * 2))` is the doubled fat
+    budget and the per-slice loop uses the single-arch `SIZE_BUDGET`. Measured:
+    `SIZE_BUDGET * 2` -> `* 3` survived the whole suite — 6 MiB passes under
+    either factor, so the fat ceiling itself was never observed.
     """
     proc, _, bin_root = _build(
         tmp_path,
@@ -438,8 +515,91 @@ def test_a_fat_binary_gets_a_doubled_file_budget_and_a_per_slice_gate(tmp_path):
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     assert (bin_root / "macos-universal2" / "mm_core.abi3.so").stat().st_size == 6 * 1024 * 1024
     for arch in ("x86_64", "arm64"):
-        assert f"size gate ({arch} slice): OK" in proc.stdout
+        assert f"size gate ({arch} slice): OK ({3 * 1024 * 1024} <= {SIZE_BUDGET} bytes)" in proc.stdout
+    # the FAT file is gated at twice the single-arch budget
+    assert f"size gate: OK (<= {2 * SIZE_BUDGET} bytes)" in proc.stdout
     assert not list((bin_root / "macos-universal2").glob(".slice-*"))  # the thinned slices are cleaned up
+
+
+@pytest.mark.parametrize("target", sorted(MACOS_TARGETS))
+def test_the_fat_file_budget_ceiling_is_exactly_ten_mib(tmp_path, target):
+    """One byte over the doubled budget fails — in both flavours.
+
+    The per-slice gate cannot reach this branch: its fake splits the fat file
+    exactly, so a fat file over 10 MiB always drags one slice over 5 MiB too and
+    the SLICE message fires first. `MM_FAKE_ARM64_SLICE_SIZE` models the case
+    the slice gate structurally cannot see — both slices inside the single-arch
+    budget while the fat FILE is over its own ceiling — which is the only input
+    that makes `finish`'s doubled budget the deciding gate.
+    """
+    _, _, name = MACOS_TARGETS[target]
+    small = 4 * 1024 * 1024
+    over = 2 * SIZE_BUDGET + 1
+    proc, _, bin_root = _build(
+        tmp_path,
+        target,
+        "--size-gate",
+        host="darwin",
+        wheel_platform="macosx_11_0_universal2",
+        size=over,
+        extra_env={"MM_FAKE_X86_SLICE_SIZE": str(small), "MM_FAKE_ARM64_SLICE_SIZE": str(small)},
+    )
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert f"SIZE BUDGET EXCEEDED: {over} > {2 * SIZE_BUDGET} bytes" in proc.stderr, proc.stderr
+    assert "(x86_64 slice)" not in proc.stderr and "(arm64 slice)" not in proc.stderr, proc.stderr
+    assert (bin_root / target / name).stat().st_size == over  # built, then refused
+
+
+def test_the_fat_file_budget_accepts_exactly_ten_mib(tmp_path):
+    """The other side of both ceilings: 10 MiB / 5 MiB slices are inside, not over.
+
+    `-gt` on both gates, so a slice of exactly SIZE_BUDGET and a fat file of
+    exactly 2*SIZE_BUDGET must pass. Measured: the per-slice `-gt` -> `-ge`
+    survived the suite — every slice fixture was 3 MiB or 6 MiB, never the
+    boundary — and the same slip would fail a legal 5 MiB slice on every macOS
+    build.
+    """
+    proc, _, _ = _build(
+        tmp_path,
+        "macos-universal2",
+        "--size-gate",
+        host="darwin",
+        wheel_platform="macosx_11_0_universal2",
+        size=2 * SIZE_BUDGET,
+        extra_env={"MM_FAKE_X86_SLICE_SIZE": str(SIZE_BUDGET), "MM_FAKE_ARM64_SLICE_SIZE": str(SIZE_BUDGET)},
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    for arch in ("x86_64", "arm64"):
+        assert f"size gate ({arch} slice): OK ({SIZE_BUDGET} <= {SIZE_BUDGET} bytes)" in proc.stdout
+    assert f"size gate: OK (<= {2 * SIZE_BUDGET} bytes)" in proc.stdout
+
+
+def test_macos_pgo_train_hands_pgo_to_maturin(tmp_path):
+    """The macOS half of the ``--pgo-train`` rule (Windows has the twin test).
+
+    ``--pgo-train`` is ACCEPTED for macos-universal2 by the argument gate — and
+    pinned as accepted by ``test_build_native_script.py`` — but nothing ever ran
+    it, so the recipe's `pgo_flag` passthrough was unobserved: measured,
+    dropping `--pgo` from the macOS maturin argv survived the whole suite while
+    the script still exited 0 and still staged an artifact. The flag reaching
+    maturin is the entire content of the accepted-but-untested combination.
+
+    macOS SHIPS non-PGO (the universal2 instrumented-image SIGSEGV recorded in
+    native.yml's build step), so this pins the capability, not the shipping
+    recipe — the recipe test above asserts `--pgo` is absent without the flag.
+    """
+    proc, calls, bin_root = _build(
+        tmp_path,
+        "macos-universal2",
+        "--pgo-train",
+        host="darwin",
+        wheel_platform="macosx_11_0_universal2",
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    maturin = _single(calls, "maturin")
+    assert "--pgo" in maturin["argv"], maturin["argv"]
+    _assert_maturin_argv(maturin, "--target", "universal2-apple-darwin", "--pgo")
+    assert (bin_root / "macos-universal2" / "mm_core.abi3.so").read_bytes().startswith(b"macosx_11_0_universal2:abi3")
 
 
 @pytest.mark.parametrize("too_big", ["x86_64", "arm64"])
@@ -511,6 +671,40 @@ def test_two_matching_wheels_are_an_error_not_a_timestamp_tiebreaker(tmp_path):
     assert proc.returncode == 1, (proc.stdout, proc.stderr)
     assert "from this build, found 2" in proc.stderr
     assert not (bin_root / "windows-arm64t" / "mm_core.pyd").exists()
+
+
+def test_an_ambiguous_wheel_set_is_refused_even_with_a_committed_binary(tmp_path):
+    """The "exactly one wheel" guard must fail the build on its OWN authority.
+
+    `build_and_extract_wheel` refuses a wheel set it cannot attribute and
+    `exit 1`s. Measured: turning that `exit 1` into `exit 0` survived the whole
+    suite, because on a fresh worktree the NEXT guard (`finish`'s
+    "artifact missing") also refuses — so the test above passes for a reason the
+    guard did not provide.
+
+    On `main` / PR checkouts that second guard does NOT fire: native/bin/<tag>/
+    already carries the previous release's binary, so a subshell that exits 0
+    without extracting lets `finish` gate the STALE committed bytes, print
+    "size gate: OK" about them, and the job uploads/publishes a binary this run
+    never built. Same "the fresh artifact must win" family the integration
+    staging step pins with its `rm -f`.
+    """
+    stale = b"COMMITTED-BINARY-FROM-THE-PREVIOUS-RELEASE"
+    proc, _, bin_root = _build(
+        tmp_path,
+        "windows-arm64t",
+        "--size-gate",
+        host="arm64-windows",
+        wheel_platform="win_arm64",
+        committed_artifact=("windows-arm64t/mm_core.pyd", stale),
+        extra_env={"MM_FAKE_WHEEL_SCENARIO": "ambiguous"},
+    )
+    assert proc.returncode != 0, (proc.stdout, proc.stderr)
+    assert "from this build, found 2" in proc.stderr, proc.stderr
+    # the committed bytes are still there (the checkout owns them) — the point is
+    # that the build REFUSED instead of stamping "size gate: OK" on them
+    assert (bin_root / "windows-arm64t" / "mm_core.pyd").read_bytes() == stale
+    assert "size gate: OK" not in proc.stdout, proc.stdout
 
 
 # ---------------------------------------------------------------------------

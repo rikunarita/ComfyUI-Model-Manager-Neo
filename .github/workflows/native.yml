@@ -372,7 +372,24 @@ jobs:
 
       - name: Build linux-x86_64 (glibc 2.28 floor, PGO)
         shell: bash
-        run: ./scripts/build-native.sh --target linux-x86_64 --size-gate --pgo "$RUNNER_TEMP/pgo-prof/merged.profdata" 2>&1 | tee "$RUNNER_TEMP/pgo-build.log"
+        run: |
+          # `shell: bash` on a STEP is `bash -e {0}`: actions/runner's
+          # ScriptHandler hands a step-level built-in `bash` the argument format
+          # of `sh` (GetScriptArgumentsFormat("sh")), so the
+          # `--noprofile --norc -e -o pipefail` default applies only to CUSTOM
+          # shell strings. Without an explicit pipefail the pipeline's status is
+          # TEE's — a FAILED build-native.sh (size budget exceeded, cargo error,
+          # missing profile) would PASS this step, and the checkout's committed
+          # native/bin/linux-x86_64/mm_core.abi3.so then satisfies every later
+          # step of this job (profile-check finds no missing-function warning in
+          # the failure log, the glibc floor / import smoke / loader tests /
+          # container verify all read the stale file, and the upload ships it):
+          # the run would publish the PREVIOUS release's bytes while the PGO
+          # build silently never happened. Every other `| tee` step in this
+          # workflow already carries `set -euo pipefail` for exactly this
+          # reason; this one was the exception.
+          set -euo pipefail
+          ./scripts/build-native.sh --target linux-x86_64 --size-gate --pgo "$RUNNER_TEMP/pgo-prof/merged.profdata" 2>&1 | tee "$RUNNER_TEMP/pgo-build.log"
 
       # Permanent profile-applied check: a stale/mismatched profile degrades
       # to a silent no-op with no other symptom — detect it on every build.
@@ -1060,13 +1077,14 @@ jobs:
     # green. The measured total is recorded in the job summary on EVERY run
     # (the trend is tracked as a follow-up). The old 20 MB hard total is physically
     # unreachable with 8 binaries (the 4 abi3 ones alone measured 18.1 MB).
-    # CURRENT REALITY (the ten shipped binaries at main tip c38acc9, measured
-    # with `git ls-tree -r -l -- native/bin`): they total 43,766,408 B
-    # = 41.74 MiB, i.e. the 40 MB guideline is exceeded by 1,823,368 B
-    # (1.74 MiB, ~4.35 %). The ARM64 pair contributes ~6.93 MB of it. The
-    # total drifts by up to a few kB per rebuild (the commit stamp ships inside
-    # core_version; earlier runs measured 43,775,112 B at 602ad96 and
-    # 43,761,800 B at run 46445656066 — MEMO). The
+    # CURRENT REALITY (the ten shipped binaries at main tip 7b68fb2, measured
+    # with `git ls-tree -r -l -- native/bin`): they total 43,777,608 B
+    # = 41.75 MiB, i.e. the 40 MB guideline is exceeded by 1,834,568 B
+    # (1.75 MiB, ~4.37 %). The ARM64 pair contributes 6,933,504 B (~6.93 MB) of
+    # it. The total drifts by up to a few kB per rebuild (the commit stamp ships
+    # inside core_version; earlier measurements were 43,775,112 B at 602ad96,
+    # 43,761,800 B at run 46445656066, 43,766,408 B at c38acc9 and
+    # 43,770,408 B at 848851a — MEMO). The
     # guideline stays advisory and the per-binary 5 MB gate (all ten pass)
     # remains the enforced limit; this note exists so the overage is never
     # silently ignored (user decision 2026-10-03 keeps it non-blocking, docs
