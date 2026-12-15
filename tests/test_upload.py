@@ -1709,3 +1709,87 @@ def test_a_batch_payload_preserves_subfolders_and_the_private_flag(model_lib):
         with pytest.raises(RuntimeError) as excinfo:
             upload_hf.parse_upload_payload(bad)
         assert message in str(excinfo.value), f"{bad}: {excinfo.value}"
+
+
+def test_a_txt_note_is_uploaded_alongside_the_renamed_markdown_note(model_lib):
+    """`get_model_all_descriptions` lists **two** extensions, not one.
+
+    `folder_paths.filter_files_extensions(files, [".txt", ".md"])` then the
+    `splitext(f)[0] == basename` equality means a model can carry BOTH
+    `<name>.md` and `<name>.txt` as notes, and both are sidecars. The
+    `renameNotesToReadme` rename only ever applies to `.md`
+    (`if rename_notes and name.endswith(".md") and not readme_done`), so the
+    `.txt` note keeps its own name and is uploaded next to the README.
+
+    This is also why the `readme_done` flag is redundant — but for a different
+    reason than the one recorded when it was judged so: `get_model_all_descriptions`
+    is NOT "at most one .md" (it returns .txt too), the real reason is that a
+    directory can hold only ONE `<basename>.md` and only `.md` is renamed, so
+    the flag can never be observed twice. Pinned here so the reasoning and the
+    behaviour stay together.
+    """
+    upload_hf = import_ext("upload_hf")
+    checkpoints = model_lib / "checkpoints"
+    checkpoints.mkdir(parents=True, exist_ok=True)
+    (checkpoints / "m.safetensors").write_bytes(b"x")
+    (checkpoints / "m.md").write_text("# markdown note", encoding="utf-8")
+    (checkpoints / "m.txt").write_text("plain note", encoding="utf-8")
+
+    utils = import_ext("utils")
+    model = str(checkpoints / "m.safetensors")
+    assert utils.get_model_all_descriptions(model) == ["m.md", "m.txt"], (
+        "the notes list covers .txt as well as .md — the rename only picks the .md"
+    )
+
+    files, *_ = upload_hf.parse_upload_payload(
+        {
+            "type": "checkpoints",
+            "pathIndex": 0,
+            "fullname": "m.safetensors",
+            "repoId": "owner/repo",
+            "pathInRepo": "models/m.safetensors",
+            "includeAssets": False,
+            "renameNotesToReadme": True,
+        }
+    )
+    assert [entry["path_in_repo"] for entry in files] == [
+        "models/m.safetensors",
+        "models/README.md",
+        "models/m.txt",
+    ], [entry["path_in_repo"] for entry in files]
+
+
+def test_a_duplicated_batch_entry_does_not_queue_its_sidecars_twice(model_lib):
+    """The `path_in_repo` duplicate check in `append_related_assets` is live.
+
+    Judged redundant once on the reasoning that "the rename flag already
+    prevents a second README" — measured 2026-12-15, that is NOT its only job.
+    A batch payload that lists the SAME model twice (the folder selection bar
+    builds the list client-side, and nothing deduplicates it) runs
+    `append_related_assets` twice for that model, and the check is what keeps
+    the sidecars out of the queue a second time. Deleting it survived all 774
+    tests while the upload then transfers every preview and note TWICE.
+
+    The model entry itself is still queued twice (the check only guards the
+    asset loop) — recorded, not changed: deduplicating the caller's list is a
+    different decision from not double-uploading a sidecar.
+    """
+    upload_hf = import_ext("upload_hf")
+    checkpoints = model_lib / "checkpoints"
+    checkpoints.mkdir(parents=True, exist_ok=True)
+    (checkpoints / "a.safetensors").write_bytes(b"x")
+    (checkpoints / "a.webp").write_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8 ")
+    (checkpoints / "a.md").write_text("# note", encoding="utf-8")
+
+    entry = {"type": "checkpoints", "pathIndex": 0, "fullname": "a.safetensors"}
+    files, *_ = upload_hf.parse_upload_payload(
+        {
+            "files": [dict(entry), dict(entry)],
+            "repoId": "owner/repo",
+            "pathInRepo": "models",
+            "includeAssets": True,
+        }
+    )
+    queued = [item["path_in_repo"] for item in files]
+    assert queued == ["models/a.safetensors", "models/a.webp", "models/a.md", "models/a.safetensors"], queued
+    assert len(set(queued)) == len(queued) - 1, "every SIDEcar appears exactly once"

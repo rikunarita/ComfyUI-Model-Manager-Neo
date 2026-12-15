@@ -1097,3 +1097,56 @@ def test_the_linter_pin_covers_every_readme_language():
         text = (REPO_ROOT / name).read_text(encoding="utf-8")
         stray = set(re.findall(r"\bruff==([\w.]+)", text))
         assert stray <= {pin}, f"{name} hardcodes {sorted(stray)} — derive the pin instead of spelling it out"
+
+
+def test_the_python_target_is_the_same_in_every_config_that_declares_it():
+    """Four places name the Python the backend is written for, and the config
+    consolidation put three of them in the SAME file without comparing them.
+
+    * `[project].requires-python` — the install floor ComfyUI / pip enforce;
+    * `[tool.ruff].target-version` — which pyupgrade rewrites Ruff applies;
+    * `[tool.mypy].python_version` — the stdlib typing surface mypy checks
+      against;
+    * ci.yml's `verify` job `python-version` — the interpreter the gates and
+      the suite actually run on.
+
+    Measured 2026-12-15: moving mypy's `python_version` to 3.13 and Ruff's
+    `target-version` to py313 each survived all 774 tests. Both drifts are
+    silent and both are the exact failure class the consolidation was supposed
+    to end — mypy then proves the code against a NEWER stdlib than the floor
+    supports (an `X | Y` annotation or a 3.13-only signature type-checks green
+    and raises at import on a 3.12 install), and Ruff stops offering the
+    py312-safe rewrites / starts offering ones the floor cannot run.
+
+    `line-length` is deliberately NOT pinned here: changing it is caught by the
+    CI `ruff format --check` and `ruff check` (E501) steps themselves, which
+    is a stronger gate than a string comparison.
+    """
+    project = _pyproject()
+    floor = project["project"]["requires-python"]
+    match = re.fullmatch(r">=\s*(\d+)\.(\d+)", floor.strip())
+    assert match, f"requires-python must be a simple >= floor, got {floor!r}"
+    floor_minor = int(match.group(2))
+
+    ruff_target = project["tool"]["ruff"]["target-version"]
+    assert ruff_target == f"py3{floor_minor}", (
+        f"[tool.ruff].target-version {ruff_target!r} must follow requires-python {floor!r}"
+    )
+
+    mypy_version = project["tool"]["mypy"]["python_version"]
+    assert mypy_version == f"3.{floor_minor}", (
+        f"[tool.mypy].python_version {mypy_version!r} must follow requires-python {floor!r} — "
+        "mypy otherwise proves the backend against a newer stdlib than the floor supports"
+    )
+
+    import yaml
+
+    ci = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    for job_name in ("verify", "verify-no-native"):
+        steps = ci["jobs"][job_name]["steps"]
+        pinned = [
+            (step.get("with") or {}).get("python-version")
+            for step in steps
+            if str(step.get("uses", "")).startswith("actions/setup-python@")
+        ]
+        assert pinned == [f"3.{floor_minor}"], f"{job_name} runs the gates on {pinned} but the floor is {floor!r}"
