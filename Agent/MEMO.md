@@ -4339,3 +4339,88 @@ test_native_workflow_contract は本次の追加で **40 → 47**）。
   `web-bundle.yml` 初回実走（§8.8）、code-scanning #188/#189 のクローズ
   （§10.4）、`delete_branch_on_merge` の扱い（§8.7・ユーザー決定）、
   zenwebp 0.5.0 の dependabot PR（§16.2/§18.6）。
+
+## 25. CI 赤の解消: dev tip integration セルと cross-check helper の ft ルーティング（2026-12-15・dev tip `f46da55` 起点）
+
+ユーザー指示「作業ツリーをクリーンにしてから dev を再クローン → 現在失敗している
+ワークフローを分析して完全に修正 → プッシュ」。修正対象は dev tip の native run
+**#564〜#569** で integration セルが赤い件（§24.7 残件「次ターンの筆頭」）。
+**結論: 全緑** — push `31a36a0` で CI #654 / Security #345 / native #570 =
+completed/success（not-green ゼロ・integration 6 セル全て緑）。
+
+### 25.1 根本原因 3 系統（いずれもテスト/移植性の問題 — 出荷実装の機能バグはゼロ）
+
+1. **`scripts/bench/front/cross_check.py::_platform_tag()` に ft flavor 分岐が欠落**
+   （ubuntu 3.15t セル + windows-arm64t セル・tensor-tree テスト 2 本が赤）:
+   helper は `py/native.py` の **GIL 基底タグだけ**を複製し、ローダー
+   `platform_tag()` の PEP 803 分岐（ft ≥3.15 → `<tag>t` の abi3t /
+   GIL ≥3.12 → `<tag>` / ft <3.15 → None）を欠していた。free-threaded
+   インタプリタは abi3 バイナリを読めないため helper は `<tag>` ディレクトリを
+   参照 → `import mm_core` 失敗 → `{"skipped"}` 劣化 → テスト赤。
+   → `platform_tag()` の完全複製に修正。ドリフトが見逃された理由も同時に塞じた:
+   等値テスト（`test_cross_check_platform_tag_agrees_with_the_loader`）は base
+   マップしかピンしておらず **flavor 次元が欠けていた** → 今後は全プラットフォーム
+   ケース × {GIL-3.12 baseline, ft-3.15, ft-3.14} の fiction で `platform_tag()`
+   等値を固定する。
+2. **Windows のパス区切り向き**（windows 3 セル・2 本）: `utils.join_path` の
+   `normalize_path` は常にスラッシュ向きで返す一方、
+   `test_model_info_route.py` の separator-smuggling テストと
+   `test_znn_folder_rule.py` の traversal テストが `str(Path)`（Windows では
+   バックスラッシュ）と文字列等値比較していた → 両側を `os.path.normpath`
+   で比較（Linux では恒等 = 退行なし）。
+3. **NTFS の mtime 100 ns 格子**（windows 3 セル・2 本）: `PINNED_MTIME + 1`
+   （1 ns）のデルタが Windows では同じ瞬間へ丸め戻され、ETag 差分アサートと
+   fixture 前提（`st_mtime_ns == pin`）が赤 → デルタを 1 秒へ（100 ns 格子および
+   より細かい格子の倍数。ピン値自体は …000 ns で正確に再現可能）。
+
+### 25.2 ローカル実測（push 前）
+
+- **free-threaded 3.15.2**（`Py_GIL_DISABLED=1`・`abiflags='t'`・`uv python install 3.15t`）:
+  `test_tensor_tree.py` + `test_native_loader.py` **39 passed / 0 failed /
+  0 skipped** — #566/#569 で赤かった 2 本が abi3t import で通過（helper は
+  `<tag>t` 経路を実際に使用）。
+- **GIL 3.12 フルスイート（修正前後の対照）**: 起点 `f46da55` の worktree
+  （無修正）と修正後ツリーで **failure 集合完全一致**（46 failed / 796 passed /
+  2 skipped）→ **退行ゼロ**。46 件は全て本サンドボックスの環境問題
+  （build_native_recipe 34・build_native_script 9・workflow_contract 3 =
+  node_modules/ツールチェーン不在・node の `Cannot find module` が証跡。CI では
+  全緑）。触れた 4 ファイルの失敗はゼロ。
+- mtime 2 本は pytest basetemp=tmpfs（`/dev/shm`）で **passed**。/tmp
+  （overlayfs）でピンした mtime が ~1 s ずれて読み戻される現象は**修正前でも
+  同一に発生**（stash で実証）= 沙汰依存（§25.4）。
+- ruff 0.17.5 check/format **0 件・62 ファイル**、mypy **18 files 0 件**。
+
+### 25.3 CI 実走確認（本次 push `31a36a0`）
+
+- **CI #654 / Security #345 / native #570 = 全て completed/success**、native #570
+  は not-green ゼロ。
+- **integration 6 セル全て緑**: windows-x86_64 / windows-arm64 /
+  windows-arm64t（原因 2・3 の実走解消）、**ubuntu linux-x86_64t 3.15t**
+  （原因 1 の実走解消）、ubuntu GIL、macos。
+- **native-build-linux の PGO 段成功**（= §24.1 の fail-open 修正の正常系が不変 =
+  §24.7 残件「当確証」も解消）。
+- **main 側**: PR #163 マージ後 **web-bundle #3 = success**（バンドルコミット
+  `9b4e592` が main へ着地 = §24.7 残件「web-bundle.yml 初回実走」クローズ）。
+  ただし native #555（main push）の macOS 2 ジョブは再実行後も cancelled のまま
+  （§21.4 の容量制約インシデントが継続中 — 本日 4 回 cancelled。dev 側の
+  #162/#554 で再実行が成功したのは回復窓だった）→ **publish-bin / size-budget /
+  integration は main で macOS needs 連鎖により未実行**のまま、「bin is
+  byte-identical」の最終確認は macOS ジョブが main で成功するまで open。
+
+### 25.4 サンドボックス環境の注意（将来セッションはリポジトリ側を「修正」しないこと）
+
+- フルスイートの 46 失敗（node/ツールチェーン不在）と /tmp overlayfs の mtime
+  ずれは**沙汰依存**（CI では全緑）。のためにリポジトリのコード/テストを変えない。
+- 本サンドボックスでの pytest は `--basetemp=/dev/shm/...`（tmpfs）使用で
+  overlay の mtime 問題回避。free-threaded 検証は `uv python install 3.15t` +
+  専用 venv が利用可能（本次実測）。
+- 作業ツリー: workspace `repo/` = dev @ `31a36a0` の fresh clone（旧 ossfs 上の
+  単一ブランチ clone は fetch 破損（tmp_pack checksum）のため削除し再クローン）。
+
+### 25.5 承継
+
+- §24.7 の他残件はそのまま: code-scanning #188/#189 クローズ確認、
+  `delete_branch_on_merge` の扱い、zenwebp 0.5.0 の dependabot PR、fuzz-long の
+  `webp_decode`。
+- **新規残件**: macOS 容量が回復したら main の native #555 の macOS 2 ジョブを
+  再実行（publish-bin の byte-identical 最終確認も同時に閉じる）。
