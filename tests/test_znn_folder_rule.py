@@ -286,8 +286,16 @@ def test_get_full_path_refuses_a_filename_that_escapes_the_type_root(model_lib):
     sibling.mkdir()
     _write(sibling / "private.safetensors")
 
-    assert utils.get_full_path("checkpoints", 0, "ok.safetensors") == str(checkpoints / "ok.safetensors")
-    assert utils.get_full_path("checkpoints", 0, "sub/ok.safetensors") == str(checkpoints / "sub" / "ok.safetensors")
+    # get_full_path answers through utils.join_path — forward slashes on EVERY
+    # platform (normalize_path replaces os.sep) — while str(Path) is
+    # os.sep-spelled (backslashes on Windows): compare separator-insensitively
+    # (measured Windows-only red on an unchanged guard: native run #569).
+    assert os.path.normpath(utils.get_full_path("checkpoints", 0, "ok.safetensors")) == os.path.normpath(
+        str(checkpoints / "ok.safetensors")
+    )
+    assert os.path.normpath(utils.get_full_path("checkpoints", 0, "sub/ok.safetensors")) == os.path.normpath(
+        str(checkpoints / "sub" / "ok.safetensors")
+    )
 
     for evil in (
         "../escaped.safetensors",

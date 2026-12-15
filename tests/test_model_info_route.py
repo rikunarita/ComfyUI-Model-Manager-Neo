@@ -225,7 +225,14 @@ async def test_download_preview_route_refuses_a_separator_smuggled_through_encod
             return exc.status_code
 
     assert await status("task-1.webp") == 200, "a legitimate task preview still serves"
-    assert served == [str(downloads / "task-1.webp")], served
+    # The route builds the served path through utils.join_path, whose
+    # normalize_path spells separators with FORWARD SLASHES on every platform,
+    # while str(Path) is os.sep-spelled (backslashes on Windows). Compare
+    # separator-insensitively — a raw string equality here is a Windows-only
+    # red on an unchanged route (measured: native run #569, the windows cells).
+    import os
+
+    assert [os.path.normpath(p) for p in served] == [os.path.normpath(str(downloads / "task-1.webp"))], served
 
     for evil in (
         "../secret.txt",  # what aiohttp hands the handler for `..%2Fsecret.txt`
@@ -290,6 +297,13 @@ async def test_preview_etag_carries_the_size_as_well_as_the_mtime(prompt_server,
     (root / "ok.png").write_bytes(_png((200, 30, 30)))
     handler = _preview_handler(prompt_server)
     fixed = 1_700_000_000_000_000_000
+    # NTFS keeps file times on a 100 ns grid: a +1 ns move is rounded BACK to
+    # the same instant there, so "the mtime moved" is unobservable on Windows
+    # and the ETag-difference assertions below fail (measured: native run
+    # #569). Step by a whole second — a multiple of the 100 ns grid and of the
+    # finer grids Linux/macOS use — while `fixed` itself stays exactly
+    # representable (…000 ns), so the pin round-trips on every platform.
+    step = 1_000_000_000
 
     async def etag() -> str:
         request = FakeRequest(match_info={"type": "checkpoints", "index": "0", "filename": "ok.png"})
@@ -309,7 +323,7 @@ async def test_preview_etag_carries_the_size_as_well_as_the_mtime(prompt_server,
 
     # same size, DIFFERENT mtime_ns -> a different ETag (the mtime half)
     same_size = (root / "ok.png").read_bytes()
-    os.utime(root / "ok.png", ns=(fixed + 1, fixed + 1))
+    os.utime(root / "ok.png", ns=(fixed + step, fixed + step))
     assert (await etag()) != resized, "an mtime-only change is still a new entity"
     (root / "ok.png").write_bytes(same_size)
     os.utime(root / "ok.png", ns=(fixed, fixed))
@@ -338,6 +352,10 @@ def test_preview_encode_cache_invalidates_on_a_changed_file(tmp_path):
     info = information.Information()
     saved = _clear_encode_cache()
     PINNED_MTIME = 1_700_000_000_000_000_000
+    # A +1 ns mtime move rounds back on the NTFS 100 ns grid and the
+    # "fixture precondition" pins fail there (measured: native run #569); a
+    # whole-second step is observable on every platform the suite runs on.
+    STEP = 1_000_000_000
     try:
         path = tmp_path / "a.png"
 
@@ -357,13 +375,13 @@ def test_preview_encode_cache_invalidates_on_a_changed_file(tmp_path):
 
         # DIFFERENT mtime_ns, same size -> re-encoded (the mtime half)
         same_size = path.stat().st_size
-        rewrite((30, 200, 30), (8, 8), PINNED_MTIME + 1)
+        rewrite((30, 200, 30), (8, 8), PINNED_MTIME + STEP)
         assert path.stat().st_size == same_size, "fixture precondition: the size is unchanged"
         mtime_moved = info.get_image_preview_data(str(path)).getvalue()
         assert mtime_moved != first, "a moved mtime must not be served from the cache"
 
         # SAME mtime_ns, DIFFERENT size -> re-encoded (the size half)
-        rewrite((30, 30, 200), (24, 24), PINNED_MTIME + 1)
+        rewrite((30, 30, 200), (24, 24), PINNED_MTIME + STEP)
         assert path.stat().st_size != same_size, "fixture precondition: the size moved"
         size_moved = info.get_image_preview_data(str(path)).getvalue()
         assert size_moved != mtime_moved, "a size-only change must not be served from the cache"

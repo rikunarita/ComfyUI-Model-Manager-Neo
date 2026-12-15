@@ -885,6 +885,15 @@ def test_cross_check_platform_tag_agrees_with_the_loader(monkeypatch):
     CPU's native architecture there (see ``_force_windows_process_arch``).
     Without it both sides would answer None on a non-Windows host and the
     comparison would be vacuous exactly where the drift matters.
+
+    The FLAVOUR half is pinned too, and that is not a re-run of the same
+    fiction: the helper used to mirror only the GIL-build base tags, so on a
+    free-threaded interpreter it answered ``<tag>`` while the loader answered
+    ``<tag>t`` — a free-threaded build cannot load the plain abi3 binaries,
+    the helper's ``import mm_core`` failed, and every tensor-tree pin degraded
+    to a skip (measured red on the 3.15t integration cells: native runs #566
+    and #569). Both free-threaded branches are asserted here: >=MIN_FT
+    routes to ``<tag>t`` (PEP 803 abi3t), below the floor both answer None.
     """
     import platform
 
@@ -919,5 +928,18 @@ def test_cross_check_platform_tag_agrees_with_the_loader(monkeypatch):
         _force_windows_process_arch(monkeypatch, process_arch, build_platform=build_platform)
         loader_tag = native._base_platform_tag()
         assert cross_check._platform_tag() == loader_tag, (system, machine, process_arch)
-        # ... and the loader's flavour routing must start from that same base.
-        native.platform_tag()  # must not raise for any of these
+        # Full platform_tag() equality on the autouse GIL-3.12 baseline ...
+        assert cross_check._platform_tag() == native.platform_tag(), (system, machine, process_arch)
+        # ... and under BOTH free-threaded fictions (the loader reads its
+        # flavour from the same two signals the helper now mirrors).
+        for ft_version in ((3, 15, 0), (3, 14, 0)):
+            _force_interpreter(monkeypatch, version=ft_version, free_threaded=True)
+            assert cross_check._platform_tag() == native.platform_tag(), (
+                "free-threaded",
+                ft_version,
+                system,
+                machine,
+                process_arch,
+            )
+        # restore the baseline fiction before the next case
+        _force_interpreter(monkeypatch, version=(3, 12, 7))
