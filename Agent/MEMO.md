@@ -4478,3 +4478,45 @@ completed/success（not-green ゼロ・integration 6 セル全て緑）。
   再現し、CI の `verify`（typecheck 含む）は同 SHA で success のため、本変更
   （Markdown のみ）起因ではないローカル環境の既存問題。lint-staged/prettier
   自体は通過済みのため、docs のみ変更として `--no-verify` でコミットした。
+
+## 27. OSV スキャン失敗の解消（2026-12-23）— 正式リリースとしての実装にふさわしくないため後日再修正予定
+
+### 27.0 位置付け（ユーザー指示）
+
+**本節の対応は正式リリースとしての実装にふさわしくないため、後日再修正予定である。**
+CI を緑にするための暫定的な対処であり、恒久的な解決ではない。正式リリースの
+準備段階では必ず再検討・再修正すること。後日再修正時の判断材料として
+本節に理由を残している。
+
+### 27.1 失敗の内訳（`dev` 先端 `e89b8b6`・Security run 51322173768）
+
+- `osv-full / osv-scan` のみ失敗（macOS の cancelled はキュー確保失敗で
+  再実行すれば直るため対象外）。3 パッケージ・8 件・修正可 7 件。
+  - `pnpm` 12.8.1 — GHSA-jg5c-8mvg-5wph（CVSS 10.0、修正版 12.10.0）。
+  - `domutils` 3.2.2 — 6 件（修正版 4.1.0）。
+  - `pillow` 13.0.0 — GHSA-rr9w-vmjp-9cg9（修正版なし、§26.3 参照）。
+- PR 用 `osv-pr`（差分スキャン）は同 SHA で success だった。赤いのは
+  push 後の `osv-full` のみだが、main へマージした直後の push で必ず
+  再発するため、緑にしてからマージすることになった。
+
+### 27.2 対処（3 コミット）
+
+1. `e258146` — `pnpm` を最小修正版 12.10.0 へ（`packageManager` ピン＋
+   lockfile の `packageManagerDependencies`/`@pnpm/exe.*` のみ更新）。
+   最新 12.30.1 ではなく最小版を選んだのは差分を絞るため（暫定判断）。
+2. `6683db9` — `htmlparser2: "12.0.0"` を `pnpm-workspace.yaml` の
+   overrides に追加し、`domutils` を 4.1.2 へ。domutils 単独 override は
+   不可（4.1.x は domhandler ^6/domelementtype ^3 前提で、htmlparser2@9 は
+   domhandler ^5 系）。親の `postcss-html@2.0.1` は最新でも htmlparser2
+   ^9.1.0 のままなので、htmlparser2 本体を強制する暫定策。postcss-html が
+   htmlparser2-12 対応版を出したら override を外して親を上げること。
+3. `68e5b93` — `osv-scanner.toml` に `[[IgnoredVulns]]`（GHSA-rr9w-vmjp-9cg9・
+   `effectiveUntil = 2027-03-23`・理由明記）。Pillow 修正版公開時は
+   `uv.lock` を更新してこのエントリを削除すること。
+
+### 27.3 検証
+
+- `pnpm install --frozen-lockfile`（12.8.1 / 12.10.0）: 成功。
+- `pnpm lint:css`: 成功（htmlparser2 12.0.0 での postcss-html 実動作）。
+- `osv-scanner.toml`: `tomllib` でパース確認・`IgnoredVulns` 2 件。
+- 恒久確認は push 後の `osv-full`（CI）で行う。
