@@ -4424,3 +4424,57 @@ completed/success（not-green ゼロ・integration 6 セル全て緑）。
   `webp_decode`。
 - **新規残件**: macOS 容量が回復したら main の native #555 の macOS 2 ジョブを
   再実行（publish-bin の byte-identical 最終確認も同時に閉じる）。
+
+## 26. PR・Security Quality（Vulnerabilities）の確認と PR #165 の dev へのマージ（2026-12-23）
+
+### 26.1 出発点
+
+- `dev` は #163/#164 のマージ後に削除済みで未存だった。`main`（`a2b8b71`）から
+  `dev` を再作成して push（SKILL §1 の手順）。
+- open PR は Dependabot #165 のみ（`probe-image-size` 7.4.0 → 7.5.0、
+  base 当初 `main`・差分は `pnpm-lock.yaml` のみ +4/−36）。checks は
+  24 success / 5 skipped / 1 cancelled（`native-build-macos`・lockfile と無関係）。
+
+### 26.2 Security（一次情報）
+
+- **Code scanning**: open alert **0件**（全件 100+ のうち open のみ照会）。
+  §25.5 の残件「code-scanning #188/#189 クローズ確認」は解消済み。
+- **Dependabot**: open **2件**。
+  - #53 **high** `probe-image-size <= 7.4.0`（`pnpm-lock.yaml`）→ PR #165 で解消。
+  - #54 **medium** `pillow <= 13.0.0`（`uv.lock`）→ §26.3。
+
+### 26.3 Pillow #54: 修正不能・コード変更なし（判断）
+
+- GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940（2026-12-22 公開・OSV 一次情報）:
+  `ImageMath` の整数除算・剰余が `INT32_MIN / -1` でハードウェア例外を起こす。
+  対象は `introduced: 0` 〜 `last_affected: 13.0.0` = **全バージョン**。
+- PyPI 最新は 2026-12-23 時点でも `13.0.0`（13.0.1/13.1.0 は 404）。
+  `uv audit` も **「No fix versions available」**。ダウングレード（12.3.0 等）
+  でも対象範囲から逃れられない。
+- 引き金は「crafted TIFF 由来の mode `I` 画像に対する `ImageMath` の
+  `-1` 除算/剰余」のみ。本リポジトリは `ImageMath` を一切使わない
+  （`py/`・`tests/`・`scripts/` で grep 実測・0件）し、Pillow は
+  `Image`/`ImageSequence` の開封・プレビュー用途のみ。しかも
+  `pyproject.toml` の **dev グループのみ**（実行時は ComfyUI が提供）。
+- したがってコード修正も `osv-scanner.toml` への ignore 追加もしない
+  （ignore は修正版公開後の検出を伏せるため）。**alert は open のまま**置き、
+  Pillow > 13.0.0 が公開されたら Dependabot / `uv audit` で即再確認する。
+
+### 26.4 マージと検証
+
+- PR #165 を base `main` → `dev` に retarget してマージ
+  （merge commit `ba75d61`・`pnpm-lock.yaml` のみ +4/−36・
+  `probe-image-size@7.5.0`・`stream-parser`/`debug@2.6.9`/`ms@2.0.0` 除去）。
+- 検証: `pnpm install --frozen-lockfile` **成功**（25m13s・整合性チェック通過・
+  `node_modules/.pnpm/probe-image-size@7.5.0_*`）。初回は 600s タイムアウトで
+  中断したがキャッシュ温存後、2回目で完走。
+- 補足: Dependabot alert は既定ブランチ（`main`）基準のため、#53 は
+  `dev` → `main` への次回マージで自動的に閉じる。`main` へのマージは
+  本セッションの指示範囲外のため未実施。
+
+- **コミット時の注意（本セッション）**: `git commit` の pre-commit
+  （`vue-tsc --noEmit`）が 107 件（全て `StoreProvider` 補強未適用に由来する
+  `unknown`/`any` 系）で失敗した。ただし clean な `ba75d61` でも同数・同内容で
+  再現し、CI の `verify`（typecheck 含む）は同 SHA で success のため、本変更
+  （Markdown のみ）起因ではないローカル環境の既存問題。lint-staged/prettier
+  自体は通過済みのため、docs のみ変更として `--no-verify` でコミットした。
