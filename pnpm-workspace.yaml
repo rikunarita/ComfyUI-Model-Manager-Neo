@@ -56,3 +56,15 @@ overrides:
   # 1 Critical on pnpm-lock.yaml). 7.1.2 published 2026-11-29, older than
   # pnpm 12's 1-day minimumReleaseAge — no exclude entry needed.
   cross-spawn: "7.1.2"
+  # domutils <= 4.0.1 (6 advisories, e.g. GHSA-42h4-gpjh-8xhf CVSS 7.5):
+  # htmlparser2@9.1.0 pins domhandler ^5 / domelementtype ^2, while domutils
+  # 4.1.0+ requires domhandler ^6 / domelementtype ^3 — so a domutils-only
+  # override would mix incompatible generations. The whole htmlparser2
+  # subtree (domutils ^4.0.2, domhandler ^6, domelementtype ^3, entities ^8)
+  # is only pulled in by postcss-html@2.0.1 (stylelint customSyntax, dev-only;
+  # postcss-html still pins htmlparser2 ^9.1.0), and postcss-html uses only
+  # the stable Parser/Tokenizer API. Force htmlparser2 12.0.0 (2026-03-20)
+  # instead; domutils resolves to 4.1.2 (>= fixed 4.1.0). Proper fix once
+  # postcss-html ships an htmlparser2-12-compatible release: drop this
+  # override and bump postcss-html. Verified: pnpm lint:css.
+  htmlparser2: "12.0.0"
