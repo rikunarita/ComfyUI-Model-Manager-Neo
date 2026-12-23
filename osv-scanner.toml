@@ -96,3 +96,19 @@ reason = "requirements.txt floor-resolution artifact; uv.lock pins certifi 2026.
 id = "GHSA-mp7h-j8pr-w35w"
 effectiveUntil = 2027-03-06
 reason = "OSV false positive: the advisory's first range lost its <9.0.0 upper bound in GHSA->OSV conversion and matches every version >=7.0.0; GitHub's official data scopes the 9.x-11.x line as <=11.4.13 (fixed 11.4.14) and this repo pins vue-i18n 11.4.22, above the fix. Dependabot raises no alert; app code never calls the affected merge* APIs. Rationale in Agent/MEMO.md"
+
+# --- PyPI: pillow — NO FIX AVAILABLE (GHSA-rr9w-vmjp-9cg9) ------------------
+# GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940 (MEDIUM, CVSS 5.7): ImageMath integer
+# division/modulo traps on INT32_MIN / -1 (mode-I images from crafted TIFFs).
+# Published 2026-12-22. OSV range is {introduced: 0, last_affected: 13.0.0} —
+# EVERY version is affected, so downgrading does not help; PyPI latest was
+# still 13.0.0 on 2026-12-23 and `uv audit` reports "No fix versions
+# available". Narrowly scoped by advisory ID: any OTHER advisory on pillow
+# still fails the scan, and the entry expires 2027-03-23 (forces re-review
+# against a fixed release). Exposure is nil here: the repo never uses
+# ImageMath (grep-verified 2026-12-23), pillow is a dev-group dependency
+# only, and ComfyUI provides the runtime copy. Rationale: Agent/MEMO.md §27.
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+effectiveUntil = 2027-03-23
+reason = "No fixed release exists (all versions affected, PyPI latest 13.0.0 as of 2026-12-23); repo never calls ImageMath and pillow is dev-group only. Advisory-ID scoped, expires 2027-03-23 to force re-review when a fix ships. Rationale in Agent/MEMO.md"
