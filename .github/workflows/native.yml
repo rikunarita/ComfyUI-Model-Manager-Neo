@@ -1374,7 +1374,14 @@ jobs:
           UV_MALWARE_CHECK: "1" # MAL-block expansion — rollback rule: see the native-build-linux toolchain step
         run: |
           uv pip install --system numpy safetensors blake3
-          uv pip install --system torch --default-index https://download.pytorch.org/whl/cpu
+          # PINNED to uv.lock's torch (2.15.0+cpu): the official zipnn 0.5.4
+          # gate imports @torch.jit.script at package import time, and
+          # PyTorch 2.16.0 (2026-12-17) removed the TorchScript frontend
+          # (native run #581: AttributeError on the ubuntu GIL cell). An
+          # unpinned install silently picked up 2.16+ and broke the gate.
+          # Drop the pin only when a zipnn release drops the TorchScript
+          # dependency (or the gate is rewritten against torch.export).
+          uv pip install --system 'torch==2.15.0' --default-index https://download.pytorch.org/whl/cpu
 
       - name: Integration tests (pytest)
         run: python -m pytest tests -q
