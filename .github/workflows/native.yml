@@ -89,6 +89,13 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # A pull_request run's github.sha is the synthetic refs/pull/N/merge commit.
+  # GitHub removes that ref after the PR merges, so a job queued behind the
+  # build jobs can no longer check it out. Use the immutable head commit and
+  # its repository instead; after a merge the head commit remains reachable
+  # from the base branch even when the head branch has been deleted.
+  CHECKOUT_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+  CHECKOUT_REPOSITORY: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || github.repository }}
 
 jobs:
   native-test:
@@ -112,6 +119,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false
@@ -280,6 +289,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false
@@ -522,6 +533,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false
@@ -648,6 +661,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false
@@ -758,6 +773,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false
@@ -1210,6 +1227,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false
@@ -1461,6 +1480,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false
@@ -1554,6 +1575,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.CHECKOUT_REF }}
+          repository: ${{ env.CHECKOUT_REPOSITORY }}
           # artipacked hardening (zizmor): no git operation in this job needs
           # credentials; keep none persisted on the runner.
           persist-credentials: false

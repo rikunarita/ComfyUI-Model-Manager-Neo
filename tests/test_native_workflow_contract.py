@@ -82,6 +82,23 @@ def _steps(job: str) -> list[dict]:
     return _workflow()["jobs"][job]["steps"]
 
 
+def test_pr_checkout_uses_immutable_head_commit() -> None:
+    """Late PR jobs must not depend on the deleted synthetic merge ref."""
+    workflow = _workflow()
+    env = workflow["env"]
+    assert "github.event.pull_request.head.sha" in env["CHECKOUT_REF"]
+    assert "github.event.pull_request.head.repo.full_name" in env["CHECKOUT_REPOSITORY"]
+    for job_name, job in workflow["jobs"].items():
+        for step in job.get("steps", []):
+            if not step.get("uses", "").startswith("actions/checkout@"):
+                continue
+            if job_name == "publish-bin":
+                # This job pushes back to main and therefore keeps its branch checkout.
+                continue
+            assert step["with"]["ref"] == "${{ env.CHECKOUT_REF }}", job_name
+            assert step["with"]["repository"] == "${{ env.CHECKOUT_REPOSITORY }}", job_name
+
+
 def _step_script(job: str, name: str) -> str:
     matches = [s for s in _steps(job) if s.get("name") == name]
     assert len(matches) == 1, f"expected exactly one {name!r} step in {job}, found {len(matches)}"
